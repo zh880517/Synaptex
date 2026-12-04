@@ -40,7 +40,9 @@
     "@deepseek-ai/dsh-launch-environment": "0.2.2-rc.5",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
     "@deepseek-ai/dsh-mcp-client": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

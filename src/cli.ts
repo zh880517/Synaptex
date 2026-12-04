@@ -8,6 +8,7 @@ import { DshAnswerer } from './answer/dsh-answerer.js';
 import { buildGraph } from './graph/build.js';
 import { GraphSignals } from './graph/signals.js';
 import { GraphStore } from './graph/store.js';
+import { runMcpStdio } from './mcp.js';
 import { checkDsh } from './dsh/boot.js';
 import { Gateway } from './gateway.js';
 import { createHttpServer } from './http.js';
@@ -28,6 +29,7 @@ const USAGE = `用法: synaptex <命令> [参数...]
   index              从 OpenViking 增量构建/刷新本地章节索引
   graph build        从 active units 构建本地 Engram 图（anchor/lexical/source 边）
   start              启动本地 HTTP 检索服务
+  mcp                以 stdio MCP server 运行（供 Agent 接入）
   search <query...>  检索知识库并以 JSON 输出
   answer <query...>  生成最小关键点答案（--mode fast|deep|auto，--top-k N）
   check              检查 OpenViking、索引与检索网关
@@ -342,6 +344,46 @@ async function commandAnswer(args: string[]): Promise<number> {
   }
 }
 
+async function commandMcp(): Promise<number> {
+  const config = loadConfig();
+  const store = openIndex();
+  if (!store) {
+    console.error('没有章节索引，请先运行 synaptex index');
+    return 1;
+  }
+  const units = experimentsEnabled(config) ? openUnits() : undefined;
+  const graph = openGraph(config, units);
+  const gateway = buildGateway(config, store, units, graph);
+  const answer = buildAnswerService(config, store, gateway);
+  let server: Awaited<ReturnType<typeof runMcpStdio>> | undefined;
+  try {
+    server = await runMcpStdio({ gateway, sections: store, answer });
+    console.error(`[synaptex] MCP stdio 已启动（search${answer ? ' / answer' : ''} / expand）`);
+    return await new Promise<number>((resolve) => {
+      let closing = false;
+      const shutdown = (): void => {
+        if (closing) return;
+        closing = true;
+        void (async () => {
+          try { await server?.close(); } catch { /* ignore */ }
+          try { store.close(); } catch { /* ignore */ }
+          try { units?.close(); } catch { /* ignore */ }
+          try { await answer?.dispose(); } catch { /* ignore */ }
+          resolve(0);
+        })();
+      };
+      process.once('SIGINT', shutdown);
+      process.once('SIGTERM', shutdown);
+    });
+  } catch (error) {
+    console.error(`MCP 启动失败: ${errorMessage(error)}`);
+    store.close();
+    units?.close();
+    if (answer) await answer.dispose();
+    return 1;
+  }
+}
+
 async function commandCheck(): Promise<number> {
   const config = loadConfig();
   const base = config.openviking.baseUrl.replace(/\/+$/, '');
@@ -650,6 +692,8 @@ async function main(argv: string[]): Promise<number> {
       return await commandGraph(rest);
     case 'start':
       return await commandStart();
+    case 'mcp':
+      return await commandMcp();
     case 'search':
       return await commandSearch(rest);
     case 'answer':
