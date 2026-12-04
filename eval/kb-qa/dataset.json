@@ -1,0 +1,46 @@
+{
+  "datasetVersion": "kbqa-mlbb-full-v0.2",
+  "queriesVersion": "kbqa-mlbb-80-v1",
+  "capturedAt": "2026-12-04T14:30:00+08:00",
+  "kbUri": "viking://resources/mlbb/battle",
+  "queriesFile": "eval/kb-qa/queries.jsonl",
+  "pilotQueriesFile": "eval/kb-qa/queries.pilot.jsonl",
+  "kbSnapshot": {
+    "manifestFile": "eval/kb-qa/kb-manifest.jsonl",
+    "manifestHash": "b63e092601f6c60efdcc39daa3822222708a3560af4f98db3ca4ae1bee0e00be",
+    "entries": 205,
+    "files": 197,
+    "dirs": 8,
+    "method": "SHA256 of kb-manifest.jsonl bytes; JSONL lines sorted by uri, fields {uri,modTime,size,isDir}; regenerate with eval/kb-qa/scripts/kb-manifest.mjs"
+  },
+  "queryCount": 80,
+  "scope": "mltrunk only (viking://resources/mlbb/battle); global/tool KB deferred because first batch is mlbb-only",
+  "typeCounts": {
+    "direct": 18,
+    "constraint": 13,
+    "troubleshoot": 11,
+    "impact": 10,
+    "synthesis": 7,
+    "compare": 6,
+    "anchor": 5,
+    "negative": 6,
+    "ambiguous": 4
+  },
+  "coverage": {
+    "topicsDocsTotal": 54,
+    "topicsDocsWithPointers": 35,
+    "moduleDocsCovered": false,
+    "note": "expected/acceptable 全部落在 topics/*.md；模块级 BattleLogic_*.md 等暂未覆盖，报告需声明非全量覆盖"
+  },
+  "scoring": {
+    "granularity": "baseline=doc, gateway=section",
+    "answerUsefulness": "binary usable",
+    "reason": "pilot 先降低标注歧义；full 80 条仍沿用二值，若后续需要再升级 1~5 分"
+  },
+  "modelVersions": {
+    "embedding": "TBD",
+    "llm": "TBD"
+  },
+  "gitCommit": "5de72c4",
+  "notes": "Full set: pilot 20 + 60 AI-generated and self-verified queries (fragments merged). 2026-12-04 audit fixes: kbq-0012/0019 label swap, kbq-0076/0077 notes, manifest hash now reproducible; baseline is document-level (no heading)."
+}
