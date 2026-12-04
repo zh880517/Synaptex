@@ -155,3 +155,27 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Synaptex runtime/build artifacts
+dist/
+.synaptex/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-*
+*.tgz
+
+# Local evaluation runs（可复跑；报告/数据集仍入库）
+eval/kb-qa/runs/
+
+# Kinemesh / DSH local temp
+.kinemeshtmp/
+.dsh-tmp/
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
