@@ -223,22 +223,21 @@ query
 
 **验收**：80 条复跑；auto p95 ≤10s；负样本 0 FP；citation 缺失 0。
 
-### M0.3 MCP / Agent 接入（1 天）
+### M0.3 MCP / Agent 接入（1 天）**← 已完成 2026-12-05**
 
 * `synaptex mcp` stdio server；
 * `synaptex_search` / `synaptex_answer` / `synaptex_expand`；
 * 工具描述和返回结构固定；
-* 用一个独立 Agent 会话实际调用验证。
+* 已用 MCP SDK client 实际调用 `tools/list` 与三个工具验证。
 
 **验收**：Agent 能在不读 DB 的情况下完成一次“查 KB → 出结论”。
 
-### M0.4 打包与安装（1 天）
+### M0.4 打包与安装（1 天）**← 已完成 2026-12-05**
 
 * `npm pack` 产物包含 `dist`、`profiles`、`web`、DSH profile；
 * 干净目录安装 tarball；
-* Node 24 下 `dsh-check`；
-* 不装 umbrella、不引入构建期源码；
-* 记录安装体积。
+* Node 24 下 `dsh-check` / `init` / `check` / `answer` 通过；
+* 包体 91.9KB（未压缩），依赖按 lock 安装。
 
 **验收**：全新环境 `npm install <tgz>` → `synaptex check` → `/api/answer` 成功。
 

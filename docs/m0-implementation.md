@@ -7,7 +7,7 @@
 
 M0 只做**检索网关最小闭环**，不建 Engram 图、不写 KB、不接记忆工具：
 
-1. CLI（`init/index/check/search/start`）与本地配置/数据目录。
+1. CLI（`init/index/graph build/check/search/answer/start/mcp`）与本地配置/数据目录。
 2. OpenViking KB 源：`find` 取候选、`fs/ls` 列文件、`content/read` 读正文。
 3. SQLite 章节索引（`index.db`）：文档 + sections + 检索日志 + 反馈；`modTime+size` 预筛 + sha256 增量刷新。
 4. 章节级重排：按 `##/###` 切 section，文档分 + 标题/正文词面覆盖排序，每篇最多 2 段，输出 top-k。
@@ -17,7 +17,8 @@ M0 只做**检索网关最小闭环**，不建 Engram 图、不写 KB、不接�
 8. Unit staging + 检索信号：`src/units/`（rule fallback + OpenAI-compatible LLM extractor + `units.db` + pipeline + activate/reject + active-unit rerank），`extract` / `units list|activate|reject` 可跑；LLM 已真实跑通，active-unit 重排已验证但默认关闭（无稳定增益）。
 9. 最小答案：`/api/answer` 支持 `mode=fast|deep|auto`；auto 先 fast，低置信才让 DSH 调 `knowledge_search` / `knowledge_expand` 深查；带 tool-call 预算、section 缓存、超时/引用校验降级。另有抽取式 `/api/search.answer` fallback。
 11. Engram 图核心：`src/graph/`（GraphStore/GraphSignals/buildGraph）；`synaptex graph build` 从 active units 建 anchor/lexical/source 边；默认 `graphWeight=0`。
-12. 单测：共 47 个（gateway/kb、HTTP、index、units、llm-extractor、unit-signals、answer、distill、tool-state、graph）。
+12. MCP stdio：`synaptex mcp` 暴露 `synaptex_search` / `synaptex_answer` / `synaptex_expand`；已用 MCP SDK client 实际调用验证。
+13. 单测：共 47 个（gateway/kb、HTTP、index、units、llm-extractor、unit-signals、answer、distill、tool-state、graph）。
 
 ## 代码结构
 
@@ -27,6 +28,7 @@ src/
 ├─ config.ts              # 数据目录、config.json 默认值/读写
 ├─ gateway.ts             # Gateway：find → 索引 section 或在线 content → rankSections
 ├─ http.ts                # node:http 服务、检索日志/反馈、索引状态
+├─ mcp.ts                 # MCP stdio：search/answer/expand
 ├─ types.ts               # KbDoc/KbClient/GatewayConfig/SearchHit/SectionStore...
 ├─ index/
 │  ├─ build.ts            # 增量建索引（modTime+size 预筛、sha256、删除消失文档）

@@ -29,6 +29,7 @@ node dist/src/cli.js extract --provider llm --limit 20   # 真 LLM 提纯
 node dist/src/cli.js units list --status draft
 node dist/src/cli.js units activate <unit-id>
 node dist/src/cli.js start
+node dist/src/cli.js mcp     # stdio MCP：synaptex_search / synaptex_answer / synaptex_expand
 # 打开 http://127.0.0.1:4318
 ```
 
