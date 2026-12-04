@@ -24,7 +24,8 @@
     "dist",
     "profiles",
     "web",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "dependencies": {
     "@deepseek-ai/cordis": "~4.1.0",

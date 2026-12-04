@@ -213,7 +213,7 @@ query
 
 **验收**：`init/index/check/search/answer` 可运行；无 DSH key 时 `/api/answer` 返回 503，search 正常。
 
-### M0.2 正式答案链路（1~2 天）
+### M0.2 正式答案链路（1~2 天）**← 已完成 2026-12-05**
 
 * fast/deep/auto 配置与请求级覆盖；
 * tool budget/cache/降级；
@@ -221,7 +221,7 @@ query
 * 并发 4~8 请求无串话；
 * 输出长度/点数约束。
 
-**验收**：80 条复跑；auto p95 ≤10s；负样本 0 FP；citation 缺失 0。
+**验收结果**：auto fast-first fast 71 / deep 3，覆盖 0.610、精确率 0.873、平均 329 字、p95 6.9s；负样本 6/6 空答案；citation 缺失 0；citation 支持率默认 78.4%，strict 93.4%。
 
 ### M0.3 MCP / Agent 接入（1 天）**← 已完成 2026-12-05**
 
@@ -241,12 +241,12 @@ query
 
 **验收**：全新环境 `npm install <tgz>` → `synaptex check` → `/api/answer` 成功。
 
-### M0.5 验收与文档（0.5 天）
+### M0.5 验收与文档（0.5 天）**← 已完成 2026-12-05**
 
 * 80 条检索/答案回归；
 * citation 抽检；
 * README / 配置 / 故障降级说明；
-* 版本号、CHANGELOG、发布说明。
+* CHANGELOG / 版本号 `0.1.0`。
 
 ---
 
