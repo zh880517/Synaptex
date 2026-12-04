@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Synaptex 本地检索</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --border: #d8dde3;
+    --accent: #2563eb;
+    --accent-soft: #e8efff;
+    --warn: #b45309;
+    --warn-soft: #fff4e5;
+    --danger: #b91c1c;
+    --danger-soft: #fdecec;
+    --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181c;
+      --panel: #1f2228;
+      --text: #e6e8eb;
+      --muted: #9aa3ad;
+      --border: #343a42;
+      --accent: #7aa2ff;
+      --accent-soft: #232c3f;
+      --warn: #f0b04e;
+      --warn-soft: #3a2e1c;
+      --danger: #ff8f8f;
+      --danger-soft: #3a2020;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    padding: 32px 16px 64px;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; }
+  header h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: 0.2px; }
+  header p { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+  form {
+    display: flex;
+    gap: 8px;
+    padding: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  #query {
+    flex: 1;
+    min-width: 0;
+    padding: 9px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 15px;
+    outline: none;
+  }
+  #query:focus { border-color: var(--accent); }
+  button {
+    padding: 9px 18px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.6; cursor: default; }
+  .meta {
+    margin: 14px 2px 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .meta.degraded { color: var(--warn); }
+  .error {
+    margin: 12px 0 0;
+    padding: 10px 12px;
+    border: 1px solid var(--danger);
+    border-radius: 8px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .results { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
+  .result {
+    padding: 14px 16px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  .result-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .result-heading {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .result-score {
+    flex: none;
+    color: var(--muted);
+    font: 12px/1.4 var(--mono);
+    white-space: nowrap;
+  }
+  .result-uri {
+    margin: 6px 0 0;
+    color: var(--accent);
+    font: 12px/1.5 var(--mono);
+    overflow-wrap: anywhere;
+  }
+  .result-snippet {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .empty { margin: 20px 2px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Synaptex 本地检索</h1>
+    <p>章节级检索 · 数据来自本地 OpenViking 知识库</p>
+  </header>
+
+  <form id="search-form" autocomplete="off">
+    <input id="query" name="query" type="search" placeholder="输入查询，例如：技能施法主链路" />
+    <button id="submit" type="submit">检索</button>
+  </form>
+
+  <section id="meta" class="meta" hidden></section>
+  <section id="error" class="error" hidden></section>
+  <ol id="results" class="results"></ol>
+  <p id="empty" class="empty" hidden>没有找到结果。</p>
+</main>
+
+<script>
+  const form = document.getElementById('search-form');
+  const input = document.getElementById('query');
+  const submit = document.getElementById('submit');
+  const meta = document.getElementById('meta');
+  const errorBox = document.getElementById('error');
+  const list = document.getElementById('results');
+  const empty = document.getElementById('empty');
+
+  function formatNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : '-';
+  }
+
+  function showError(message) {
+    errorBox.textContent = message;
+    errorBox.hidden = false;
+  }
+
+  function clearError() {
+    errorBox.textContent = '';
+    errorBox.hidden = true;
+  }
+
+  function resetOutput() {
+    meta.textContent = '';
+    meta.hidden = true;
+    meta.classList.remove('degraded');
+    list.replaceChildren();
+    empty.hidden = true;
+    clearError();
+  }
+
+  function makeResult(hit) {
+    const item = document.createElement('li');
+    item.className = 'result';
+
+    const head = document.createElement('div');
+    head.className = 'result-head';
+
+    const heading = document.createElement('h2');
+    heading.className = 'result-heading';
+    heading.textContent = typeof hit.heading === 'string' && hit.heading ? hit.heading : '(无标题)';
+
+    const score = document.createElement('span');
+    score.className = 'result-score';
+    const lexical = typeof hit.lexical === 'number' ? ' · lex ' + formatNumber(hit.lexical) : '';
+    score.textContent = 'score ' + formatNumber(hit.score) + lexical;
+
+    head.append(heading, score);
+
+    const uri = document.createElement('p');
+    uri.className = 'result-uri';
+    uri.textContent = typeof hit.uri === 'string' ? hit.uri : '';
+
+    const snippet = document.createElement('p');
+    snippet.className = 'result-snippet';
+    snippet.textContent = typeof hit.snippet === 'string' ? hit.snippet : '';
+
+    item.append(head, uri, snippet);
+    return item;
+  }
+
+  function render(payload) {
+    const results = Array.isArray(payload && payload.results) ? payload.results : [];
+    const degraded = Boolean(payload && payload.degraded);
+
+    meta.hidden = false;
+    meta.classList.toggle('degraded', degraded);
+    const parts = [results.length + ' 条结果'];
+    if (payload && typeof payload.latencyMs === 'number') parts.push(payload.latencyMs + ' ms');
+    parts.push(degraded ? '降级模式' : '正常');
+    meta.textContent = parts.join(' · ');
+
+    if (degraded && payload && payload.error) {
+      showError('降级原因: ' + payload.error);
+    }
+    if (results.length === 0) {
+      empty.hidden = false;
+      return;
+    }
+    for (const hit of results) {
+      list.append(makeResult(hit || {}));
+    }
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const query = input.value.trim();
+    resetOutput();
+    if (!query) {
+      showError('请输入查询内容。');
+      input.focus();
+      return;
+    }
+
+    submit.disabled = true;
+    submit.textContent = '检索中…';
+    try {
+      const response = await fetch('/api/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: query }),
+      });
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      if (!response.ok) {
+        const detail = payload && typeof payload.error === 'string' ? ' - ' + payload.error : '';
+        showError('请求失败: HTTP ' + response.status + detail);
+        return;
+      }
+      render(payload);
+    } catch (err) {
+      showError('检索失败: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      submit.disabled = false;
+      submit.textContent = '检索';
+    }
+  });
+</script>
+</body>
+</html>

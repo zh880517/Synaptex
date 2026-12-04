@@ -1,0 +1,12 @@
+{
+  "name": "synaptex-dsh-profile",
+  "private": true,
+  "description": "Synaptex 内嵌 DSH profile：只挂 dsh-base，供 KB 提纯 Agent 使用",
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base"
+      ]
+    }
+  }
+}

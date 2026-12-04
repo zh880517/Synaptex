@@ -1,0 +1,156 @@
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { dataDir } from '../config.js';
+
+/**
+ * 内嵌 DSH 最小核心启动（不装 umbrella，不依赖 dsh/profile-boot）。
+ *
+ * 所有 @deepseek-ai/* 只在这里动态 import；缺少 DSH 依赖时给出明确错误，
+ * 不影响 M0 的纯检索路径。profile 目录随包发布（profiles/synaptex）。
+ */
+
+export interface DshBootOptions {
+  dshHome?: string;
+  profileDir?: string;
+  installAnchor?: string;
+  log?: (message: string) => void;
+}
+
+export interface DshRuntime {
+  readonly ctx: any;
+  dispose(): Promise<void>;
+}
+
+const DEFAULT_PROFILE_DIR = fileURLToPath(new URL('../../../profiles/synaptex/', import.meta.url));
+const DEFAULT_INSTALL_ANCHOR = fileURLToPath(new URL('../../../package.json', import.meta.url));
+
+function environmentSnapshot(): any {
+  const entry = (name: string): any => {
+    const value = process.env[name];
+    return value === undefined ? undefined : { value, source: 'process' as const };
+  };
+  return {
+    get: entry,
+    getFrom: (name: string, sources: readonly string[]) =>
+      sources.includes('process') ? entry(name) : undefined,
+  };
+}
+
+function findPackageDir(): string {
+  // dist/src/dsh/boot.js -> package root
+  return fileURLToPath(new URL('../../../', import.meta.url));
+}
+
+export async function bootDsh(options: DshBootOptions = {}): Promise<DshRuntime> {
+  const log = options.log ?? ((message: string) => console.error(message));
+  const root = findPackageDir();
+  const dshHome = path.resolve(options.dshHome ?? path.join(dataDir(), 'dsh-home'));
+  const profileDir = path.resolve(options.profileDir ?? DEFAULT_PROFILE_DIR);
+  const installAnchor = path.resolve(options.installAnchor ?? DEFAULT_INSTALL_ANCHOR);
+
+  if (!existsSync(installAnchor)) throw new Error(`找不到 install anchor: ${installAnchor}`);
+  if (!existsSync(profileDir)) throw new Error(`找不到 DSH profile: ${profileDir}`);
+  mkdirSync(dshHome, { recursive: true });
+  // boot 期间的 profile/home 解析读 process.env；后续可改为显式注入。
+  process.env.DSH_HOME = dshHome;
+
+  let appBoot: any;
+  let cmdline: any;
+  let launchEnvironment: any;
+  let homePaths: any;
+  try {
+    appBoot = await import('@deepseek-ai/dsh-app-boot');
+    cmdline = await import('@deepseek-ai/dsh-cmdline');
+    launchEnvironment = await import('@deepseek-ai/dsh-launch-environment');
+    homePaths = await import('@deepseek-ai/dsh-home-paths');
+  } catch (error) {
+    throw new Error(
+      `内嵌 DSH 依赖缺失或不完整（请在包内安装最小核心依赖）: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  const profile = appBoot.loadProfileDirectory('dsh', profileDir, installAnchor);
+  appBoot.reportSkippedBundles('dsh', profile);
+  writeFileSync(path.join(profile.dir, 'cordis.yml'), '[]\n', 'utf8');
+
+  const resolution = await appBoot.createRuntimeResolution({ installAnchor, profile });
+  const profileContext = {
+    name: 'synaptex',
+    dir: profile.dir,
+    patchPath: profile.patchPath,
+    installAnchor,
+    cwd: root,
+    home: homePaths.resolveDshHome(),
+    startedBundles: profile.layers.map((layer: any) => layer.packageName),
+    overlays: [],
+    telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED,
+  };
+  const patches = appBoot.readProfilePatches('dsh', profileContext, profile);
+
+  let ready = false;
+  const readyListeners: Array<() => void> = [];
+  const appReady = {
+    onReady(listener: () => void): () => void {
+      if (ready) {
+        listener();
+        return () => undefined;
+      }
+      readyListeners.push(listener);
+      return () => undefined;
+    },
+  };
+  const commitReady = (): void => {
+    if (ready) return;
+    ready = true;
+    for (const listener of readyListeners.splice(0)) listener();
+  };
+
+  log(`DSH profile=${profile.name} bundles=${profileContext.startedBundles.join(',')} home=${dshHome}`);
+  let ctx: any;
+  try {
+    ctx = await appBoot.boot(
+      'dsh',
+      path.join(profile.dir, 'cordis.yml'),
+      patches,
+      async (hostCtx: any) => {
+        hostCtx.provide('profileContext', profileContext);
+        hostCtx.provide(launchEnvironment.DSH_LAUNCH_ENVIRONMENT_KEY, environmentSnapshot());
+        await hostCtx.plugin(appBoot.PluginPackages, { resolution });
+        cmdline.provideCmdline(hostCtx, {
+          args: [],
+          exit: (code: number) => { process.exitCode = code; },
+          ready: appReady,
+        });
+      },
+    );
+  } catch (error) {
+    throw new Error(`DSH 启动失败: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  commitReady();
+  log('DSH boot 完成');
+  return {
+    ctx,
+    async dispose(): Promise<void> {
+      await ctx?.fiber?.dispose?.();
+    },
+  };
+}
+
+/** 只读自检：启动、列出关键服务、释放；供 CLI `dsh-check` 使用。 */
+export async function checkDsh(): Promise<{ services: Record<string, boolean> }> {
+  const runtime = await bootDsh();
+  try {
+    const services: Record<string, boolean> = {};
+    for (const name of ['agents', 'llm', 'tools', 'systemPrompt']) {
+      try {
+        services[name] = runtime.ctx?.get?.(name) !== undefined;
+      } catch {
+        services[name] = false;
+      }
+    }
+    return { services };
+  } finally {
+    await runtime.dispose();
+  }
+}
