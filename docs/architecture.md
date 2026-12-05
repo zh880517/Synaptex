@@ -76,8 +76,8 @@ flowchart LR
 | :--- | :--- |
 | `synaptex init` | 创建默认 `config.json`（已存在不改） |
 | `synaptex index` | 从 OpenViking 全量/增量刷新 `index.db` |
-| `synaptex search <query>` | 检索并输出 section 指针 JSON |
-| `synaptex answer <query>` | 生成最小答案；`--mode fast\|deep\|auto`、`--top-k N` |
+| `synaptex search <query>` | 检索并输出 section 指针 JSON；`--project <p>`、`--scopes project,global` |
+| `synaptex answer <query>` | 生成最小答案；`--mode fast\|deep\|auto`、`--top-k N`、`--project <p>`、`--scopes project,global` |
 | `synaptex start` | 启动本地 HTTP 服务 |
 | `synaptex mcp` | 以 stdio MCP server 运行 |
 | `synaptex check` | OpenViking / 索引 / Gateway 自检 |
@@ -125,6 +125,8 @@ flowchart LR
 | `gateway.candidateLimit` | 20 | OpenViking 候选文档数 |
 | `gateway.maxPerDoc` | 2 | 每篇文档最多 section 数 |
 | `gateway.unitWeight` / `graphWeight` | 0 / 0 | 实验信号，默认关闭 |
+| `gateway.globalWeight` / `globalQuota` | 0.9 / 2 | 多 source：global 源最终分数权重 / 最多保留条数 |
+| `gateway.sourceTimeoutMs` | 5000 | 多 source：单 source find 超时 |
 | `answer.mode` | `auto` | fast-first，低置信进 deep |
 | `answer.candidateTopK` | 15 | 答案候选 section 数 |
 | `answer.timeoutMs` | 30000 | fast 的 agent 超时；deep 另有创建/`whenIdle` 各 15s 上限 |
@@ -147,12 +149,12 @@ flowchart LR
 
 | 表 | 内容 |
 | :--- | :--- |
-| `documents` | `uri`、`content_hash`、`mod_time`、`size`、正文、抓取时间 |
+| `documents` | `uri`、`content_hash`、`mod_time`、`size`、正文、抓取时间、`source_id`、`project` |
 | `sections` | `uri`、`ord`、`heading`、`level`、正文；主键 `(uri, ord)` |
-| `retrieval_log` | 查询、结果 JSON、延迟、`degraded`、时间 |
+| `retrieval_log` | 查询、结果 JSON、延迟、`degraded`、`project`、`scopes_json`、时间 |
 | `feedback` | `query_id`、被使用的 id、负反馈、时间 |
 
-索引只存**派生数据**：KB 是唯一事实源，`index.db` 可随时重建。写入按文档单事务；读路径只按 `uri` 取 sections。
+索引只存**派生数据**：KB 是唯一事实源，`index.db` 可随时重建。写入按文档单事务；读路径只按 `uri` 取 sections。M1.2 起 schema 版本为 `PRAGMA user_version=2`，旧库打开时自动补 `source_id/project` 等列（见 §10.2）。
 
 ### 4.2 `units.db`（实验）
 
@@ -363,11 +365,11 @@ DSH 只允许输出一个 JSON 对象：
 | 方法 / 路径 | 请求 | 返回 |
 | :--- | :--- | :--- |
 | `GET /health` | — | `status / project / kbUri / serverTime` |
-| `GET /api/config` | — | 非敏感配置 |
-| `GET /api/index/status` | — | `built / documents / sections` |
-| `POST /api/search` | `{ query, topK? }` | section 指针 + `queryId` + 抽取式 `answer` |
+| `GET /api/config` | — | 非敏感配置；显式多 source 时附脱敏 `sources` |
+| `GET /api/index/status` | — | `built / documents / sections`；实际多 source 时附 `sources` |
+| `POST /api/search` | `{ query, topK?, project?, scopes? }` | section 指针 + `queryId` + 抽取式 `answer`；多 source 时另含 `sources/partial` 与命中归属 |
 | `GET /api/section` | `?uri=&heading=` | 单个 section 正文 |
-| `POST /api/answer` | `{ query, topK?, mode? }` | `answer.points` + citations + `mode/degraded`；弃权时 `abstain` + 空 points |
+| `POST /api/answer` | `{ query, topK?, mode?, project?, scopes? }` | `answer.points` + citations + `mode/degraded`；弃权时 `abstain` + 空 points |
 | `POST /api/feedback` | `{ queryId?, usedIds?, negative? }` | `{ ok: true }` |
 | `GET /` | — | 本地检索页 |
 
@@ -375,8 +377,8 @@ DSH 只允许输出一个 JSON 对象：
 
 | 工具 | 输入 | 输出 |
 | :--- | :--- | :--- |
-| `synaptex_search` | `query`、`topK?` | 最相关 section 指针 + snippet |
-| `synaptex_answer` | `query`、`topK?`、`mode?` | 1~5 条关键点 + citations |
+| `synaptex_search` | `query`、`topK?`、`project?`、`scopes?` | 最相关 section 指针 + snippet |
+| `synaptex_answer` | `query`、`topK?`、`mode?`、`project?`、`scopes?` | 1~5 条关键点 + citations |
 | `synaptex_expand` | `uri`、`heading` | 该 section 全文（≤6000 字） |
 
 所有工具只读；stdout 只承载 MCP JSON-RPC，日志走 stderr。
@@ -491,11 +493,110 @@ node eval/kb-qa/score.mjs --run <run>.jsonl --out <report>.md --json <report>.js
 
 结论与局限见 `eval/kb-qa/final-conclusion-2026-12-04.md`；评分口径见 `eval/kb-qa/README.md`。
 
-## 10. 约束与已知限制
+## 10. M1.2 多 KB 与项目/global 范围（2026-12-05）
+
+> 状态：代码与单测/集成测试已完成（`npm test` **214/214**，22 个测试文件）；live 80 条回归已跑并 PASS（2026-12-06），真实第二 KB 仍 blocked，见 §10.6。
+> 方案：仍用单个 `index.db`，在文档上增加 `source_id/project`；不按项目拆库、不新增依赖。
+
+### 10.1 配置模型
+
+`config.json` 新增两个可选字段：
+
+* `sources[]`：`{ id, baseUrl, kbUri, project, scope: 'project'|'global', enabled }`（`src/types.ts:17-25`）。`scope=project` 的 source 只对同 `project` 的查询可见；`scope=global` 跨项目可见。
+* `defaultProject`：请求未给 `project` 时使用（`src/types.ts:203-206`）。
+
+派生与校验：
+
+* `resolveSources(config)`：`sources` 非空 → 校验后使用；未提供/`[]` → 由 `openviking` 派生单 `default` source（`scope:'project'`、`enabled:true`），旧配置行为不变（`src/config.ts:93-111`）。
+* `validateSources`：id 唯一；`(baseUrl,kbUri)` 唯一（baseUrl 去尾斜杠后比较）；id/baseUrl/kbUri/project 非空；scope 枚举；`enabled` 缺省 `true`、非布尔抛错（`src/config.ts:114-140`）。
+* `resolveDefaultProject`：显式 `defaultProject` → 旧 `openviking.project`（仅当匹配 enabled project source）→ 首个 enabled project source；显式值不匹配任何 enabled project source 抛错；只有 global source 时返回 `undefined` + warning（`src/config.ts:153-181`）。`loadConfig` 在加载期执行它做 fail fast（`src/config.ts:234-248`）。
+* 非法 shape（`sources` 非数组、`defaultProject` 非字符串）在 merge 前抛错（`src/config.ts:238-243`）；`enabled:null` 等元素级非法值由 `validateSources` 抛错（`src/config.ts:128-129`）。
+* `synaptex init` 仍只写 `openviking`（`src/config.ts:259-270`）；用户添加 `sources` 后旧字段作为兼容/缺省。
+
+Gateway 构造时 `client` 与 `sources` 严格二选一：都给、都不给、`sources: []` 均抛错（`src/gateway.ts:70-88`）；运行期 `KbSource` 结构见 `src/types.ts:28-34`。
+
+### 10.2 索引（index.db v2）
+
+* 列：`documents.source_id`（默认 `'default'`）与 `documents.project`（默认 `''`）（`src/index/store.ts:49-50`）；`retrieval_log.project`/`scopes_json`（`src/index/store.ts:68-69`）。
+* 迁移：打开库时在单事务内用 `PRAGMA table_info` 幂等补列 + `CREATE INDEX IF NOT EXISTS idx_documents_source` + `PRAGMA user_version=2`（`src/index/store.ts:88-99`；`SCHEMA_VERSION=2` 见 `:6-7`）；迁移失败先关句柄再抛（`src/index/store.ts:80-84`）。
+* 写路径：`upsertDocument(..., sourceId='default', project='')`（`src/index/store.ts:161-192`）；`touchOwnership(uri, sourceId, project)` 只改归属、不重读正文（`src/index/store.ts:198-203`）；`buildIndex` 的 skip 分支在归属不一致时用它接管（`src/index/build.ts:74-90, 113-122`）。
+* 读/删路径：`listDocumentUris(sourceId?)`（`src/index/store.ts:205-212`）；`deleteMissing(present, sourceId?)` 只清本 source（`:215-227`）；`deleteSourcesNotIn(ids)` 全部 source 成功后才 prune，空列表 no-op 防误清空（`:230-242`）；`countsBySource()` 按 `source_id` 分组（`:251-266`）。
+* `buildIndex`：options 增加 `sourceId/project`，结果 `documents/sections` 改为本 source 计数（`src/index/build.ts:6-28, 104-108`）；`deleteMissing` 按 source（`:105`）。
+* CLI `index`：遍历 enabled source，每 source 独立 client（`src/cli.ts:258-340`；`buildClientForSource` 见 `:70-73`）；全部成功才 `deleteSourcesNotIn`（`:331-335`）；任一失败 exit 1 且不 prune（`:327-330`）；无 enabled source exit 1（`:263-266`）。单 source 成功输出与 M1.1 逐字一致，多 source 逐 source 打印（`:270-277, 311-325`）。
+
+### 10.3 Gateway：多 source 扇出
+
+`Gateway.search(query, topK?, context?)`（`src/gateway.ts:90-212`）：
+
+1. 解析 `project = context.project ?? defaultProject`、`scopes = context.scopes ?? ['project','global']`（`src/gateway.ts:100-101`）。
+2. 选 source：`enabled !== false` 且 `scope ∈ scopes` 且（global 或 `source.project === project`）；旧 `client` 构造不参与过滤（`src/gateway.ts:215-222`）。过滤后为空 → 空结果 + `error='no source for project/scopes: ...'`、`degraded=false`，不发起 find（`:102-112`）。
+3. 并行 `find`，单 source `withTimeout(sourceTimeoutMs)`（`:118-133, 347-355`）；超时只算该 source 失败。
+4. 三态：全部失败 → `degraded=true`；部分失败但有成功 source → `degraded=false + partial=true + error`；单 source 失败沿用旧 `degraded=true`（`:137-147, 192-201`）。
+5. 多 source 候选 annotate `sourceId/project/scope/sourceWeight`；uri 去重时 project 优先、global 重复丢弃（`:228-247, 301-312`）。
+6. 多 source 先 over-fetch `min(50, topK*3)` 再重排（`:164-166`）；`sourceWeight` 在 `rankSections` 计分后乘最终 score 并参与排序（`src/kb/section.ts:226-233`）；按 `globalQuota` 限额、取 topK 并重排 rank（`src/gateway.ts:180-186, 327-344`）。`globalQuota` 仅在“本次有成功返回的 project source”时施加；只有 global 或 project 全失败时不限额。
+7. 输出：单 source（旧 client 或过滤后实际只剩 1 个）走 `legacyHits`，只保留旧 6 字段、响应无 `sources/partial`（`:113-114, 189-191, 315-324`）；多 source 才在 `SearchHit` 上带 `source/project/scope`，响应带 `sources`（本次尝试的 source，含失败）与可选 `partial`（`src/types.ts:94-98, 180-183`；`src/gateway.ts:192-201`）。
+
+默认值：`globalWeight=0.9`、`globalQuota=2`、`sourceTimeoutMs=5000`（`src/config.ts:28-32`；Gateway 侧对缺省/非法值同值兜底 `src/gateway.ts:50-52, 270-281`）。
+
+### 10.4 接口与上下文
+
+HTTP（`src/http.ts`）：
+
+* `/api/search`、`/api/answer` body 增加可选 `project`（非空字符串）与 `scopes`（`project|global` 子集，去重）；非法类型/空数组 400（`:129-152, 160-183`）。
+* 请求 context 透传给 Gateway/AnswerService，并写入 `retrieval_log.project/scopes_json`（`:320-344, 346-371`；`src/index/store.ts:269-284`）。
+* `/api/config` 仅在显式 `config.sources.length > 1` 时追加脱敏 `sources: [{id, project, scope, kbUri}]`（不含 baseUrl/enabled）（`:254-280`）。
+* `/api/index/status` 仅在 `countsBySource()` 返回 >1 个 source 时追加 `sources: [{id, documents, sections}]`；单 source 保持旧 JSON（`:297-318`）。
+
+MCP（`src/mcp.ts`）：
+
+* `synaptex_search` / `synaptex_answer` schema 增加可选 `project`、`scopes`（`:40-42, 82-84`），透传为 context（`:46-47, 88-95`）；`synaptex_expand` 不变。
+* 多 source 命中才追加 `source/project/scope`，响应按需追加 `partial/sources`；单 source 输出保持旧形状（`:54-68, 102-109`）。
+* 口径差异：HTTP 对 `scopes: []` 返回 400，MCP 视为“未提供”→ 默认 project+global；MCP 对 `project: ""`/纯空白同样容错（C 审查 N-1，`:12-20`）。
+
+CLI（`src/cli.ts`）：
+
+* `search`/`answer` 支持 `--project <p>`、`--scopes project,global`（也支持 `--xxx=value`；非法返回 2）（`:43-44, 408-460, 462-546`；解析见 `:120-129`）。
+* 所有入口用 `sources` 构造 Gateway（`resolveGatewayScope` `:85-100`、`buildGateway` `:102-117`）；旧 `client` 分支会忽略 context，已不使用。只有 global source 时打 `[config]` warning（`:88`）。
+
+Answer（`src/answer/`）：
+
+* `AnswerService.answer(query, topK?, mode?, context?)` 把 context 传给 Gateway 与 fast/deep answerer（`src/answer/service.ts:97-104, 148, 164`）。
+* `DshAnswerer` 在每次请求的 `agents.create.setup` 闭包里捕获 context，`knowledge_search` 用同一 context（`src/answer/dsh-answerer.ts:156, 185-188, 231-236, 274-276`），不使用实例字段，避免并发串项目；`LlmAnswerer` 不用工具，忽略 context（`src/answer/llm-answerer.ts:43-44`）。
+
+### 10.5 兼容与迁移
+
+* 旧配置（无 `sources`）：派生单 `default` project source；旧 CLI/HTTP/MCP 调用不带 project/scopes 时按默认项目 + project/global 检索；单 source 响应与 M1.1 逐字一致（旧 125 例零回归 + 新增精确断言）。
+* 旧 `index.db`：首次打开自动补列/索引，旧文档 `source_id='default'`、`project=''`，旧 `retrieval_log` 行 `project/scopes_json` 为 NULL；重复打开幂等（A 审查用真实 `user_version=0` 旧库独立验证）。
+* 真实旧库迁移（2026-12-06 live 取证）：工作区旧库副本 `user_version=0`（197 docs / 2252 sections、无 `source_id` 列）在真实 `synaptex start` 启动时自动迁移到 `user_version=2`；迁移后 197/2252 计数不变、197 篇全部 `source_id='default'`/`project=''`，`retrieval_log` 新增 80 行（1202→1282），未手工重建索引（`.tmp/team/eval-m1.2/migration-before.json` / `migration-after.json`）。
+* 首次升级后运行 `synaptex index` 可能打印 `清理未配置 source: 删除 N 文档`（旧库中已不在配置里的 source 文档被 prune，属数据迁移事件）。
+* 单 source 逐字不变只对旧 project source 成立：单显式 global source 会乘 `globalWeight`（见 §10.6）。
+* `synaptex init` 不写 `sources/defaultProject`。
+
+### 10.6 已知限制与待办
+
+| 项 | 状态 / 说明 |
+| :--- | :--- |
+| 第二真实 KB | **未验证（blocked）**：本机只有 `mlbb/battle`（2026-12-06 复核 `viking://resources` 下仍只有 `mlbb`）；双 source 逻辑用 fake clients 覆盖（`tests/gateway-sources.test.ts`），不冒充真实多 KB（M1.2 设计稿 §8 明确 blocked/partial） |
+| live 80 条回归 | **已跑（2026-12-06）PASS**：真实旧库迁移 + 真实 OpenViking 80 条，docRecall@5 0.851（baseline 0.811）、sectionRecall@5 0.703（0.622）、p95 625ms（955ms）、负样本 FP 0%（0/6）；对照 2026-12-04 旧 baseline，期间夹有 M1.1 提交与 KB 重新 ingest，+4.0 点不全部归因 M1.2（报告 `eval/kb-qa/reports/m1.2-full80-2026-12-06.md`）。live project/scopes：`mltrunk` 返回 5 条结果、`unknown-project` 返回 `no source for project/scopes` 错误 JSON，均 exit 0 |
+| 评测跨项目 `must_not` | **未补**：`eval/kb-qa/` 未加多项目标注；第二真实 KB 缺失期间无法做真实跨项目串味验证 |
+| over-fetch / quota 边界 | `over-fetch=min(50, topK*3)`；topK=50 时不放大、global 候选密集时仍可能欠填；`globalQuota` 仅在本轮有成功返回的 project source 时施加（B 审查 I-1 已修），project 成功但 0 命中仍会限额 |
+| 单 global source 权重 | 单显式 global source 也乘 `globalWeight=0.9`；因此“单 source 逐字不变”只对旧 project source 成立（B 报告 §3.5、B 审查 P7） |
+| 配置兼容边缘 | 旧配置 `openviking.project=''` 现在会在派生/校验时报错（M1.1 不报；默认配置与仓库示例无此形态，A 审查 M5） |
+| `AnswerResult` 字段 | 不携带 `partial` 标志（也不携带 `sources`）；但 `partial:true + error` 时透传 `error`——弃权、空结果、fast/deep 正常结果路径同样透传，`degraded`/`abstain` 语义不变（C 审查 SF-2 已修，task-9；`tests/answer.test.ts` 锁定） |
+| 多 source 诊断面 | `synaptex start` 横幅与 `/health` 仍只报旧 `openviking` 字段，`/api/config` 不含 `defaultProject`（C 审查 N-6，nit；单 source 旧 JSON 不变） |
+| 超时 | 只 `Promise.race` 忽略结果，不 abort 底层 HTTP 请求（B 审查 M-2） |
+| `sources` 语义 | partial/degraded 时 `sources` 含失败 source（“尝试过”而非“成功”） |
+| disabled source | 索引保留 disabled source 的文档不 prune；`/api/index/status` 的 `sources` 计数含这些文档（A 审查 I2、C 报告 §3.1） |
+| CLI 集成测试 | 多 source `index` 的 prune-on-success/no-prune-on-failure 仅仓库外冒烟脚本覆盖，未入库（A 审查 I3） |
+| 不做 | 不拆多库、不做跨 KB 分数归一化、无项目注册表 UI（M1.2 设计稿 §10） |
+
+测试：M1.2 新增 `tests/sources.test.ts`（22 例）、`index-sources.test.ts`（13 例）、`gateway-sources.test.ts`（21 例）、`mcp.test.ts`（6 例）、`cli.test.ts`（1 例，CLI 缺值 exit 2 真实进程用例），并扩展 `http`（+5）、`http-index`（+6）、`answer`（+7）；全量 `npm test` 214/214（22 个测试文件）。
+
+## 11. 约束与已知限制
 
 * **运行环境**：Node `>=24.9.0 <25`；开发机 Node 26 可构建/测试，但 `/api/answer` 建议 Node 24。
 * **DSH 固定版本**：`0.2.2-rc.5` 最小核心；依赖安装约 237MB / 2.5 万文件。
-* **单 KB 单项目**：`config` 只有一个 `kbUri`；无项目注册表、无 global 库。
+* **多 KB 已支持、第二真实 KB 未验证**：M1.2 起 `sources[]` 支持多 KB / project / global；本机只有 `mlbb/battle` 一个真实 KB，第二真实 KB 未验证，跨项目 `must_not` 未补（见 §10.6）。live 80 条单 source 回归已于 2026-12-06 跑过并 PASS（docRecall@5 0.851 / sectionRecall@5 0.703 / p95 625ms / 负样本 FP 0%）。默认配置形态仍是单 KB、单项目。
 * **无记忆工具联邦**：未接 OpenViking 记忆、DSH 记忆或其它 MCP 记忆工具。
 * **通用拒答为启发式**：answerability 只按 top1 lexical/score 判断；20 条新负样本 FP 10%，不是模型级“无答案”检测。
 * **citation 支持率**：默认 heuristic 约 82.8%（74 点回放）/ 84.6%（M1 30 条，修复后；修复前 88.9% 含 1 条 missing）；strict 实测 93.9%、missing 0，可回答题平均延迟约 4.6s。
@@ -503,7 +604,7 @@ node eval/kb-qa/score.mjs --run <run>.jsonl --out <report>.md --json <report>.js
 * **图/units 默认关闭**：没有足够证据证明增益；实验代码保留。
 * **本地服务无鉴权**：只监听 loopback，不要暴露公网。
 
-## 11. 打包与安装
+## 12. 打包与安装
 
 * 包内只发布 `dist / profiles / web / README / CHANGELOG`；`npm pack` 约 92KB（未压缩）。
 * 干净目录 `npm install <tgz>` 后可用 Node 24 跑 `init / check`；`profiles/synaptex` 随包发布。

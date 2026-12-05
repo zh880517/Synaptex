@@ -167,6 +167,9 @@ dist/
 *.sqlite-*
 *.tgz
 
+# 测试/探针运行时临时目录（工作区内，勿入库）
+.tmp/
+
 # Local evaluation runs（可复跑；报告/数据集仍入库）
 eval/kb-qa/runs/
 

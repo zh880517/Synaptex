@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 import { Gateway } from '../src/gateway.js';
 import { buildIndex } from '../src/index/build.js';
 import { IndexStore } from '../src/index/store.js';
@@ -85,7 +84,7 @@ function fakeClient(options: FakeOptions): KbClient & {
 }
 
 function tempDb(): { dir: string; file: string } {
-  const dir = mkdtempSync(path.join(tmpdir(), 'synaptex-index-test-'));
+  const dir = makeTempDir('synaptex-index-test-');
   return { dir, file: path.join(dir, 'index.db') };
 }
 
@@ -109,6 +108,12 @@ test('buildIndex：全量建索引并写入 sections', async () => {
     assert.equal(result.failed.length, 0);
     assert.equal(result.documents, 2);
     assert.equal(result.sections, 4);
+    // 旧单 KB 行为：默认归属 default source / 空 project。
+    assert.equal(result.sourceId, 'default');
+    const docA = store.getDocument('viking://kb/A.md');
+    assert.equal(docA?.sourceId, 'default');
+    assert.equal(docA?.project, '');
+    assert.deepEqual(store.countsBySource(), [{ sourceId: 'default', documents: 2, sections: 4 }]);
     const sections = store.getSections('viking://kb/A.md');
     assert.ok(sections);
     assert.deepEqual(sections.map((s) => s.heading), ['技能施法主链路', '特效 GM 指令', '子段']);
@@ -118,7 +123,7 @@ test('buildIndex：全量建索引并写入 sections', async () => {
     );
   } finally {
     store.close();
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });
 
@@ -157,7 +162,7 @@ test('buildIndex：增量跳过未变文档，更新变更文档，删除消失�
     assert.ok(store.getSections('viking://kb/A.md')?.some((s) => s.heading === '新章节'));
   } finally {
     store.close();
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });
 
@@ -185,6 +190,6 @@ test('Gateway 使用索引 sections 时不要求 find 返回 content', async () 
     assert.equal(client.findCalls.at(-1)?.readContent, false);
   } finally {
     store.close();
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });

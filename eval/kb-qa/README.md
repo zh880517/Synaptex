@@ -304,6 +304,46 @@ node eval/kb-qa/citation-check.mjs --home $env:SYNAPTEX_HOME --run eval/kb-qa/ru
 
 注意：`--out` 同时写同名 `.json`（`answer-visible` 非 `.md` 后缀写 `<out>.json`，不覆盖报告）；`judge-answers` 需要 `LITLLM_API_KEY`，`answer-visible` 只读不联网。实验记录写入 `eval/kb-qa/reports/m1.1b-*.md`。
 
+## M1.2 live 门禁（2026-12-06）
+
+M1.2（多 KB / project / global）代码在工作区未提交；本轮用**真实旧库 + 真实 OpenViking** 跑 80 条 live 检索回归，对照 2026-12-04 产品 baseline（`reports/product-base-2026-12-04.md`）。被测 home 是工作区副本 `<repo>/.tmp/eval-base`（不写用户目录），配置为旧单 project 形态（`config.json` 只有 `answer`，`openviking` 走默认 `127.0.0.1:1933` / `viking://resources/mlbb/battle` / `mltrunk`，无 `sources[]`），因此走单 source 兼容路径。
+
+```powershell
+npm run build
+
+node eval/kb-qa/adapters/product-gateway.mjs `
+  --home D:\GitHub\Synaptex\.tmp\eval-base `
+  --out eval/kb-qa/runs/product-gateway/m1.2-full80-2026-12-06.jsonl `
+  --port 4318
+
+node eval/kb-qa/score.mjs `
+  --run eval/kb-qa/runs/product-gateway/m1.2-full80-2026-12-06.jsonl `
+  --out eval/kb-qa/reports/m1.2-full80-2026-12-06.md `
+  --json eval/kb-qa/reports/m1.2-full80-2026-12-06.json
+```
+
+运行：80 行、0 error、0 degraded、6 条负样本正确弃权（空 results）、整轮 41.5s；结束后 4318 无残留 node 进程。
+
+| 指标 | baseline（2026-12-04） | live（2026-12-06） | 差值 | 门槛 | 判定 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| docRecall@5（expected-only） | 0.811 | **0.851** | +0.040 | ≥0.791 且降 ≤2 点 | PASS |
+| docRecall@5（expected+acceptable） | 0.851 | 0.878 | +0.027 | 报告 | — |
+| sectionRecall@5（expected-only） | 0.622 | **0.703** | +0.081 | ≥0.60 | PASS |
+| sectionRecall@5（acceptable-inclusive） | 0.703 | 0.770 | +0.067 | 报告 | — |
+| MRR | 0.566 | 0.642 | +0.076 | 报告 | — |
+| precision@5（命中/返回 KB 指针） | 0.159 | 0.178 | +0.019 | 不作 gate | — |
+| 负样本 FP 率（仅非 degraded） | 0%（0/6） | 0%（0/6） | 0 | ≤10% | PASS |
+| 延迟 p50 / p95 (ms) | 501 / 955 | 509 / **625** | +8 / −330 | p95 ≤1.2s | PASS |
+| degraded | 0 | 0 | — | 0 | PASS |
+
+* **门禁结论：四项门禁全 PASS**（docRecall、sectionRecall、负样本 FP、p95）。
+* **逐 query 对照**：74 条 labeled 中 13 条 recall 翻转——doc 8 升 5 降（净 +3 = +4.0 点），section 6 升 0 降。run 与 2026-12-04 baseline 之间还夹着 M1.1 提交与 KB 于 2026-12-05 重新 ingest（`viking://resources` modTime `2026-12-05T17:11:36Z`），**+4.0 点不能全部归因于 M1.2**；本门禁只判“不显著回退”，单 source 输出逐字不变由单测锁定。
+* **真实旧库迁移**：live 启动时 `.tmp/eval-base/index.db` 由 `user_version=0`（无 `source_id` 列，197 docs / 2252 sections）自动迁移到 `user_version=2`（197 / 2252 不变、197 篇全部 `source_id='default'`/`project=''`，新增 `retrieval_log.project/scopes_json` 列，`retrieval_log` 1202→1282）；全程未手工跑 `synaptex index`。取证：`.tmp/team/eval-m1.2/migration-before.json` / `migration-after.json`。
+* **live project/scopes**：`$env:SYNAPTEX_HOME='D:\GitHub\Synaptex\.tmp\eval-base'` 下 `node dist/src/cli.js search --project mltrunk --scopes project "技能施法"` → 5 条结果（`flow_castskill.md` 等，单 source 旧 JSON 形状），exit 0；`--project unknown-project` → `{"results":[],"error":"no source for project/scopes: project=unknown-project, scopes=project"}`，exit 0。
+* **blocked / 未补**：本机 OpenViking `viking://resources` 下只有 `mlbb` 一个 KB，**第二真实 KB 与跨项目 `must_not` 未验证**（不用同 KB 双 project 冒充）；`retrieval_log` 的 project/scopes 写入路径由单测覆盖，本次 live run 适配器未发 `project/scopes`，故这 80 行 project 为 NULL。
+
+报告：`reports/m1.2-full80-2026-12-06.md` / `.json`；过程记录 `.tmp/team/reports/eval-m1.2.md`。
+
 ## 通过门槛（scorer v2 口径）
 
 * `docRecall@5`（expected-only）：相对 baseline 0.662 提升 ≥10%（≥0.728）或绝对值 ≥0.85。

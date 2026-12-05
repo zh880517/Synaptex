@@ -1,12 +1,22 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import type { AnswerRunner, GatewayRunner, SectionStore } from './types.js';
+import type { AnswerRunner, GatewayRunner, SearchContext, SectionStore } from './types.js';
 
 export interface McpServerOptions {
   gateway: GatewayRunner;
   sections: SectionStore;
   answer?: AnswerRunner;
+}
+
+/** 与 HTTP 层同口径的 project/scopes → SearchContext；都未提供时返回 undefined。 */
+function toSearchContext(project?: string, scopes?: readonly ('project' | 'global')[]): SearchContext | undefined {
+  const normalizedProject = typeof project === 'string' ? project.trim() : '';
+  if (!normalizedProject && (!scopes || scopes.length === 0)) return undefined;
+  return {
+    ...(normalizedProject ? { project: normalizedProject } : {}),
+    ...(scopes && scopes.length > 0 ? { scopes: [...new Set(scopes)] } : {}),
+  };
 }
 
 /**
@@ -27,25 +37,34 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       inputSchema: {
         query: z.string().describe('要检索的问题或关键词'),
         topK: z.number().int().min(1).max(50).optional().describe('返回条数，默认 5'),
+        project: z.string().optional().describe('检索项目；缺省用服务端默认项目'),
+        scopes: z.array(z.enum(['project', 'global'])).optional()
+          .describe('可见范围，缺省 project+global'),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ query, topK }) => {
-      const response = await options.gateway.search(query, topK);
+    async ({ query, topK, project, scopes }) => {
+      const response = await options.gateway.search(query, topK, toSearchContext(project, scopes));
       return {
         content: [{
           type: 'text',
           text: JSON.stringify({
             query,
             degraded: response.degraded,
+            // 归属字段只在多 source 检索时存在于 SearchHit；单 source 输出保持旧形状。
             results: response.results.map((result) => ({
               uri: result.uri,
               heading: result.heading,
               rank: result.rank,
               score: result.score,
               snippet: result.snippet,
+              ...(result.source === undefined ? {} : { source: result.source }),
+              ...(result.project === undefined ? {} : { project: result.project }),
+              ...(result.scope === undefined ? {} : { scope: result.scope }),
             })),
             ...(response.error ? { error: response.error } : {}),
+            ...(response.partial ? { partial: true } : {}),
+            ...(response.sources ? { sources: response.sources } : {}),
           }),
         }],
       };
@@ -60,17 +79,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         query: z.string().describe('要回答的问题'),
         topK: z.number().int().min(1).max(50).optional().describe('候选 section 数，默认 15'),
         mode: z.enum(['fast', 'deep', 'auto']).optional().describe('答案模式，默认 auto'),
+        project: z.string().optional().describe('检索项目；缺省用服务端默认项目'),
+        scopes: z.array(z.enum(['project', 'global'])).optional()
+          .describe('可见范围，缺省 project+global'),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ query, topK, mode }) => {
+    async ({ query, topK, mode, project, scopes }) => {
       if (!options.answer) {
         return {
           isError: true,
           content: [{ type: 'text', text: 'answer backend 未配置：需要 LITLLM_API_KEY 与 DSH 依赖' }],
         };
       }
-      const result = await options.answer.answer(query, topK, mode);
+      const result = await options.answer.answer(query, topK, mode, toSearchContext(project, scopes));
       return {
         content: [{
           type: 'text',
@@ -81,6 +103,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
               uri: item.uri,
               heading: item.heading,
               rank: item.rank,
+              ...(item.source === undefined ? {} : { source: item.source }),
+              ...(item.project === undefined ? {} : { project: item.project }),
+              ...(item.scope === undefined ? {} : { scope: item.scope }),
             })),
             mode: result.mode,
             degraded: result.degraded,

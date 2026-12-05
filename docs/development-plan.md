@@ -107,12 +107,12 @@ flowchart LR
 
 采用**增量方案**，不先拆多库：
 
-* 配置新增 `sources[]`：`id / baseUrl / kbUri / project / enabled`；缺省时由现有 `openviking` 派生一个 source，保持向后兼容。
-* `index.db` 增加 `source_id`（文档级）与 `project` 映射；迁移用 `PRAGMA user_version`，旧库自动补默认 source。
+* 配置新增 `sources[]`：`id / baseUrl / kbUri / project / scope / enabled` 与可选 `defaultProject`；缺省时由现有 `openviking` 派生一个 project source，保持向后兼容；同 `(baseUrl,kbUri)` 拒绝重复，非法配置启动 fail fast。
+* `index.db` 增加 `source_id`（文档级）与 `project` 映射；迁移用 `PRAGMA user_version=2`，旧库自动补默认 source。
 * 索引构建按 source 循环；`deleteMissing` 只在同一 source 内删除，避免多 KB 互相误删。
 * Gateway 对启用的 source 并行 `find`，合并候选、按 `uri` 去重；项目条目优先，global 条目权重 ×0.9、配额 ≤2 条。
 * 检索/答案接口增加可选 `project` / `scopes`；默认 = 当前项目 + global。没有项目上下文时只查 global。
-* MCP 工具 schema 增加可选 `project`；HTTP `/api/search`、`/api/answer` 同样接受。
+* MCP `synaptex_search` / `synaptex_answer` schema 与 HTTP `/api/search`、`/api/answer` 均接受 `project` / `scopes`；CLI 对应 `--project` / `--scopes`。
 
 ```mermaid
 flowchart LR
@@ -128,14 +128,14 @@ flowchart LR
 
 ### 4.2 任务
 
-| # | 任务 | 产出 | 验收 |
-| :--- | :--- | :--- | :--- |
-| 1 | `sources[]` 配置 + 旧配置迁移；`source_id/project` 写入 index | `config.ts`、`index/store.ts`、`index/build.ts` | 旧 `index.db` 可直接打开并补列 |
-| 2 | 多 source 索引：逐个 listFiles/readContent、按 source 删除 | `buildIndex` | 两个 KB 索引总数正确，单 source 删除不误伤 |
-| 3 | Gateway 扇出/合并：并行 find、去重、项目优先、global 权重与配额 | `gateway.ts`、`types.ts` | 双 KB 查询可命中各自 section |
-| 4 | 接口透传 `project/scopes`：HTTP、MCP、CLI | `http.ts`、`mcp.ts`、`cli.ts` | 指定 project 只返回该项目 + global |
-| 5 | 索引状态按 source 展示；检索日志记录 project | `/api/index/status`、`retrieval_log` | 状态/日志可复盘 |
-| 6 | 评测：补 `must_not` 跨项目标注，跑 80 条回归 | `eval/kb-qa/` | 项目串味 0；docRecall 下降 ≤2 点 |
+| # | 任务 | 产出 | 验收 | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | `sources[]` 配置 + 旧配置迁移；`source_id/project` 写入 index | `config.ts`、`index/store.ts`、`index/build.ts` | 旧 `index.db` 可直接打开并补列 | 完成（A；`tests/sources` 22 例、`index-sources` 13 例） |
+| 2 | 多 source 索引：逐个 listFiles/readContent、按 source 删除 | `buildIndex` | 两个 KB 索引总数正确，单 source 删除不误伤 | 完成（A；CLI 多 source 冒烟仅仓库外脚本，未入库） |
+| 3 | Gateway 扇出/合并：并行 find、去重、项目优先、global 权重与配额 | `gateway.ts`、`types.ts` | 双 KB 查询可命中各自 section | 完成（B；`tests/gateway-sources` 21 例，fake 双 KB） |
+| 4 | 接口透传 `project/scopes`：HTTP、MCP、CLI | `http.ts`、`mcp.ts`、`cli.ts` | 指定 project 只返回该项目 + global | 完成（C；`tests/http`、`http-index`、`mcp`） |
+| 5 | 索引状态按 source 展示；检索日志记录 project | `/api/index/status`、`retrieval_log` | 状态/日志可复盘 | 完成（C） |
+| 6 | 评测：补 `must_not` 跨项目标注，跑 80 条回归 | `eval/kb-qa/` | 项目串味 0；docRecall 下降 ≤2 点 | **部分完成**：live 80 已跑（2026-12-06，docRecall 0.851 / sectionRecall 0.703 / p95 625ms / 负样本 FP 0%，四项门禁全 PASS）；真实第二 KB 与 must_not 仍 blocked/未补 |
 
 ### 4.3 验收
 
@@ -143,6 +143,46 @@ flowchart LR
 * 指定项目查询不返回其它项目条目；global 条目按配额参与。
 * 80 条回归 docRecall 不低于 0.79；p95 ≤1.2s。
 * 旧数据目录升级不需要手工重建（或一条 `synaptex index` 自动补全）。
+
+### 4.4 M1.2 完成情况（2026-12-05，2026-12-06 补 live 门禁）
+
+状态：**代码与单测/集成测试完成；live 80 条回归已跑并四项门禁全 PASS（2026-12-06）；真实第二 KB 与评测跨项目 `must_not` 仍 blocked/未补**。基线 commit `1edba1f`，改动仍在工作区未提交；`npm run build` 通过、`npm test` **214/214**（22 个测试文件，M1.2 新增 81 例）。
+
+**已达成：**
+
+| 项 | 结果 | 判定 |
+| :--- | :--- | :--- |
+| 配置 `sources[]` / `defaultProject` | `resolveSources` 派生旧配置、`validateSources` 校验（id / 同 `(baseUrl,kbUri)` / scope / enabled）、`resolveDefaultProject` 派生与 fail fast；非法配置启动报错 | 完成（`tests/sources.test.ts` 22 例） |
+| index.db v2 迁移 | `documents.source_id/project`、`retrieval_log.project/scopes_json`、`user_version=2` 事务迁移、`idx_documents_source`；按 source 的 `deleteMissing`/`touchOwnership`/`deleteSourcesNotIn`/`countsBySource` | 完成（`tests/index-sources.test.ts` 13 例；A 审查另用真实 `user_version=0` 旧库验证迁移） |
+| Gateway 多 source | 按 project/scopes 选源、并行 find + 单 source 5s 超时、三态（degraded/partial/ok）、uri 去重（project 优先）、`globalWeight=0.9`、`globalQuota=2`、`over-fetch=min(50, topK*3)` | 完成（`tests/gateway-sources.test.ts` 21 例，fake 双 KB） |
+| 接口接线 | HTTP `/api/search`、`/api/answer` 的 `project/scopes` 与 400；`/api/config`、`/api/index/status` 条件 `sources`；MCP schema；CLI `--project/--scopes`；`AnswerService`/`DshAnswerer` 请求级 context 闭包；`retrieval_log` 写 project/scopes | 完成（`tests/http` +5、`http-index` +6、`mcp` +6、`answer` +7、`cli` +1） |
+| 兼容 | 单 source 响应/旧 JSON 逐字不变；旧配置派生单 source；旧 4 参 `logRetrieval` 兼容；旧 125 例零回归 | 完成（A/B/C 三段独立审查均 PASS_WITH_MINOR、0 must-fix） |
+| live 80 条检索回归 | 真实旧库（`user_version=0` → 启动时自动迁移 v2，197 docs/2252 sections 不变）+ 真实 OpenViking 跑 product-gateway 80 条（80 行 / 0 error / 0 degraded / 41.5s），对照 2026-12-04 baseline：docRecall@5 0.851（0.811，+4.0 点）、sectionRecall@5 0.703（0.622，+8.1 点）、p95 625ms（955ms）、负样本 FP 0%（0/6） | **PASS**（报告 `eval/kb-qa/reports/m1.2-full80-2026-12-06.md`） |
+| 门禁 | `npm run build` 通过；`npm test` 214/214（0 fail，22 文件）；`npm run probe:cli` 3/3 | 达成 |
+
+**部分达成 / blocked / 未做：**
+
+| 项 | 现状 | 说明 |
+| :--- | :--- | :--- |
+| 第二真实 KB | **blocked/partial** | 本机只有 `mlbb/battle`（2026-12-06 复核 `viking://resources` 下仍只有 `mlbb`）；双 source 逻辑用 fake clients 覆盖，不用同 KB 双 project 冒充（M1.2 设计稿 §8） |
+| live 80 条回归 | **已完成（2026-12-06）** | 真实旧库迁移 + 真实 OpenViking，四项门禁全 PASS：docRecall@5 0.851（baseline 0.811）、sectionRecall@5 0.703（0.622）、p95 625ms（955ms）、负样本 FP 0%；对照的是 2026-12-04 旧 baseline，期间夹有 M1.1 提交与 KB 重新 ingest，+4.0 点不全部归因 M1.2 |
+| 评测跨项目 `must_not` | **未补** | `eval/kb-qa/` 未加多项目标注与回归；第二真实 KB 缺失期间无法做真实跨项目串味验证 |
+| C 段独立审查 | **完成**（本轮补做） | HTTP/MCP/CLI/Answer 接线：PASS_WITH_MINOR（0 must-fix / 2 should-fix / 6 nit）；**2 条 should-fix 已处理（task-9 完成）**：CLI `--project/--scopes` 缺值不再吞下一个 flag（exit 2）、`AnswerResult` 在 `partial + error` 时透传 `error`；`tests/cli.test.ts` / `tests/answer.test.ts` 锁定；nit 6 项留 backlog |
+
+**live 门禁取证（2026-12-06）**：工作区旧库副本 `<repo>/.tmp/eval-base`（`user_version=0`，无 `source_id` 列，197 docs / 2252 sections）在真实 `synaptex start` 启动时自动迁移到 `user_version=2`；迁移后计数不变、197 篇全部 `source_id='default'`/`project=''`，`retrieval_log` 1202→1282（80 条 live 请求各 1 行），未手工重建索引。live project/scopes：`--project mltrunk --scopes project "技能施法"` 返回 5 条结果（exit 0），`--project unknown-project --scopes project` 返回 `no source for project/scopes` 错误 JSON（exit 0）。取证与命令见 `eval/kb-qa/README.md`「M1.2 live 门禁（2026-12-06）」与 `.tmp/team/reports/eval-m1.2.md`。
+
+**已知限制与后续跟进**（A/B 审查已记录，不阻塞 M1.2 代码合并）：
+
+* 单显式 global source 也乘 `globalWeight`（0.9），所以“单 source 逐字不变”只对旧 project source 成立；live 回归必须用旧单 project 配置（B 审查 P7/M-6）。
+* `globalQuota` 仅在本轮有成功返回的 project source 时施加（B 审查 I-1 已修）；project 成功但 0 命中仍会限额，topK=50 时 over-fetch 不放大，global 密集时可能欠填。
+* `AnswerResult` 不携带 `partial` 标志与 `sources`，HTTP `/api/answer` 调用方仍看不到“尝试过哪些 source”；但 `partial:true + error` 时 `error` 已透传（弃权、空结果、fast/deep 正常结果均带，C 审查 SF-2 已修，task-9）。HTTP `scopes: []` 为 400，MCP 视为未提供（`project` 空/空白同样容错，C 审查 N-1）。
+* 多 source 配置下 `synaptex start` 横幅与 `/health` 仍只报旧 `openviking` 字段、`/api/config` 不含 `defaultProject`（C 审查 N-6，nit，单 source 旧 JSON 不受影响）。
+* 超时只 `Promise.race`、不 abort 底层请求；`sources` 在 partial/degraded 时含失败 source（B 审查 M-2/M-3）。
+* disabled source 的文档保留不 prune，`/api/index/status` 的 `sources` 计数含这些文档（A 审查 I2）。
+* CLI 多 source `index` 的 prune-on-success / no-prune-on-failure 仅仓库外冒烟，未入库（A 审查 I3）；建议后续固化为 `tests/cli-index.test.ts`。
+* 单 source 失败路径输出行序与 M1.1 略有差异、`touchOwnership` 未包事务、超时 0 被兜底为 5000ms 等 Minor 记入 backlog（A/B 审查）。
+
+**结论**：M1.2 的配置/索引/Gateway/接口/上下文接线已完成，单 source 兼容与 214 项测试门禁成立，A/B/C 三段独立审查均 PASS_WITH_MINOR（0 must-fix），C 审查 2 条 should-fix 已处理（task-9）；**live 80 条检索回归已于 2026-12-06 在真实旧库迁移 + 真实 OpenViking 上跑通，四项门禁全部 PASS**。剩余验收项“两个真实 KB 可同时索引检索”（第二真实 KB）与“eval 跨项目 `must_not` 标注”仍 blocked/未补，不能用 fake 双 KB 或同 KB 双 project 冒充，因此 task 6 记**部分完成**，M1.2 整体**部分完成**。下一步：接入第二真实 KB 后按其设计稿 §8 补跑双 KB 检索与 `must_not` 标注。
 
 ## 5. M1.3 记忆工具联邦
 

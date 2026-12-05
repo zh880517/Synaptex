@@ -1,6 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AnswerRunner, AppConfig, GatewayRunner, KbSection } from './types.js';
+import type {
+  AnswerRunner,
+  AppConfig,
+  GatewayRunner,
+  KbSection,
+  SearchContext,
+  SourceScope,
+} from './types.js';
 
 /** 请求体上限：64KB，超出返回 413。 */
 const MAX_BODY_BYTES = 64 * 1024;
@@ -9,11 +16,21 @@ const MAX_BODY_BYTES = 64 * 1024;
 const INDEX_HTML_PATH = new URL('../../web/index.html', import.meta.url);
 
 const MAX_TOP_K = 50;
+/** 检索可见范围枚举；HTTP 与 Gateway 共用同一字面量集合。 */
+const SOURCE_SCOPES: readonly SourceScope[] = ['project', 'global'];
 
 /** HTTP 层可选接的本地索引：状态、检索日志与反馈。 */
 export interface HttpIndex {
   counts(): { documents: number; sections: number };
-  logRetrieval(query: string, resultsJson: string, latencyMs: number, degraded: boolean): number;
+  /** 各 source 计数；存在且实际 source 数 >1 时 /api/index/status 才追加 sources 段。 */
+  countsBySource?(): ReadonlyArray<{ sourceId: string; documents: number; sections: number }>;
+  logRetrieval(
+    query: string,
+    resultsJson: string,
+    latencyMs: number,
+    degraded: boolean,
+    context?: SearchContext,
+  ): number;
   logFeedback(queryId: number | null, usedIds: readonly string[], negative: boolean): void;
   getSections(uri: string): KbSection[] | null;
 }
@@ -108,12 +125,52 @@ async function readJsonObject(req: IncomingMessage): Promise<Record<string, unkn
   return parsed as Record<string, unknown>;
 }
 
-function parseSearchRequest(body: Record<string, unknown>): { query: string; topK?: number } {
+/** 解析可选 project：undefined/null 视为未提供；空串/非 string 一律 400。 */
+function parseProject(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') throw new HttpError(400, 'project must be a non-empty string');
+  const project = raw.trim();
+  if (!project) throw new HttpError(400, 'project must be a non-empty string');
+  return project;
+}
+
+/**
+ * 解析可选 scopes：undefined/null 视为未提供；空数组显式 400（否则网关会返回
+ * "no source for project/scopes" 的 200，把调用方错误伪装成正常空结果）。
+ */
+function parseScopes(raw: unknown): SourceScope[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) throw new HttpError(400, 'scopes must be an array of project/global');
+  if (raw.length === 0) throw new HttpError(400, 'scopes must not be empty');
+  const scopes: SourceScope[] = [];
+  for (const item of raw) {
+    const scope = SOURCE_SCOPES.find((candidate) => candidate === item);
+    if (!scope) throw new HttpError(400, 'scopes must contain only project or global');
+    if (!scopes.includes(scope)) scopes.push(scope);
+  }
+  return scopes;
+}
+
+/** 把解析结果组装成 SearchContext；两项都未提供时返回 undefined，保持旧调用形状。 */
+function toSearchContext(project: string | undefined, scopes: SourceScope[] | undefined): SearchContext | undefined {
+  if (project === undefined && scopes === undefined) return undefined;
+  return { ...(project === undefined ? {} : { project }), ...(scopes === undefined ? {} : { scopes }) };
+}
+
+function parseSearchRequest(body: Record<string, unknown>): {
+  query: string;
+  topK?: number;
+  context?: SearchContext;
+} {
   const query = typeof body.query === 'string' ? body.query.trim() : '';
   if (!query) throw new HttpError(400, 'query must be a non-empty string');
 
+  const project = parseProject(body.project);
+  const scopes = parseScopes(body.scopes);
+  const context = toSearchContext(project, scopes);
+
   const rawTopK = body.topK;
-  if (rawTopK === undefined || rawTopK === null) return { query };
+  if (rawTopK === undefined || rawTopK === null) return { query, ...(context ? { context } : {}) };
   if (
     typeof rawTopK !== 'number' ||
     !Number.isInteger(rawTopK) ||
@@ -122,7 +179,7 @@ function parseSearchRequest(body: Record<string, unknown>): { query: string; top
   ) {
     throw new HttpError(400, `topK must be an integer between 1 and ${MAX_TOP_K}`);
   }
-  return { query, topK: rawTopK };
+  return { query, topK: rawTopK, ...(context ? { context } : {}) };
 }
 
 function parseAnswerMode(raw: unknown): 'fast' | 'deep' | 'auto' | undefined {
@@ -199,7 +256,7 @@ async function handleRequest(
         sendMethodNotAllowed(res, 'GET');
         return;
       }
-      sendJson(res, 200, {
+      const payload: Record<string, unknown> = {
         openviking: {
           baseUrl: config.openviking.baseUrl,
           kbUri: config.openviking.kbUri,
@@ -208,7 +265,17 @@ async function handleRequest(
         gateway: {
           topK: config.gateway.topK,
         },
-      });
+      };
+      // 只有显式多 source 配置才返回脱敏来源；旧单 KB/单 source JSON 逐字不变。
+      if (Array.isArray(config.sources) && config.sources.length > 1) {
+        payload.sources = config.sources.map((source) => ({
+          id: source.id,
+          project: source.project,
+          scope: source.scope,
+          kbUri: source.kbUri,
+        }));
+      }
+      sendJson(res, 200, payload);
       return;
     }
 
@@ -232,9 +299,21 @@ async function handleRequest(
         sendMethodNotAllowed(res, 'GET');
         return;
       }
-      sendJson(res, 200, index
-        ? { built: true, ...index.counts() }
-        : { built: false, documents: 0, sections: 0 });
+      if (!index) {
+        sendJson(res, 200, { built: false, documents: 0, sections: 0 });
+        return;
+      }
+      const payload: Record<string, unknown> = { built: true, ...index.counts() };
+      // 实际多 source 才追加 sources；单 source 保持旧 JSON 逐字不变（不按“能力是否存在”判断）。
+      const bySource = index.countsBySource?.();
+      if (bySource && bySource.length > 1) {
+        payload.sources = bySource.map((item) => ({
+          id: item.sourceId,
+          documents: item.documents,
+          sections: item.sections,
+        }));
+      }
+      sendJson(res, 200, payload);
       return;
     }
 
@@ -244,8 +323,8 @@ async function handleRequest(
         return;
       }
       const body = await readJsonObject(req);
-      const { query, topK } = parseSearchRequest(body);
-      const response = await gateway.search(query, topK);
+      const { query, topK, context } = parseSearchRequest(body);
+      const response = await gateway.search(query, topK, context);
       if (index) {
         try {
           response.queryId = index.logRetrieval(
@@ -253,6 +332,8 @@ async function handleRequest(
             JSON.stringify(response.results),
             response.latencyMs,
             response.degraded,
+            // 日志记请求上下文，不用命中自身归属（global 命中的 project 不是调用方 project）。
+            context,
           );
         } catch (err) {
           console.error('[synaptex] retrieval log failed:', err);
@@ -269,12 +350,18 @@ async function handleRequest(
       }
       if (!answer) throw new HttpError(503, 'LLM answer is not configured');
       const body = await readJsonObject(req);
-      const { query, topK } = parseSearchRequest(body);
+      const { query, topK, context } = parseSearchRequest(body);
       const mode = parseAnswerMode(body.mode);
-      const result = await answer.answer(query, topK, mode);
+      const result = await answer.answer(query, topK, mode, context);
       if (index) {
         try {
-          index.logRetrieval(query, JSON.stringify(result.results), result.latencyMs, result.degraded);
+          index.logRetrieval(
+            query,
+            JSON.stringify(result.results),
+            result.latencyMs,
+            result.degraded,
+            context,
+          );
         } catch (err) {
           console.error('[synaptex] answer log failed:', err);
         }

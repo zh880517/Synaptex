@@ -1,5 +1,5 @@
 import type { AnswerSection } from './distill.js';
-import type { AnswerDigest } from '../types.js';
+import type { AnswerDigest, SearchContext } from '../types.js';
 import { emptyAnswer, parseAnswerContent } from './parse.js';
 
 export interface LlmAnswererOptions {
@@ -40,7 +40,8 @@ export class LlmAnswerer {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  async answer(query: string, sections: readonly AnswerSection[]): Promise<AnswerDigest> {
+  // context 仅用于 deep 工具的检索范围；本 answerer 不用工具，忽略即可。
+  async answer(query: string, sections: readonly AnswerSection[], _context?: SearchContext): Promise<AnswerDigest> {
     if (sections.length === 0) return emptyAnswer();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('LLM answer timeout')), this.timeoutMs);

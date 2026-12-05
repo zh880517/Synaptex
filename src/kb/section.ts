@@ -1,4 +1,4 @@
-import type { GatewayConfig, KbDoc, KbSection, SearchHit } from '../types.js';
+import type { GatewayConfig, KbDoc, KbSection, SearchHit, SourceScope } from '../types.js';
 
 /**
  * KB section 层的词面处理与重排（对应 eval/kb-qa/adapters/gateway.mjs 的 no-graph 口径）。
@@ -180,6 +180,10 @@ interface RankedSection {
   score: number;
   lexical: number;
   text: string;
+  /** 多 source 检索时的归属；单 source 不产出，保持旧 JSON。 */
+  source?: string;
+  project?: string;
+  scope?: SourceScope;
 }
 
 /**
@@ -219,12 +223,19 @@ export function rankSections(
         + config.headingBonus * headingCoverage
         + config.bodyBonus * bodyCoverage
         + (boosts?.get(sectionKey(uri, section.heading)) ?? 0);
+      // global source 的最终 score 乘 sourceWeight（0.9≈10% 影响）；缺省 1 保持旧分数。
+      const weight = typeof doc.sourceWeight === 'number' && Number.isFinite(doc.sourceWeight)
+        ? doc.sourceWeight
+        : 1;
       candidates.push({
         uri,
         heading: section.heading,
-        score: round(score),
+        score: round(score * weight),
         lexical: round(lexical),
         text: section.text,
+        ...(typeof doc.sourceId === 'string' && doc.sourceId !== '' ? { source: doc.sourceId } : {}),
+        ...(typeof doc.project === 'string' ? { project: doc.project } : {}),
+        ...(doc.scope !== undefined ? { scope: doc.scope } : {}),
       });
     }
   }
@@ -250,12 +261,19 @@ export function rankSections(
   const best = picked[0];
   if (config.minLexical > 0 && best && best.lexical < config.minLexical) return [];
 
-  return picked.map((candidate, index) => ({
-    uri: candidate.uri,
-    heading: candidate.heading,
-    rank: index + 1,
-    score: candidate.score,
-    lexical: candidate.lexical,
-    snippet: snippetOf(candidate.text),
-  }));
+  return picked.map((candidate, index) => {
+    const hit: SearchHit = {
+      uri: candidate.uri,
+      heading: candidate.heading,
+      rank: index + 1,
+      score: candidate.score,
+      lexical: candidate.lexical,
+      snippet: snippetOf(candidate.text),
+    };
+    // 归属字段只在候选带 source 时透传（Gateway 仅多 source 时 annotate）。
+    if (candidate.source !== undefined) hit.source = candidate.source;
+    if (candidate.project !== undefined) hit.project = candidate.project;
+    if (candidate.scope !== undefined) hit.scope = candidate.scope;
+    return hit;
+  });
 }

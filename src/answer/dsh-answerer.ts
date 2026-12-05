@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { bootDsh, type DshRuntime } from '../dsh/boot.js';
-import type { AnswerBudget, AnswerDigest, GatewayRunner, SectionStore } from '../types.js';
+import type { AnswerBudget, AnswerDigest, GatewayRunner, SearchContext, SectionStore } from '../types.js';
 import type { AnswerSection } from './distill.js';
 import { emptyAnswer, parseAnswerContent } from './parse.js';
 import type { Answerer } from './types.js';
@@ -153,7 +153,7 @@ export class DshAnswerer implements Answerer {
     this.multiHopPrompt = options.multiHopPrompt ?? DEFAULT_MULTI_HOP_PROMPT;
   }
 
-  async answer(query: string, sections: readonly AnswerSection[]): Promise<AnswerDigest> {
+  async answer(query: string, sections: readonly AnswerSection[], context?: SearchContext): Promise<AnswerDigest> {
     const useTools = this.useTools && Boolean(this.gateway);
     if (sections.length === 0 && !useTools) return emptyAnswer();
     const seeds = useTools ? [] : sections;
@@ -183,7 +183,8 @@ export class DshAnswerer implements Answerer {
           sessionId,
           agentOptions: { provider: this.provider, model: this.model },
           setup: async (agentCtx: any) => {
-            await this.registerTools(agentCtx, toolState, useTools);
+            // context 按请求闭包传入：不能用实例字段，否则并发请求会串项目。
+            await this.registerTools(agentCtx, toolState, useTools, context);
           },
         }),
         timeoutMs,
@@ -227,7 +228,12 @@ export class DshAnswerer implements Answerer {
   }
 
   /** 注册 KB 工具并屏蔽 DSH base 的全局工具；fast 模式则全部屏蔽。 */
-  private async registerTools(agentCtx: any, state: ToolState | undefined, useTools: boolean): Promise<void> {
+  private async registerTools(
+    agentCtx: any,
+    state: ToolState | undefined,
+    useTools: boolean,
+    context?: SearchContext,
+  ): Promise<void> {
     if (!agentCtx?.tools) return;
     if (useTools && state) {
       const { defineTool } = await import('@deepseek-ai/dsh-tools');
@@ -266,7 +272,8 @@ export class DshAnswerer implements Answerer {
           }
           const topK = clampSearchTopK(args.topK);
           const response = await withToolTimeout(
-            gateway.search(args.query, topK),
+            // 每次 agent 创建时 registerTools 的闭包捕获本次请求 context（见 answer 的 setup）。
+            gateway.search(args.query, topK, context),
             toolTimeoutMs,
             'knowledge_search',
           ).catch((error) => {

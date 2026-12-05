@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 import {
   DEFAULT_MAX_ANSWER_CHARS,
   DEFAULT_PROMPT_CHAR_LIMIT,
@@ -197,7 +197,7 @@ test('config：M1.1b E2 输入/输出预算默认值与 merge 覆盖', () => {
   assert.equal(defaults?.maxAnswerChars, 900);
   assert.equal(defaults?.multiHopPrompt, true);
 
-  const dir = mkdtempSync(join(tmpdir(), 'synaptex-m11b-config-'));
+  const dir = makeTempDir('synaptex-m11b-config-');
   try {
     const file = join(dir, 'config.json');
     writeFileSync(file, JSON.stringify({ answer: { sectionTextLimit: 3000, multiHopPrompt: false } }), 'utf8');
@@ -208,6 +208,6 @@ test('config：M1.1b E2 输入/输出预算默认值与 merge 覆盖', () => {
     assert.equal(merged.answer?.promptCharLimit, 40_000);
     assert.equal(merged.answer?.maxAnswerChars, 900);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });

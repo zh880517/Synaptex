@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { dataDir, ensureDataDir, initConfig, loadConfig } from './config.js';
+import { dataDir, ensureDataDir, initConfig, loadConfig, resolveDefaultProject, resolveSources } from './config.js';
 import { AnswerService } from './answer/service.js';
 import { CitationVerifier } from './answer/citation-verifier.js';
 import { DshAnswerer } from './answer/dsh-answerer.js';
@@ -13,6 +13,7 @@ import { checkDsh } from './dsh/boot.js';
 import { Gateway } from './gateway.js';
 import { createHttpServer } from './http.js';
 import { buildIndex } from './index/build.js';
+import type { BuildIndexResult } from './index/build.js';
 import { IndexStore } from './index/store.js';
 import { OpenVikingClient } from './kb/openviking.js';
 import { RuleExtractor } from './units/rule-extractor.js';
@@ -20,7 +21,16 @@ import { LlmExtractor } from './units/llm-extractor.js';
 import { extractSections } from './units/pipeline.js';
 import { UnitStore } from './units/store.js';
 import type { UnitExtractor } from './units/pipeline.js';
-import type { AnswerMode, AppConfig, SectionStore, SearchResponse } from './types.js';
+import type {
+  AnswerMode,
+  AppConfig,
+  KbSource,
+  KbSourceConfig,
+  SearchContext,
+  SectionStore,
+  SearchResponse,
+  SourceScope,
+} from './types.js';
 
 const USAGE = `用法: synaptex <命令> [参数...]
 
@@ -30,8 +40,8 @@ const USAGE = `用法: synaptex <命令> [参数...]
   graph build        从 active units 构建本地 Engram 图（anchor/lexical/source 边）
   start              启动本地 HTTP 检索服务
   mcp                以 stdio MCP server 运行（供 Agent 接入）
-  search <query...>  检索知识库并以 JSON 输出
-  answer <query...>  生成最小关键点答案（--mode fast|deep|auto，--top-k N）
+  search <query...>  检索知识库并以 JSON 输出（--project <p>，--scopes project,global）
+  answer <query...>  生成最小关键点答案（--mode fast|deep|auto，--top-k N，--project <p>，--scopes project,global）
   check              检查 OpenViking、索引与检索网关
   extract [--limit N] [--provider rule|llm] [--force] [--heading-regex <re>] [--uri-regex <re>] [--per-doc N] [--concurrency N]  从章节索引生成 draft units（staging）
   units <list|activate|reject> [id]  查看/激活/拒绝 staging units；支持 --all [--extractor]
@@ -57,20 +67,89 @@ function openUnits(): UnitStore | undefined {
   return new UnitStore(file);
 }
 
-function buildClient(config: AppConfig): OpenVikingClient {
-  return new OpenVikingClient({
-    baseUrl: config.openviking.baseUrl,
-    kbUri: config.openviking.kbUri,
-  });
+/** 按 source 构造独立 client：多 source 索引各自连自己的 baseUrl/kbUri。 */
+function buildClientForSource(source: KbSourceConfig): OpenVikingClient {
+  return new OpenVikingClient({ baseUrl: source.baseUrl, kbUri: source.kbUri });
+}
+
+interface GatewayScope {
+  sources: KbSource[];
+  defaultProject?: string;
+}
+
+/**
+ * 由配置派生运行期 sources + defaultProject。
+ * 必须用 `sources` 构造 Gateway：legacy `client` 分支忽略 context.project/scopes，
+ * 继续用会让 project/scopes 过滤静默失效。只有 global source 时 defaultProject 为空并打 warning。
+ */
+function resolveGatewayScope(config: AppConfig): GatewayScope {
+  const configured = resolveSources(config);
+  const resolved = resolveDefaultProject(config, configured);
+  if (resolved.warning) console.error(`[config] ${resolved.warning}`);
+  return {
+    sources: configured.map((source) => ({
+      id: source.id,
+      project: source.project,
+      scope: source.scope,
+      client: buildClientForSource(source),
+      // 显式传 enabled：Gateway 缺省把漏传视为启用，disabled source 会被误调用。
+      enabled: source.enabled,
+    })),
+    defaultProject: resolved.project,
+  };
 }
 
 function buildGateway(
   config: AppConfig,
+  scope: GatewayScope,
   sections?: SectionStore,
   units?: UnitStore,
   graph?: GraphSignals,
 ): Gateway {
-  return new Gateway({ client: buildClient(config), config: config.gateway, sections, units, graph });
+  return new Gateway({
+    sources: scope.sources,
+    defaultProject: scope.defaultProject,
+    config: config.gateway,
+    sections,
+    units,
+    graph,
+  });
+}
+
+/**
+ * 取 flag 的取值：支持 `--flag=value` 与 `--flag value` 两种形式。
+ * 空格分隔形式下，下一个 token 缺失或以 `--` 开头一律视为“缺少取值”——
+ * 否则 `--project --scopes global q` 会把 `--scopes` 当成 project 值、把 `global q` 当成
+ * query 并 exit 0。`=` 形式维持“非空即接受”，取值合法性由调用方校验。
+ */
+function flagValue(arg: string, next: string | undefined, flag: string): string | undefined {
+  if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1);
+  if (next === undefined || next.startsWith('--')) return undefined;
+  return next;
+}
+
+/** 解析 `--scopes project,global`：逐项校验并去重；非法返回 undefined。 */
+function parseScopesArg(raw: string | undefined): SourceScope[] | undefined {
+  if (raw === undefined) return undefined;
+  const scopes: SourceScope[] = [];
+  for (const part of raw.split(',')) {
+    const value = part.trim();
+    if (value !== 'project' && value !== 'global') return undefined;
+    if (!scopes.includes(value)) scopes.push(value);
+  }
+  return scopes.length > 0 ? scopes : undefined;
+}
+
+/** 组装可选检索上下文；两项都未给出时返回 undefined，保持旧 CLI 调用形状。 */
+function toSearchContext(
+  project: string | undefined,
+  scopes: readonly SourceScope[] | undefined,
+): SearchContext | undefined {
+  if (project === undefined && scopes === undefined) return undefined;
+  return {
+    ...(project === undefined ? {} : { project }),
+    ...(scopes === undefined ? {} : { scopes }),
+  };
 }
 
 function experimentsEnabled(config: AppConfig): boolean {
@@ -191,27 +270,82 @@ async function commandGraph(args: string[]): Promise<number> {
 async function commandIndex(): Promise<number> {
   ensureDataDir();
   const config = loadConfig();
-  const client = buildClient(config);
+  const sources = resolveSources(config);
+  const enabled = sources.filter((source) => source.enabled);
+  if (enabled.length === 0) {
+    console.error('配置没有 enabled source，索引未执行');
+    return 1;
+  }
   const store = new IndexStore(indexPath());
+  const multi = sources.length > 1;
   console.log(`索引文件: ${indexPath()}`);
-  console.log(`KB: ${config.openviking.kbUri}`);
-  try {
-    const result = await buildIndex(client, store, {
-      concurrency: 4,
-      onProgress: ({ done, total, uri, skipped, failed }) => {
-        if (done % 20 === 0 || done === total) {
-          const status = failed ? 'FAILED' : skipped ? 'skip' : 'indexed';
-          console.log(`[${done}/${total}] ${status} ${uri}`);
-        }
-      },
-    });
+  if (!multi) {
+    // 旧单 KB 配置：输出与 M1.1 保持一致。
+    console.log(`KB: ${enabled[0]?.kbUri}`);
+  } else {
     console.log(
-      `索引完成: total=${result.total} indexed=${result.indexed} skipped=${result.skipped} removed=${result.removed} failed=${result.failed.length} documents=${result.documents} sections=${result.sections}`,
+      `sources: ${enabled.map((source) => `${source.id}(${source.kbUri}, project=${source.project}, scope=${source.scope})`).join(' | ')}`,
     );
-    for (const failure of result.failed.slice(0, 10)) {
-      console.log(`失败: ${failure.uri}: ${failure.error}`);
+  }
+  const totals = { total: 0, indexed: 0, skipped: 0, removed: 0, failed: 0 };
+  const sourceFailures: string[] = [];
+  try {
+    for (const source of enabled) {
+      const prefix = multi ? `[${source.id}] ` : '';
+      if (multi) {
+        console.log(`${prefix}开始: ${source.baseUrl} kbUri=${source.kbUri} project=${source.project} scope=${source.scope}`);
+      }
+      let result: BuildIndexResult;
+      try {
+        result = await buildIndex(buildClientForSource(source), store, {
+          sourceId: source.id,
+          project: source.project,
+          concurrency: 4,
+          onProgress: ({ done, total, uri, skipped, failed }) => {
+            if (done % 20 === 0 || done === total) {
+              const status = failed ? 'FAILED' : skipped ? 'skip' : 'indexed';
+              console.log(`${prefix}[${done}/${total}] ${status} ${uri}`);
+            }
+          },
+        });
+      } catch (error) {
+        // 单 source 保持旧行为（顶层 fatal 输出）；多 source 记录后继续其余 source。
+        if (!multi) throw error;
+        sourceFailures.push(`${source.id}: ${errorMessage(error)}`);
+        console.error(`${prefix}失败: ${errorMessage(error)}`);
+        continue;
+      }
+      totals.total += result.total;
+      totals.indexed += result.indexed;
+      totals.skipped += result.skipped;
+      totals.removed += result.removed;
+      totals.failed += result.failed.length;
+      // 单 source 的聚合行在循环后统一打印（与 M1.1 逐字一致），多 source 逐 source 打印。
+      if (multi) {
+        console.log(
+          `${prefix}索引完成: total=${result.total} indexed=${result.indexed} skipped=${result.skipped} removed=${result.removed} failed=${result.failed.length} documents=${result.documents} sections=${result.sections}`,
+        );
+      }
+      for (const failure of result.failed.slice(0, 10)) {
+        console.log(`${prefix}失败: ${failure.uri}: ${failure.error}`);
+      }
     }
-    return result.failed.length === 0 ? 0 : 1;
+    if (!multi) {
+      // 旧单 KB 输出：聚合行与原 `索引完成` 逐字一致（单 source 时各值相同）。
+      console.log(
+        `索引完成: total=${totals.total} indexed=${totals.indexed} skipped=${totals.skipped} removed=${totals.removed} failed=${totals.failed} documents=${store.counts().documents} sections=${store.counts().sections}`,
+      );
+    }
+    if (sourceFailures.length > 0 || totals.failed > 0) {
+      console.error('有 source 索引失败，跳过清理未配置 source');
+      return 1;
+    }
+    // 全部 source 成功后才 prune 未配置 source 的旧文档。
+    const removedSources = store.deleteSourcesNotIn(sources.map((source) => source.id));
+    if (multi || removedSources > 0) {
+      console.log(`清理未配置 source: 删除 ${removedSources} 文档`);
+    }
+    return 0;
   } finally {
     store.close();
   }
@@ -220,10 +354,12 @@ async function commandIndex(): Promise<number> {
 async function commandStart(): Promise<number> {
   ensureDataDir();
   const config = loadConfig();
+  // 只有 global source 时无 project 上下文：resolveGatewayScope 会显式 warning，不静默。
+  const scope = resolveGatewayScope(config);
   const store = openIndex();
   const units = experimentsEnabled(config) ? openUnits() : undefined;
   const graph = openGraph(config, units);
-  const gateway = buildGateway(config, store, units, graph);
+  const gateway = buildGateway(config, scope, store, units, graph);
   const answer = buildAnswerService(config, store, gateway);
   const server = createHttpServer({ gateway, config, index: store, answer });
 
@@ -282,18 +418,46 @@ async function commandStart(): Promise<number> {
 }
 
 async function commandSearch(args: string[]): Promise<number> {
-  const query = args.join(' ').trim();
+  let project: string | undefined;
+  let scopes: SourceScope[] | undefined;
+  const words: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (typeof arg !== 'string') continue;
+    if (arg === '--project' || arg.startsWith('--project=')) {
+      const value = flagValue(arg, args[i + 1], '--project')?.trim();
+      if (!value) {
+        console.error('--project 缺少取值');
+        return 2;
+      }
+      project = value;
+      if (!arg.includes('=')) i += 1;
+    } else if (arg === '--scopes' || arg.startsWith('--scopes=')) {
+      const parsed = parseScopesArg(flagValue(arg, args[i + 1], '--scopes'));
+      if (!parsed) {
+        console.error('--scopes 需为 project,global 的组合');
+        return 2;
+      }
+      scopes = parsed;
+      if (!arg.includes('=')) i += 1;
+    } else {
+      words.push(arg);
+    }
+  }
+  const query = words.join(' ').trim();
   if (!query) {
-    console.error('用法: synaptex search <query...>');
+    console.error('用法: synaptex search <query...> [--project <p>] [--scopes project,global]');
     return 2;
   }
+  const context = toSearchContext(project, scopes);
   const config = loadConfig();
+  const scope = resolveGatewayScope(config);
   const store = openIndex();
   const units = experimentsEnabled(config) ? openUnits() : undefined;
   const graph = openGraph(config, units);
-  const gateway = buildGateway(config, store, units, graph);
+  const gateway = buildGateway(config, scope, store, units, graph);
   try {
-    const response = await gateway.search(query);
+    const response = await gateway.search(query, undefined, context);
     console.log(JSON.stringify(response, null, 2));
     return 0;
   } catch (err) {
@@ -308,11 +472,13 @@ async function commandSearch(args: string[]): Promise<number> {
 async function commandAnswer(args: string[]): Promise<number> {
   let mode: AnswerMode | undefined;
   let topK: number | undefined;
+  let project: string | undefined;
+  let scopes: SourceScope[] | undefined;
   const words: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (typeof arg !== 'string') continue;
-    if (arg === '--mode' || arg?.startsWith('--mode=')) {
+    if (arg === '--mode' || arg.startsWith('--mode=')) {
       const raw = arg.includes('=') ? arg.slice('--mode='.length) : args[i + 1];
       if (raw !== 'fast' && raw !== 'deep' && raw !== 'auto') {
         console.error('--mode 需为 fast/deep/auto');
@@ -320,7 +486,7 @@ async function commandAnswer(args: string[]): Promise<number> {
       }
       mode = raw;
       if (!arg.includes('=')) i += 1;
-    } else if (arg === '--top-k' || arg?.startsWith('--top-k=')) {
+    } else if (arg === '--top-k' || arg.startsWith('--top-k=')) {
       const raw = arg.includes('=') ? arg.slice('--top-k='.length) : args[i + 1];
       topK = Number.parseInt(raw ?? '', 10);
       if (!Number.isInteger(topK) || topK < 1 || topK > 50) {
@@ -328,16 +494,36 @@ async function commandAnswer(args: string[]): Promise<number> {
         return 2;
       }
       if (!arg.includes('=')) i += 1;
+    } else if (arg === '--project' || arg.startsWith('--project=')) {
+      const value = flagValue(arg, args[i + 1], '--project')?.trim();
+      if (!value) {
+        console.error('--project 缺少取值');
+        return 2;
+      }
+      project = value;
+      if (!arg.includes('=')) i += 1;
+    } else if (arg === '--scopes' || arg.startsWith('--scopes=')) {
+      const parsed = parseScopesArg(flagValue(arg, args[i + 1], '--scopes'));
+      if (!parsed) {
+        console.error('--scopes 需为 project,global 的组合');
+        return 2;
+      }
+      scopes = parsed;
+      if (!arg.includes('=')) i += 1;
     } else {
       words.push(arg);
     }
   }
   const query = words.join(' ').trim();
   if (!query) {
-    console.error('用法: synaptex answer <query...> [--mode fast|deep|auto] [--top-k N]');
+    console.error(
+      '用法: synaptex answer <query...> [--mode fast|deep|auto] [--top-k N] [--project <p>] [--scopes project,global]',
+    );
     return 2;
   }
+  const context = toSearchContext(project, scopes);
   const config = loadConfig();
+  const scope = resolveGatewayScope(config);
   const store = openIndex();
   if (!store) {
     console.error('没有章节索引，请先运行 synaptex index');
@@ -345,7 +531,7 @@ async function commandAnswer(args: string[]): Promise<number> {
   }
   const units = experimentsEnabled(config) ? openUnits() : undefined;
   const graph = openGraph(config, units);
-  const gateway = buildGateway(config, store, units, graph);
+  const gateway = buildGateway(config, scope, store, units, graph);
   const answer = buildAnswerService(config, store, gateway);
   if (!answer) {
     store.close();
@@ -354,7 +540,7 @@ async function commandAnswer(args: string[]): Promise<number> {
     return 1;
   }
   try {
-    const result = await answer.answer(query, topK, mode);
+    const result = await answer.answer(query, topK, mode, context);
     console.log(JSON.stringify(result, null, 2));
     return result.degraded && result.answer.points.length === 0 ? 1 : 0;
   } catch (error) {
@@ -369,6 +555,7 @@ async function commandAnswer(args: string[]): Promise<number> {
 
 async function commandMcp(): Promise<number> {
   const config = loadConfig();
+  const scope = resolveGatewayScope(config);
   const store = openIndex();
   if (!store) {
     console.error('没有章节索引，请先运行 synaptex index');
@@ -376,7 +563,7 @@ async function commandMcp(): Promise<number> {
   }
   const units = experimentsEnabled(config) ? openUnits() : undefined;
   const graph = openGraph(config, units);
-  const gateway = buildGateway(config, store, units, graph);
+  const gateway = buildGateway(config, scope, store, units, graph);
   const answer = buildAnswerService(config, store, gateway);
   let server: Awaited<ReturnType<typeof runMcpStdio>> | undefined;
   try {
@@ -409,6 +596,7 @@ async function commandMcp(): Promise<number> {
 
 async function commandCheck(): Promise<number> {
   const config = loadConfig();
+  const scope = resolveGatewayScope(config);
   const base = config.openviking.baseUrl.replace(/\/+$/, '');
 
   let healthOk = false;
@@ -454,7 +642,7 @@ async function commandCheck(): Promise<number> {
   let response: SearchResponse | undefined;
   let gatewayError: string | undefined;
   try {
-    response = await buildGateway(config, store, units, graph).search('技能施法主链路');
+    response = await buildGateway(config, scope, store, units, graph).search('技能施法主链路');
   } catch (err) {
     gatewayError = errorMessage(err);
   } finally {

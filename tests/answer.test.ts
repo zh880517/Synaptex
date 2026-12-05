@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 import { LlmAnswerer } from '../src/answer/llm-answerer.js';
+import { DshAnswerer } from '../src/answer/dsh-answerer.js';
+import { ToolState } from '../src/answer/tool-state.js';
 import { CitationVerifier } from '../src/answer/citation-verifier.js';
 import { AnswerService } from '../src/answer/service.js';
 import { defaultConfig, initConfig, loadConfig } from '../src/config.js';
 import { createHttpServer } from '../src/http.js';
-import type { AnswerDigest, GatewayRunner, KbSection, SectionStore } from '../src/types.js';
+import type {
+  AnswerDigest,
+  GatewayRunner,
+  KbSection,
+  SearchContext,
+  SectionStore,
+} from '../src/types.js';
 
 const SECTIONS = [
   { uri: 'viking://kb/A.md', heading: '施法主链路', text: 'UI 输入后进入逻辑校验，然后 Cast 并通知表现层。' },
@@ -525,7 +533,7 @@ test('config：citationCheck 默认与 verifyCitations 兼容映射', () => {
   assert.equal(defaultConfig().answer?.citationMinSupport, 0.45);
   assert.equal(defaultConfig().answer?.citationKeepSupport, 0.8);
 
-  const dir = mkdtempSync(join(tmpdir(), 'synaptex-config-'));
+  const dir = makeTempDir('synaptex-config-');
   try {
     const file = join(dir, 'config.json');
     writeFileSync(file, JSON.stringify({ answer: { verifyCitations: true } }), 'utf8');
@@ -545,16 +553,22 @@ test('config：citationCheck 默认与 verifyCitations 兼容映射', () => {
     assert.equal(explicit.answer?.citationCheck, 'strict');
     assert.equal(explicit.answer?.verifyCitations, false);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });
 
 test('config：init 落盘省略 citationCheck，之后改 verifyCitations 可映射 strict', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'synaptex-init-'));
+  const dir = makeTempDir('synaptex-init-');
+  // initConfig → saveConfig → ensureDataDir 会按 dataDir() 创建数据目录；测试内把
+  // SYNAPTEX_HOME 指向临时目录，避免在干净机器上创建真实的 %APPDATA%\Synaptex / ~/.synaptex。
+  const originalSynaptexHome = process.env.SYNAPTEX_HOME;
+  process.env.SYNAPTEX_HOME = dir;
   try {
     const file = join(dir, 'config.json');
     const result = initConfig(file);
     assert.equal(result.created, true);
+    // 已存在时 initConfig 不覆盖、返回 created=false（行为不变）。
+    assert.equal(initConfig(file).created, false);
     const raw = JSON.parse(readFileSync(file, 'utf8')) as { answer?: Record<string, unknown> };
     assert.ok(raw.answer);
     assert.equal(Object.prototype.hasOwnProperty.call(raw.answer, 'citationCheck'), false);
@@ -565,7 +579,9 @@ test('config：init 落盘省略 citationCheck，之后改 verifyCitations 可�
     writeFileSync(file, JSON.stringify({ ...raw, answer: { ...raw.answer, verifyCitations: true } }), 'utf8');
     assert.equal(loadConfig(file).answer?.citationCheck, 'strict');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (originalSynaptexHome === undefined) delete process.env.SYNAPTEX_HOME;
+    else process.env.SYNAPTEX_HOME = originalSynaptexHome;
+    cleanupTempDir(dir);
   }
 });
 
@@ -755,6 +771,123 @@ test('AnswerService：gateway degraded 保持故障语义，不写成弃权', as
   assert.equal(calls, 0);
 });
 
+// ---- M1.2-C 审查 SF-2：partial + error 时把故障信息透传进 AnswerResult ----
+
+test('AnswerService：partial+error 且空结果（answerability=off）仍带出 error，degraded=false', async () => {
+  let calls = 0;
+  const gateway: GatewayRunner = {
+    async search(query) {
+      return {
+        query,
+        results: [],
+        latencyMs: 5,
+        degraded: false,
+        partial: true,
+        error: 'source b down',
+        sources: ['a', 'b'],
+      };
+    },
+  };
+  const answerer = {
+    answer: async () => {
+      calls += 1;
+      return makeDigest([{ text: '施法从 UI 输入开始', citations: [MAIN_CITATION] }]);
+    },
+  } as unknown as LlmAnswerer;
+  const service = new AnswerService({
+    gateway,
+    sections: kbStore(),
+    fastAnswerer: answerer,
+    deepAnswerer: answerer,
+    mode: 'fast',
+    answerability: 'off',
+    log: () => {},
+  });
+  const result = await service.answer('施法链路');
+  assert.deepEqual(result.answer, EMPTY_DIGEST);
+  assert.equal(result.results.length, 0);
+  assert.equal(result.error, 'source b down', 'partial+error 时必须透传 gateway error');
+  assert.equal(result.degraded, false, 'partial 不等于 degraded');
+  // 不新增 partial 字段（设计范围外，docs §10.6 记为已知边界）。
+  assert.equal(Object.hasOwn(result, 'partial'), false);
+  assert.equal(calls, 0);
+});
+
+test('AnswerService：partial+error 且 answerability 弃权时 error 与 abstain 同时保留', async () => {
+  let calls = 0;
+  const gateway: GatewayRunner = {
+    async search(query) {
+      return {
+        query,
+        results: [{ uri: KB_URI, heading: '施法主链路', rank: 1, score: 0.3, lexical: 0.3, snippet: '...' }],
+        latencyMs: 6,
+        degraded: false,
+        partial: true,
+        error: 'source b timeout',
+        sources: ['a', 'b'],
+      };
+    },
+  };
+  const answerer = {
+    answer: async () => {
+      calls += 1;
+      return makeDigest([{ text: '施法从 UI 输入开始', citations: [MAIN_CITATION] }]);
+    },
+  } as unknown as LlmAnswerer;
+  const logs: string[] = [];
+  const service = new AnswerService({
+    gateway,
+    sections: kbStore(),
+    fastAnswerer: answerer,
+    deepAnswerer: answerer,
+    mode: 'fast',
+    log: (message) => logs.push(message),
+  });
+  const result = await service.answer('施法链路');
+  assert.deepEqual(result.answer, EMPTY_DIGEST);
+  assert.equal(result.abstain, 'low-score', '弃权语义不变');
+  assert.equal(result.error, 'source b timeout', '弃权时不得丢失 partial 故障信息');
+  assert.equal(result.degraded, false);
+  assert.equal(Object.hasOwn(result, 'partial'), false);
+  assert.equal(calls, 0);
+  assert.ok(logs.some((line) => line.includes('abstained reason=low-score')));
+});
+
+test('AnswerService：partial+error 且 fast 正常返回结果时同样带出 error', async () => {
+  const digest = makeDigest([{ text: '施法从 UI 输入开始', citations: [MAIN_CITATION] }]);
+  const gateway: GatewayRunner = {
+    async search(query) {
+      return {
+        query,
+        results: [
+          { uri: KB_URI, heading: '施法主链路', rank: 1, score: 1, lexical: 1, snippet: '...' },
+          { uri: KB_URI, heading: '对象池', rank: 2, score: 0.9, lexical: 0.9, snippet: '...' },
+        ],
+        latencyMs: 4,
+        degraded: false,
+        partial: true,
+        error: 'source b down',
+        sources: ['a', 'b'],
+      };
+    },
+  };
+  const service = new AnswerService({
+    gateway,
+    sections: kbStore(),
+    fastAnswerer: fakeAnswerer(digest),
+    deepAnswerer: fakeAnswerer(digest),
+    mode: 'fast',
+    citationCheck: 'off',
+    log: () => {},
+  });
+  const result = await service.answer('施法链路');
+  assert.deepEqual(result.answer, digest);
+  assert.equal(result.mode, 'fast');
+  assert.equal(result.degraded, false);
+  assert.equal(result.error, 'source b down', '正常结果路径也必须透传 partial error');
+  assert.equal(Object.hasOwn(result, 'partial'), false);
+});
+
 test('AnswerService：answerability 阈值可由构造参数覆盖', async () => {
   const gateway: GatewayRunner = {
     async search(query) {
@@ -807,7 +940,7 @@ test('config：answerability 默认值与 merge 覆盖', () => {
   assert.equal(defaultConfig().answer?.answerabilityMinLexical, 0.045);
   assert.equal(defaultConfig().answer?.answerabilityMinScore, 0.355);
 
-  const dir = mkdtempSync(join(tmpdir(), 'synaptex-config-'));
+  const dir = makeTempDir('synaptex-config-');
   try {
     const file = join(dir, 'config.json');
     writeFileSync(
@@ -821,7 +954,7 @@ test('config：answerability 默认值与 merge 覆盖', () => {
     // 未显式覆盖的字段保留默认值。
     assert.equal(merged.answer?.answerabilityMinScore, 0.355);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });
 
@@ -949,4 +1082,135 @@ test('AnswerService：抽取式降级不让缺失候选占用抽取名额（有�
   assert.equal(result.degraded, true);
   assert.equal(result.answer.points.length, 1);
   assert.deepEqual(result.answer.citations, [MAIN_CITATION]);
+});
+
+// ---- M1.2 Task C：检索上下文（project/scopes）接线 ----
+
+test('AnswerService：context 透传到 gateway 与 fast answerer', async () => {
+  const context: SearchContext = { project: 'p2', scopes: ['global'] };
+  const searchContexts: Array<SearchContext | undefined> = [];
+  const answererContexts: Array<SearchContext | undefined> = [];
+  const digest = makeDigest([{ text: '施法从 UI 输入开始', citations: [MAIN_CITATION] }]);
+  const gateway: GatewayRunner = {
+    async search(query, _topK, ctx) {
+      searchContexts.push(ctx);
+      return {
+        query,
+        results: [{ uri: KB_URI, heading: '施法主链路', rank: 1, score: 1, lexical: 1, snippet: '...' }],
+        latencyMs: 1,
+        degraded: false,
+      };
+    },
+  };
+  const fast = {
+    async answer(_query: string, _sections: readonly unknown[], ctx?: SearchContext) {
+      answererContexts.push(ctx);
+      return digest;
+    },
+  } as unknown as LlmAnswerer;
+  const service = new AnswerService({
+    gateway,
+    sections: kbStore(),
+    fastAnswerer: fast,
+    deepAnswerer: fast,
+    mode: 'fast',
+    citationCheck: 'off',
+    answerability: 'off',
+  });
+  await service.answer('施法链路', 7, 'fast', context);
+  assert.deepEqual(searchContexts, [context]);
+  assert.deepEqual(answererContexts, [context]);
+});
+
+test('DshAnswerer：knowledge_search 闭包使用本次请求 context（不串请求）', async () => {
+  const calls: Array<SearchContext | undefined> = [];
+  const gateway: GatewayRunner = {
+    async search(query, _topK, context) {
+      calls.push(context);
+      return { query, results: [], latencyMs: 1, degraded: false };
+    },
+  };
+  const answerer = new DshAnswerer({ gateway, useTools: true, log: () => undefined });
+  const state = new ToolState({ maxToolCalls: 6, maxSearchCalls: 4, maxExpandCalls: 2 });
+  const capture = async (context: SearchContext): Promise<any> => {
+    const tools = new Map<string, any>();
+    const agentCtx = {
+      tools: {
+        register: (tool: any) => tools.set(tool.name, tool),
+        schemas: () => [],
+        restrict: () => undefined,
+      },
+    };
+    await (answerer as any).registerTools(agentCtx, state, true, context);
+    return tools.get('knowledge_search');
+  };
+  const first = await capture({ project: 'p1', scopes: ['project'] });
+  const second = await capture({ project: 'p2', scopes: ['global'] });
+  assert.ok(first && second);
+  await first.execute({ query: 'q1' }, {});
+  await second.execute({ query: 'q2' }, {});
+  assert.deepEqual(calls, [
+    { project: 'p1', scopes: ['project'] },
+    { project: 'p2', scopes: ['global'] },
+  ]);
+});
+
+test('DshAnswerer.answer：每次请求把 context 传给 registerTools（fake runtime，不 boot DSH）', async () => {
+  const calls: Array<SearchContext | undefined> = [];
+  const gateway: GatewayRunner = {
+    async search(query, _topK, context) {
+      calls.push(context);
+      return { query, results: [], latencyMs: 1, degraded: false };
+    },
+  };
+  const answerer = new DshAnswerer({
+    gateway,
+    sections: { getSections: () => null },
+    useTools: true,
+    log: () => undefined,
+    timeoutMs: 500,
+  });
+  const toolsBySession = new Map<string, Map<string, any>>();
+  const runtime = {
+    ctx: {
+      get: () => ({
+        create: async (options: any) => {
+          const tools = new Map<string, any>();
+          const agentCtx = {
+            tools: {
+              register: (tool: any) => tools.set(tool.name, tool),
+              schemas: () => [],
+              restrict: () => undefined,
+            },
+          };
+          await options.setup(agentCtx);
+          toolsBySession.set(options.sessionId, tools);
+          return {
+            agent: { followup: () => undefined, whenIdle: async () => undefined },
+            dispose: async () => undefined,
+          };
+        },
+      }),
+      on: () => () => undefined,
+    },
+  };
+  (answerer as any).ensureRuntime = async () => runtime;
+  // 没有 assistant 文本时 answer 会抛错，但 setup 已执行；本用例只验证 context 闭包接线。
+  await answerer.answer('q', [], { project: 'p9', scopes: ['global'] }).catch(() => undefined);
+  const tools = [...toolsBySession.values()][0];
+  assert.ok(tools);
+  await tools.get('knowledge_search')?.execute({ query: 'x' }, {});
+  assert.deepEqual(calls, [{ project: 'p9', scopes: ['global'] }]);
+});
+
+test('LlmAnswerer：接受并忽略 context（空 sections 直接返回空答案，不发请求）', async () => {
+  const answerer = new LlmAnswerer({
+    baseUrl: 'http://llm.local/v1',
+    model: 'm',
+    apiKey: 'k',
+    fetchImpl: (async () => { throw new Error('should not fetch'); }) as typeof fetch,
+  });
+  assert.deepEqual(await answerer.answer('缺失内容', [], { project: 'p1', scopes: ['global'] }), {
+    points: [], citations: [], chars: 0, tokensEstimate: 0,
+  });
 });

@@ -1,7 +1,42 @@
+/** source 可见范围：project 只对本项目可见；global 跨项目可见。 */
+export type SourceScope = 'project' | 'global';
+
 export interface KbDoc {
   uri: string;
   score: number;
   content?: string;
+  /** 命中文档所属 source；由 Gateway 在多 source 检索时注入。 */
+  sourceId?: string;
+  project?: string;
+  scope?: SourceScope;
+  /** global source 的最终分数权重；缺省不乘。 */
+  sourceWeight?: number;
+}
+
+/** 配置层 source：一个 KB 的访问入口与归属。 */
+export interface KbSourceConfig {
+  /** 全配置唯一，如 'mlbb'。 */
+  id: string;
+  baseUrl: string;
+  kbUri: string;
+  project: string;
+  scope: SourceScope;
+  enabled: boolean;
+}
+
+/** 运行期 source：配置 + 客户端；由 Gateway 使用。 */
+export interface KbSource {
+  id: string;
+  project: string;
+  scope: SourceScope;
+  client: KbClient;
+  enabled?: boolean;
+}
+
+/** 检索上下文：项目与可见范围；HTTP/MCP/CLI/Answer/Gateway 共用。 */
+export interface SearchContext {
+  project?: string;
+  scopes?: readonly SourceScope[];
 }
 
 export interface KbFileRef {
@@ -41,6 +76,12 @@ export interface GatewayConfig {
   unitWeight?: number;
   /** active unit 图扩散对 source section 的加权；缺省 0.15。 */
   graphWeight?: number;
+  /** global source 最终分数权重；缺省 0.9。 */
+  globalWeight?: number;
+  /** global source 最多保留条数；缺省 2。 */
+  globalQuota?: number;
+  /** 单 source find 超时（毫秒）；缺省 5000。 */
+  sourceTimeoutMs?: number;
 }
 
 export interface SearchHit {
@@ -50,6 +91,10 @@ export interface SearchHit {
   score: number;
   lexical: number;
   snippet: string;
+  /** 命中 source；仅在多 source 检索时输出，单 source 保持旧 JSON。 */
+  source?: string;
+  project?: string;
+  scope?: SourceScope;
 }
 
 export interface AnswerPoint {
@@ -119,7 +164,7 @@ export interface AnswerResult {
 }
 
 export interface AnswerRunner {
-  answer(query: string, topK?: number, mode?: AnswerMode): Promise<AnswerResult>;
+  answer(query: string, topK?: number, mode?: AnswerMode, context?: SearchContext): Promise<AnswerResult>;
 }
 
 export interface SearchResponse {
@@ -132,10 +177,14 @@ export interface SearchResponse {
   queryId?: number;
   /** 最小关键点答案；由 top sections 提取，避免 Agent 读长文。 */
   answer?: AnswerDigest;
+  /** 部分 source 失败但有结果时为 true（degraded=false）。 */
+  partial?: boolean;
+  /** 实际参与检索的 source；仅多 source 时输出。 */
+  sources?: string[];
 }
 
 export interface GatewayRunner {
-  search(query: string, topK?: number): Promise<SearchResponse>;
+  search(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse>;
 }
 
 export interface LlmConfig {
@@ -151,6 +200,10 @@ export interface AppConfig {
     kbUri: string;
     project: string;
   };
+  /** 多 KB 配置；缺省/空数组时由 openviking 派生单 source（旧配置兼容）。 */
+  sources?: KbSourceConfig[];
+  /** 缺省项目；缺省时按 openviking.project → 首个 enabled project source 派生。 */
+  defaultProject?: string;
   server: {
     host: string;
     port: number;

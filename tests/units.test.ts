@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 import { RuleExtractor, ruleExtract } from '../src/units/rule-extractor.js';
 import { extractSections } from '../src/units/pipeline.js';
 import { UnitStore } from '../src/units/store.js';
@@ -13,7 +12,7 @@ function section(heading: string, text: string, uri = 'viking://kb/A.md'): KbSec
 }
 
 function tempStore(): { dir: string; store: UnitStore } {
-  const dir = mkdtempSync(path.join(tmpdir(), 'synaptex-units-test-'));
+  const dir = makeTempDir('synaptex-units-test-');
   return { dir, store: new UnitStore(path.join(dir, 'units.db')) };
 }
 
@@ -62,7 +61,7 @@ test('extractSections：单篇提取失败不中断整批', async () => {
     assert.equal(store.counts().draft, 1);
   } finally {
     store.close();
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });
 
@@ -100,6 +99,6 @@ test('extractSections：幂等、更新、staging 状态', async () => {
     assert.equal(store.list('active').length, 1);
   } finally {
     store.close();
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });

@@ -8,6 +8,7 @@ import type {
   CitationCheckMode,
   GatewayRunner,
   KbSection,
+  SearchContext,
   SearchHit,
   SectionStore,
 } from '../types.js';
@@ -93,9 +94,14 @@ export class AnswerService implements AnswerRunner {
     this.logSink = options.log ?? ((message) => { process.stderr.write(`[answer] ${message}\n`); });
   }
 
-  async answer(query: string, topK?: number, modeOverride?: AnswerMode): Promise<AnswerResult> {
+  async answer(
+    query: string,
+    topK?: number,
+    modeOverride?: AnswerMode,
+    context?: SearchContext,
+  ): Promise<AnswerResult> {
     const started = performance.now();
-    const response = await this.gateway.search(query, topK ?? this.candidateTopK);
+    const response = await this.gateway.search(query, topK ?? this.candidateTopK, context);
     // 检索故障保持 degraded 语义，不能被“弃权”掩盖。
     if (response.degraded) {
       return {
@@ -107,6 +113,9 @@ export class AnswerService implements AnswerRunner {
         ...(response.error ? { error: response.error } : {}),
       };
     }
+    // 部分 source 失败（partial + error）不改变 degraded/abstain 语义，但故障信息必须带出去：
+    // 否则调用方会把“某 source 故障导致覆盖面缩小/结果为空”误读为“KB 没有内容”。
+    const partialError = response.partial === true && response.error ? response.error : undefined;
     // answerability 门禁：检索后、fast/deep 之前；正确弃权不算 degraded。
     if (this.answerability !== 'off') {
       const assessment = assessAnswerability(response.results, {
@@ -125,11 +134,19 @@ export class AnswerService implements AnswerRunner {
           degraded: false,
           mode: 'fast',
           abstain: assessment.reason,
+          ...(partialError ? { error: partialError } : {}),
         };
       }
     }
     if (response.results.length === 0) {
-      return { query, answer: emptyAnswer(), results: response.results, latencyMs: response.latencyMs, degraded: false };
+      return {
+        query,
+        answer: emptyAnswer(),
+        results: response.results,
+        latencyMs: response.latencyMs,
+        degraded: false,
+        ...(partialError ? { error: partialError } : {}),
+      };
     }
     const candidates = this.collectSections(response.results);
     const requested = modeOverride ?? this.mode;
@@ -139,14 +156,14 @@ export class AnswerService implements AnswerRunner {
     // auto/fast 都先跑 fast；auto 只有在 fast 低置信时才进 deep。
     if (requested !== 'deep') {
       try {
-        const raw = await this.fastAnswerer.answer(query, candidates);
+        const raw = await this.fastAnswerer.answer(query, candidates, context);
         const checked = await this.applyCitationCheck(this.validate(raw));
         if (checked.points.length > 0) fastAnswer = checked;
         if (requested === 'fast') {
-          if (fastAnswer) return this.result(query, fastAnswer, response.results, started, 'fast');
+          if (fastAnswer) return this.result(query, fastAnswer, response.results, started, 'fast', partialError);
           errors.push('fast answer had no supported citations');
         } else if (fastAnswer && isConfident(fastAnswer, response.results)) {
-          return this.result(query, fastAnswer, response.results, started, 'fast');
+          return this.result(query, fastAnswer, response.results, started, 'fast', partialError);
         }
       } catch (error) {
         errors.push(`fast failed: ${errorMessage(error)}`);
@@ -155,10 +172,10 @@ export class AnswerService implements AnswerRunner {
 
     if (requested !== 'fast') {
       try {
-        const raw = await this.deepAnswerer.answer(query, []);
+        const raw = await this.deepAnswerer.answer(query, [], context);
         const checked = await this.applyCitationCheck(this.validate(raw));
         if (checked.points.length > 0) {
-          return this.result(query, checked, response.results, started, 'deep');
+          return this.result(query, checked, response.results, started, 'deep', partialError);
         }
         errors.push('deep answer had no supported citations');
       } catch (error) {
@@ -167,7 +184,7 @@ export class AnswerService implements AnswerRunner {
     }
 
     if (fastAnswer) {
-      return this.result(query, fastAnswer, response.results, started, 'fast');
+      return this.result(query, fastAnswer, response.results, started, 'fast', partialError);
     }
 
     // 最后降级：从已取 section 做抽取式答案，至少给 Agent 可用内容。
@@ -343,6 +360,7 @@ export class AnswerService implements AnswerRunner {
     results: SearchHit[],
     started: number,
     mode: AnswerMode,
+    error?: string,
   ): AnswerResult {
     return {
       query,
@@ -351,6 +369,7 @@ export class AnswerService implements AnswerRunner {
       latencyMs: Math.round(performance.now() - started),
       degraded: false,
       mode,
+      ...(error ? { error } : {}),
     };
   }
 }

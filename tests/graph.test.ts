@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 import { buildGraph } from '../src/graph/build.js';
 import { GraphSignals } from '../src/graph/signals.js';
 import { GraphStore } from '../src/graph/store.js';
@@ -30,7 +29,7 @@ function unit(id: string, overrides: Partial<UnitRecord> = {}): UnitRecord {
 }
 
 test('buildGraph：anchor/source/lexical 边与扩散激活', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'synaptex-graph-test-'));
+  const dir = makeTempDir('synaptex-graph-test-');
   const store = new GraphStore(path.join(dir, 'units.db'));
   try {
     const units = [
@@ -50,6 +49,6 @@ test('buildGraph：anchor/source/lexical 边与扩散激活', () => {
     assert.ok([...boosts.values()].some((value) => value > 0));
   } finally {
     store.close();
-    rmSync(dir, { recursive: true, force: true });
+    cleanupTempDir(dir);
   }
 });

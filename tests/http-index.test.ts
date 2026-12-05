@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { defaultConfig } from '../src/config.js';
 import { createHttpServer, type HttpIndex } from '../src/http.js';
-import type { GatewayRunner, SearchResponse } from '../src/types.js';
+import type { AppConfig, GatewayRunner, SearchContext, SearchResponse } from '../src/types.js';
 
 function fakeGateway(): GatewayRunner {
   return {
@@ -27,21 +27,43 @@ function fakeGateway(): GatewayRunner {
   };
 }
 
-function fakeIndex(): HttpIndex & {
-  retrievalLogs: Array<{ query: string; latencyMs: number; degraded: boolean }>;
+interface FakeIndexOptions {
+  /** 模拟 IndexStore.countsBySource()；不传则模拟“没有该方法的旧实现”。 */
+  countsBySource?: Array<{ sourceId: string; documents: number; sections: number }>;
+}
+
+function fakeIndex(options: FakeIndexOptions = {}): HttpIndex & {
+  retrievalLogs: Array<{
+    query: string;
+    latencyMs: number;
+    degraded: boolean;
+    context?: SearchContext;
+  }>;
   feedbacks: Array<{ queryId: number | null; usedIds: readonly string[]; negative: boolean }>;
 } {
-  const retrievalLogs: Array<{ query: string; latencyMs: number; degraded: boolean }> = [];
+  const retrievalLogs: Array<{
+    query: string;
+    latencyMs: number;
+    degraded: boolean;
+    context?: SearchContext;
+  }> = [];
   const feedbacks: Array<{ queryId: number | null; usedIds: readonly string[]; negative: boolean }> = [];
+  const counts = options.countsBySource
+    ? {
+      documents: options.countsBySource.reduce((sum, item) => sum + item.documents, 0),
+      sections: options.countsBySource.reduce((sum, item) => sum + item.sections, 0),
+    }
+    : { documents: 1, sections: 2 };
   return {
     retrievalLogs,
     feedbacks,
-    counts: () => ({ documents: 1, sections: 2 }),
+    counts: () => ({ ...counts }),
+    ...(options.countsBySource ? { countsBySource: () => options.countsBySource! } : {}),
     getSections(uri) {
       return [{ uri, heading: '技能施法主链路', level: 2, text: '完整 section 正文' }];
     },
-    logRetrieval(query, _resultsJson, latencyMs, degraded) {
-      retrievalLogs.push({ query, latencyMs, degraded });
+    logRetrieval(query, _resultsJson, latencyMs, degraded, context) {
+      retrievalLogs.push({ query, latencyMs, degraded, context });
       return 7;
     },
     logFeedback(queryId, usedIds, negative) {
@@ -50,13 +72,27 @@ function fakeIndex(): HttpIndex & {
   };
 }
 
+/** 显式多 source 配置（HTTP /api/config 脱敏输出用）。 */
+function configWithSources(count: number): AppConfig {
+  const sources = Array.from({ length: count }, (_unused, index) => ({
+    id: `s${index + 1}`,
+    baseUrl: `http://kb-${index + 1}.local`,
+    kbUri: `viking://kb/${index + 1}`,
+    project: `p${index + 1}`,
+    scope: (index === count - 1 && count > 1 ? 'global' : 'project') as 'project' | 'global',
+    enabled: true,
+  }));
+  return { ...defaultConfig(), sources };
+}
+
 async function withServer(
   run: (base: string, index: ReturnType<typeof fakeIndex>) => Promise<void>,
+  options: { config?: AppConfig; index?: FakeIndexOptions } = {},
 ): Promise<void> {
-  const index = fakeIndex();
+  const index = fakeIndex(options.index);
   const server = createHttpServer({
     gateway: fakeGateway(),
-    config: defaultConfig(),
+    config: options.config ?? defaultConfig(),
     index,
   });
   await new Promise<void>((resolve, reject) => {
@@ -108,6 +144,98 @@ test('POST /api/search 写检索日志并返回 queryId', async () => {
     assert.equal(body.queryId, 7);
     assert.equal(index.retrievalLogs.length, 1);
     assert.equal(index.retrievalLogs[0]?.query, '技能施法主链路');
+  });
+});
+
+test('GET /api/index/status：countsBySource 只有 1 个 source 时保持旧 JSON', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(`${base}/api/index/status`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(
+      await response.json(),
+      { built: true, documents: 1, sections: 2 },
+    );
+  }, { index: { countsBySource: [{ sourceId: 'default', documents: 1, sections: 2 }] } });
+});
+
+test('GET /api/index/status：实际多 source 时追加 sources', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(`${base}/api/index/status`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      built: true,
+      documents: 4,
+      sections: 6,
+      sources: [
+        { id: 'a', documents: 1, sections: 2 },
+        { id: 'b', documents: 3, sections: 4 },
+      ],
+    });
+  }, {
+    index: {
+      countsBySource: [
+        { sourceId: 'a', documents: 1, sections: 2 },
+        { sourceId: 'b', documents: 3, sections: 4 },
+      ],
+    },
+  });
+});
+
+test('GET /api/config：显式单 source 保持旧 JSON（不含 sources）', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(`${base}/api/config`);
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as Record<string, unknown>;
+    assert.equal(Object.hasOwn(body, 'sources'), false);
+    assert.deepEqual(body, {
+      openviking: {
+        baseUrl: defaultConfig().openviking.baseUrl,
+        kbUri: defaultConfig().openviking.kbUri,
+        project: defaultConfig().openviking.project,
+      },
+      gateway: { topK: defaultConfig().gateway.topK },
+    });
+  }, { config: configWithSources(1) });
+});
+
+test('GET /api/config：显式多 source 时返回脱敏 sources（不含 baseUrl/enabled）', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(`${base}/api/config`);
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      sources?: Array<{ id: string; project: string; scope: string; kbUri: string }>;
+    };
+    assert.deepEqual(body.sources, [
+      { id: 's1', project: 'p1', scope: 'project', kbUri: 'viking://kb/1' },
+      { id: 's2', project: 'p2', scope: 'global', kbUri: 'viking://kb/2' },
+    ]);
+    const payload = JSON.stringify(body);
+    assert.equal(payload.includes('kb-1.local'), false);
+    assert.equal(payload.includes('enabled'), false);
+  }, { config: configWithSources(2) });
+});
+
+test('POST /api/search 把请求 context 写入检索日志', async () => {
+  await withServer(async (base, index) => {
+    const response = await fetch(`${base}/api/search`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '技能施法主链路', project: ' p1 ', scopes: ['global', 'global'] }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(index.retrievalLogs[0]?.context, { project: 'p1', scopes: ['global'] });
+  });
+});
+
+test('POST /api/search 未给 project/scopes 时检索日志 context 为 undefined', async () => {
+  await withServer(async (base, index) => {
+    const response = await fetch(`${base}/api/search`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '技能施法主链路' }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(index.retrievalLogs[0]?.context, undefined);
   });
 });
 

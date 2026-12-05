@@ -4,13 +4,26 @@ import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { defaultConfig } from '../src/config.js';
 import { createHttpServer } from '../src/http.js';
-import type { GatewayRunner, SearchHit, SearchResponse } from '../src/types.js';
+import type {
+  AnswerMode,
+  AnswerRunner,
+  GatewayRunner,
+  SearchContext,
+  SearchHit,
+  SearchResponse,
+} from '../src/types.js';
 
 const config = defaultConfig();
 
+/** 记录网关收到的 context，用于断言 HTTP 解析/透传。 */
+const gatewayCalls: Array<{ query: string; topK?: number; context?: SearchContext }> = [];
+/** 记录 /api/answer 收到的参数。 */
+const answerCalls: Array<{ query: string; topK?: number; mode?: AnswerMode; context?: SearchContext }> = [];
+
 /** 内存假网关：不访问真实 OpenViking。 */
 const fakeGateway: GatewayRunner = {
-  async search(query: string, topK?: number): Promise<SearchResponse> {
+  async search(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse> {
+    gatewayCalls.push({ query, topK, context });
     if (query === '降级查询') {
       return { query, results: [], latencyMs: 7, degraded: true, error: 'kb unavailable' };
     }
@@ -27,6 +40,19 @@ const fakeGateway: GatewayRunner = {
   },
 };
 
+const fakeAnswer: AnswerRunner = {
+  async answer(query, topK, mode, context) {
+    answerCalls.push({ query, topK, mode, context });
+    return {
+      query,
+      answer: { points: [], citations: [], chars: 0, tokensEstimate: 0 },
+      results: [],
+      latencyMs: 1,
+      degraded: false,
+    };
+  },
+};
+
 function postSearch(body: unknown): Promise<Response> {
   return fetch(`${baseUrl}/api/search`, {
     method: 'POST',
@@ -40,7 +66,7 @@ let baseUrl = '';
 
 describe('createHttpServer', () => {
   before(async () => {
-    server = createHttpServer({ gateway: fakeGateway, config });
+    server = createHttpServer({ gateway: fakeGateway, config, answer: fakeAnswer });
     await new Promise<void>((resolve, reject) => {
       const onError = (err: Error): void => reject(err);
       server.once('error', onError);
@@ -112,6 +138,8 @@ describe('createHttpServer', () => {
     assert.equal(body.degraded, false);
     assert.equal(Array.isArray(body.results), true);
     assert.ok(body.results.length > 0);
+    // 单 source 响应形状逐字不变：不出现 sources/partial 等新键。
+    assert.deepEqual(Object.keys(body).sort(), ['degraded', 'latencyMs', 'query', 'results']);
     const first = body.results[0];
     assert.ok(first);
     assert.deepEqual(Object.keys(first).sort(), [
@@ -131,6 +159,66 @@ describe('createHttpServer', () => {
     assert.equal(res.status, 200);
     const body = (await res.json()) as SearchResponse;
     assert.equal(body.results.length, 1);
+  });
+
+  it('POST /api/search 解析并透传 project/scopes（trim + 去重）', async () => {
+    const offset = gatewayCalls.length;
+    const res = await postSearch({
+      query: '章节',
+      project: '  mltrunk  ',
+      scopes: ['global', 'global', 'project'],
+    });
+    assert.equal(res.status, 200);
+    assert.equal(gatewayCalls.length, offset + 1);
+    assert.deepEqual(gatewayCalls[offset]?.context, { project: 'mltrunk', scopes: ['global', 'project'] });
+  });
+
+  it('POST /api/search 未给 project/scopes 时不构造 context', async () => {
+    const offset = gatewayCalls.length;
+    const res = await postSearch({ query: '章节' });
+    assert.equal(res.status, 200);
+    assert.equal(gatewayCalls[offset]?.context, undefined);
+  });
+
+  it('POST /api/search 校验 project/scopes', async () => {
+    const invalidBodies: Array<Record<string, unknown>> = [
+      { query: '章节', project: '' },
+      { query: '章节', project: '   ' },
+      { query: '章节', project: 123 },
+      { query: '章节', scopes: [] },
+      { query: '章节', scopes: 'project' },
+      { query: '章节', scopes: ['project', 'other'] },
+      { query: '章节', scopes: [1] },
+    ];
+    for (const body of invalidBodies) {
+      const res = await postSearch(body);
+      assert.equal(res.status, 400, `body=${JSON.stringify(body)}`);
+      const payload = (await res.json()) as { error: string };
+      assert.equal(typeof payload.error, 'string');
+    }
+  });
+
+  it('POST /api/answer 解析并透传 project/scopes', async () => {
+    const offset = answerCalls.length;
+    const res = await fetch(`${baseUrl}/api/answer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '章节', mode: 'fast', project: 'mltrunk', scopes: ['project'] }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(answerCalls.length, offset + 1);
+    assert.equal(answerCalls[offset]?.query, '章节');
+    assert.equal(answerCalls[offset]?.mode, 'fast');
+    assert.deepEqual(answerCalls[offset]?.context, { project: 'mltrunk', scopes: ['project'] });
+  });
+
+  it('POST /api/answer 非法 scopes 返回 400', async () => {
+    const res = await fetch(`${baseUrl}/api/answer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '章节', scopes: [] }),
+    });
+    assert.equal(res.status, 400);
   });
 
   it('POST /api/search 透传降级信息', async () => {
