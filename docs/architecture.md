@@ -135,6 +135,10 @@ flowchart LR
 | `answer.answerability` | `heuristic` | top1 词面/分数过低时弃权 |
 | `answer.answerabilityMinLexical` | 0.045 | top1 lexical 下限 |
 | `answer.answerabilityMinScore` | 0.355 | top1 score 下限 |
+| `answer.sectionTextLimit` | 2400 | 每个候选 section 喂给答案的最大字符数 |
+| `answer.promptCharLimit` | 40000 | 单次答案 prompt 的 section 文本总护栏 |
+| `answer.maxAnswerChars` | 900 | 答案总字符上限；系统提示与 parse 共用 |
+| `answer.multiHopPrompt` | true | 是否附加“多子问题拆分”的自条件化指令 |
 | `answer.budget` | 6 / 4 / 2 | 总工具 / search / expand 次数 |
 
 ## 4. 数据模型
@@ -256,7 +260,8 @@ flowchart TD
 * **auto**：先 fast，低置信才 deep；低置信判据是分数、点数、长度三者同时满足。
 * **citationCheck**：`heuristic` 丢弃启发式低支持点；`strict` 低分丢、高分直接留、中间区间交 LLM verifier。
 * fast 无有效 citation、deep 失败/超时、最终都失败时，降级到抽取式 `distillAnswer`，并标记 `degraded=true`。
-* 输出上限：1~5 条、单条 240 字、总 600 字；citation 支持 `S1..Sn` 与 `uri#heading` 两种写法。
+* 输出上限：1~5 条、单条 240 字、总 900 字（配置默认；parse 通用兜底默认 600）；citation 支持 `S1..Sn` 与 `uri#heading` 两种写法。
+* 输入预算：每个候选 section 最多 `sectionTextLimit=2400` 字，单次 prompt 的 section 文本总量不超过 `promptCharLimit=40000`；超出时优先保留靠前候选。
 
 > 图注：answerability 的 `no-results` 实际在“results 为空”判断之前处理（结果等价）；strict 在 verifier 未注入/失败时回退 heuristic；fast 点全部被过滤时也会走抽取式 fallback（图中为简洁未画）。
 
@@ -326,7 +331,7 @@ DSH 只允许输出一个 JSON 对象：
 
 校验分四层：
 
-1. **解析层**：`answerable=false` → 空答案；最多 5 条、单条 240 字、总 600 字；citation 必须是 `S1..Sn` 或 `uri#heading`。
+1. **解析层**：`answerable=false` → 空答案；最多 5 条、单条 240 字、总预算取 `answer.maxAnswerChars`（默认 900；parse 通用默认 600）；citation 必须是 `S1..Sn` 或 `uri#heading`。
 2. **结构层**：citation 指向的 section 必须真实存在；否则丢弃该答案点。
 3. **启发式层**（`citationCheck=heuristic`，默认）：token 覆盖率 + 文件/代码锚点 + 数字一致性；低于 `citationMinSupport` 的点丢弃。离线 74 点回放 precision/recall 约 82.8%（不承诺 90%）。
 4. **可选语义层**（`citationCheck=strict`）：低分点直接丢、高分点（≥`citationKeepSupport`）直接留、中间区间交 LLM verifier；high 档抽检 93.8%。`verifyCitations=true` 是旧 strict 开关，兼容保留。
@@ -460,6 +465,22 @@ citation 抽检：默认 heuristic 在 74 点回放上 precision/recall 约 **82
 
 **结论**：默认 heuristic 约 83~85%（单 run 实测），90% 需要 strict（实测 93.9%）；多跳答案覆盖不足，M1.1b 先补多跳答案质量，再进 M1.2。
 
+### 9.2 M1.1b 多跳答案质量（2026-12-05）
+
+改动：section 输入 900→2400 字、prompt 总护栏 40000、答案预算 600→900；prompt 增加“多子问题拆分、每子问题至少 1 点、每条只引用一个 section”。
+
+| 指标 | 结果 |
+| :--- | :--- |
+| 10 条多跳 LLM judge | 3 轮 0.62 / 0.56 / 0.53，mean **0.57**（基线 ~0.49；目标 0.60 未达） |
+| 10 条多跳 precision | mean 0.95 |
+| 30 条 m1 负样本空答案 | 18/20（FP 10%） |
+| 30 条 m1 citation | 46/50 = 92%，missing 0 |
+| 旧 80 judge | 0.582（M0 0.610，-0.028；高于 0.55 底线） |
+| 30 条 m1 延迟 | 可回答题平均 3.1s；全 30 p50/p95/max = 504/8214/10528ms（p95 >8s，已触发回退条件 #2） |
+| 测试 | 125/125 |
+
+**结论**：部分达成，0.57 < 0.60；旧 80 有 -0.028 取舍；全 30 p95 8214ms 超 8s。Lead 裁决保留 E2 默认（享受多跳收益），p95 长尾与旧 80 回归列入 M1.1c/M1.2 跟踪。M1.1c（两遍生成/按子问题独立检索/更强模型）列为可选，不阻塞 M1.2。详见 `eval/kb-qa/reports/m1.1b-2026-12-05.md`。
+
 复跑：
 
 ```powershell
@@ -478,7 +499,7 @@ node eval/kb-qa/score.mjs --run <run>.jsonl --out <report>.md --json <report>.js
 * **无记忆工具联邦**：未接 OpenViking 记忆、DSH 记忆或其它 MCP 记忆工具。
 * **通用拒答为启发式**：answerability 只按 top1 lexical/score 判断；20 条新负样本 FP 10%，不是模型级“无答案”检测。
 * **citation 支持率**：默认 heuristic 约 82.8%（74 点回放）/ 84.6%（M1 30 条，修复后；修复前 88.9% 含 1 条 missing）；strict 实测 93.9%、missing 0，可回答题平均延迟约 4.6s。
-* **多跳答案质量不足**：10 条多跳题 LLM judge 覆盖 0.44~0.53，低于 0.65 目标；M1.1b 处理。
+* **多跳答案质量仍不足**：M1.1b 后 10 条多跳 judge 覆盖 mean 0.57（目标 0.60），旧 80 judge 0.610→0.582；M1.1c 可选，不阻塞 M1.2。
 * **图/units 默认关闭**：没有足够证据证明增益；实验代码保留。
 * **本地服务无鉴权**：只监听 loopback，不要暴露公网。
 
