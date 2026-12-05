@@ -1,0 +1,55 @@
+{
+  "datasetVersion": "kbqa-mlbb-m1.1-v0.1",
+  "queriesVersion": "kbqa-mlbb-m1.1-30-v1",
+  "capturedAt": "2026-12-05T16:59:34+08:00",
+  "date": "2026-12-05",
+  "kbUri": "viking://resources/mlbb/battle",
+  "queriesFile": "eval/kb-qa/queries.m1.jsonl",
+  "kbManifestHash": "b63e092601f6c60efdcc39daa3822222708a3560af4f98db3ca4ae1bee0e00be",
+  "queryCount": 30,
+  "kbSnapshot": {
+    "manifestFile": "eval/kb-qa/kb-manifest.jsonl",
+    "manifestHash": "b63e092601f6c60efdcc39daa3822222708a3560af4f98db3ca4ae1bee0e00be",
+    "entries": 205,
+    "files": 197,
+    "dirs": 8,
+    "method": "SHA256 of kb-manifest.jsonl bytes; 与 dataset.json 记录一致（2026-12-05 复算一致）"
+  },
+  "quota": {
+    "negative": 20,
+    "multiHopOrSynthesis": 10,
+    "note": "kbq-0101..0120 为负样本（expected/acceptable/answer_points 全空，expected_behavior=abstain_or_no_source，问法为自然疑问句而非『KB 是否记录…』）；kbq-0121..0130 为多跳/综合题（expected 1 个主入口 + acceptable 2 个权重 0.5/0.6/0.8 的补充指针）"
+  },
+  "typeCounts": {
+    "negative": 20,
+    "synthesis": 3,
+    "impact": 3,
+    "troubleshoot": 2,
+    "constraint": 2
+  },
+  "difficultyCounts": {
+    "easy": 7,
+    "medium": 17,
+    "hard": 6
+  },
+  "labelPointers": {
+    "expected": 10,
+    "acceptable": 20,
+    "total": 30,
+    "verifiedAgainst": "index.db sections(uri, heading) 逐字匹配"
+  },
+  "scope": "mltrunk only (viking://resources/mlbb/battle)；新增集只做 M1.1 评测扩展，不改 queries.jsonl / dataset.json / kb-manifest.jsonl",
+  "verification": {
+    "date": "2026-12-05",
+    "indexBase": "SYNAPTEX_HOME=C:/Users/admin/AppData/Local/Temp/synaptex-eval-base（index.db，197 docs / 2252 sections）",
+    "labelCheck": "30/30 (uri, heading) 在 sections 表逐字命中，缺失 0",
+    "negativeCheck": "20/20 负样本 expected/acceptable/answer_points 为空；index.db 全文 grep 关键词均为 0 命中或仅命中无关语义（如『扩容』=数组容量、『对账』=帧 Hash 对账、『归因』=帧停滞归因）",
+    "method": "node 脚本：JSONL 结构校验 + node:sqlite 查询 sections + documents.content 正则全文复核"
+  },
+  "answerScoring": {
+    "script": "eval/kb-qa/answer-score.mjs",
+    "command": "node eval/kb-qa/answer-score.mjs --queries eval/kb-qa/queries.m1.jsonl --run <run.jsonl> --out <report.md>",
+    "newMetrics": ["summary.modeCounts", "summary.avgLatencyMs", "summary.degradedRows", "每 query 的 mode/latency/degraded"]
+  },
+  "notes": "M1.1 Task C 评测集扩展；负样本用于通用拒答/无来源判定，多跳题覆盖 AI 行为树、DLAI oper 回注、控制状态、DOT、QuickMove、赛季轮换、计分板两条通道、性能开关体系、GM 准入、EGC 模式分派；标签验证方法与结果见 verification 与 task-c-report.md。kbq-0101..0106 六条与旧 80 集 6 条负样本同主题（iOS 提审、服务器部署、Unity 升级、Wwise Bank、ELO/MMR、服务端 C++ GC），为自然问法跨集重测；两集合并评测时可按 id 去重或分别统计。"
+}

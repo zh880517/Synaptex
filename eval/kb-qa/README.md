@@ -1,10 +1,12 @@
 # KB QA 评测集（mlbb / mltrunk）
 
-本目录是 Synaptex 检索与最小答案的评测资产（对应 `docs/architecture.md` §9）：**80 条**查询（pilot 20 + AI 生成 60），覆盖 9 类；global/工具类 KB 暂缓，因为首批只做 mlbb 战斗 KB。
+本目录是 Synaptex 检索与最小答案的评测资产（对应 `docs/architecture.md` §9）：**80 条**查询（pilot 20 + AI 生成 60），覆盖 9 类；global/工具类 KB 暂缓，因为首批只做 mlbb 战斗 KB。**M1.1** 另新增 30 条扩展集 `queries.m1.jsonl`（20 条负样本 + 10 条多跳/综合），见「M1.1 评测集扩展」。
 
 ## 文件
 
 * `queries.jsonl`：80 条标注数据（JSONL，一行一条；ID kbq-0001..0080）。
+* `queries.m1.jsonl`：M1.1 扩展集 30 条（ID kbq-0101..0130；20 条负样本 + 10 条多跳/综合），字段结构与 `queries.jsonl` 一致。
+* `dataset.m1.json`：M1.1 扩展集版本、KB 快照 hash、30 条配额与标签验证记录。
 * `queries.pilot.jsonl`：最初的 20 条 pilot 快照。
 * `fragments/flow.jsonl` / `config.jsonl` / `show-infra.jsonl`：新增 60 条的来源分片（合并后保留，便于追溯）。
 * `kb-manifest.jsonl`：KB 快照清单（205 entries / 197 files / 8 dirs），由 `scripts/kb-manifest.mjs` 生成。
@@ -17,7 +19,7 @@
 * `adapters/product-answer.mjs`：调真实产品 `/api/answer` 的评测适配器。
 * `adapters/baseline-answer.mjs`：KB 直接 top-5 文档 + LLM 的对照基线（无网关）。
 * `adapters/graph-embedding.mjs`：active units → `text-embedding-3-small` → semantic kNN 图 → 扩散重排实验。
-* `answer-score.mjs` / `judge-answers.mjs`：最小答案的 token 覆盖率与 LLM 语义评审。
+* `answer-score.mjs` / `judge-answers.mjs`：最小答案的 token 覆盖率与 LLM 语义评审；`answer-score.mjs` 支持 `--queries` 切换扩展集，summary 含 modeCounts / avgLatencyMs / degradedRows。
 * `score.mjs`：评分脚本（doc/section 双粒度、recall/MRR/precision/negative FP/延迟）。
 * `runs/`：各系统运行结果。
 * `reports/`：评分报告（markdown + JSON）。
@@ -115,12 +117,81 @@
 * 相比 top-15 section 正文（约 2934 字）压缩约 **89%**。
 * 工具预算 6 次 / search 4 / expand 2；超预算返回 `BUDGET_EXCEEDED`；同一 uri+heading 不重复 expand；失败/超时降级到 fast/抽取式；工具权限只保留 KB 工具。
 
+## M1.1 评测集扩展（2026-12-05）
+
+新增 `queries.m1.jsonl` 30 条 + `dataset.m1.json`（版本 `kbqa-mlbb-m1.1-30-v1`，KB 快照 hash 与 `dataset.json` 一致：`b63e0926…e00be`）。
+
+| 段 | ID | 条数 | 口径 |
+| :--- | :--- | ---: | :--- |
+| 负样本 | kbq-0101..0120 | 20 | `expected=[]`、`acceptable=[]`、`answer_points=[]`、`negative=true`、`expected_behavior="abstain_or_no_source"`；问法为自然疑问句（不写“KB 是否记录…”）；主题选战斗 KB 明确不覆盖的运维/发布/合规类（iOS 提审、服务器部署扩缩容、Unity 升级、Wwise 工程侧 Bank 制作、ELO/MMR 匹配、服务端 C++ GC 参数、渠道包签名、CDN 资源灰度、支付对账、压测容量、线上告警值班、广告归因、封禁申诉、活动后台审批、DB 迁移、iOS 隐私合规、容灾演练、DCC 导出、ELK 日志、Xcode/ASan 排查） |
+| 多跳/综合 | kbq-0121..0130 | 10 | `type` ∈ synthesis/impact/troubleshoot/constraint；`expected` 1 个主入口 + `acceptable` 2 个（weight 0.5/0.6/0.8）；`answer_points` 2~5 条可判定短句；覆盖 AI 行为树、DLAI oper 回注、控制状态、DOT 跳驱动、QuickMove、赛季轮换、计分板两条通道、性能开关体系、GM 准入、EGC 模式分派 |
+
+**负样本口径**：
+
+* 判定“KB 有没有答案”以 `index.db`（`documents.content` 全文）为准，不用向量相似度；检索器返回语义相近但答非所问的章节不算有答案。
+* 关键词命中但语义无关仍算无答案：如“扩容”在 KB 中=二分堆/池数组容量、“对账”=帧 Hash/ACK 对账、“归因”=帧停滞/伤害归因、“签名”=委托方法签名、“渠道包”=心跳串里的渠道校验信息。
+* 这类样本用于评测“通用拒答/无来源”能力，不用于检索召回口径；`score.mjs` 只统计非 degraded 行的 FP，`answer-score.mjs` 负样本只统计空答案。
+
+**标签验证方式（2026-12-05，30/30 命中）**：
+
+```powershell
+# index.db 位置（评测基线快照）
+$env:SYNAPTEX_HOME = "C:\Users\admin\AppData\Local\Temp\synaptex-eval-base"
+
+# 1) 逐字核验 expected/acceptable 的 (uri, heading) 存在于 sections 表
+#    node:sqlite: SELECT uri, ord, level, heading FROM sections WHERE uri = ? AND heading = ?
+#    结果：label 指针 30 个（expected 10 + acceptable 20），命中 30，缺失 0
+# 2) 负样本复核：expected/acceptable/answer_points 均为空（20/20）
+# 3) 负样本关键词全文 grep：提审/部署/运维/压测/充值/隐私/容灾/Maya/Blender 等均 0 命中，
+#    少量命中均为无关语义（见上方负样本口径）
+```
+
+**运行命令**：
+
+```powershell
+# 最小答案评分（扩展集；run 中缺这些 id 的行会被跳过，不会报错）
+node eval/kb-qa/answer-score.mjs `
+  --queries eval/kb-qa/queries.m1.jsonl `
+  --run eval/kb-qa/runs/product-answer/<run>.jsonl `
+  --out eval/kb-qa/reports/<name>.md
+
+# 检索评分（score.mjs 同样支持 --queries，doc/section 双粒度 + 负样本 FP）
+node eval/kb-qa/score.mjs `
+  --queries eval/kb-qa/queries.m1.jsonl `
+  --run eval/kb-qa/runs/product-answer/<run>.jsonl `
+  --out eval/kb-qa/reports/<name>.md `
+  --json eval/kb-qa/reports/<name>.json
+
+# 旧用法保持可用（默认 queries.jsonl）
+node eval/kb-qa/answer-score.mjs --run <run.jsonl>
+```
+
+`answer-score.mjs` 新增指标（M1.1）：
+
+* `summary.modeCounts`：`fast/deep/auto/other` 计数；老 run 无 `mode` 字段时全归 `other`。
+* `summary.avgLatencyMs`：平均 `latency_ms`（缺失行不计）；`summary.degradedRows`：`degraded=true` 行数。
+* 每 query 报告新增 `mode` / `latency` / `degraded` 三列（JSON 报告同名字段）。
+* 三个运行指标与覆盖/精确率同口径：只统计参与打分的 query（非负样本、有 `answer_points`、且 run 中有对应行）；旧 run 无 `latency` 显示 `—`、无 `degraded` 按 `false`。
+
+### M1.1 实测（2026-12-05，30 条）
+
+| 指标 | 结果 |
+| :--- | :--- |
+| answerability 负样本空答案 | 18/20（FP 10%） |
+| 旧 74 正样本 / 新 10 多跳误弃 | 0 / 0 |
+| 多跳答案 LLM judge 覆盖 | 0.44~0.53（precision 0.94~1.0） |
+| citation heuristic | 84.6%（missing 0，修复后）；修复前对照 88.9% / missing 1 |
+| citation strict | **46/49 = 93.9%，missing 0**，可回答题平均延迟约 4.6s |
+| 30 条平均延迟 | 可回答题 10 条 3.3~3.7s（heuristic）/ 4.6s（strict） |
+
+结论：citation 90% 目标只在 strict 成立；多跳答案覆盖不足，列入 M1.1b。完整记录见 `reports/m1.1-2026-12-05.md`。
+
 ## 通过门槛（scorer v2 口径）
 
 * `docRecall@5`（expected-only）：相对 baseline 0.662 提升 ≥10%（≥0.728）或绝对值 ≥0.85。
 * `sectionRecall@5`（expected-only，仅 gateway）：≥0.60。
 * MRR：≥0.55（gateway 0.566 已过）。
-* `negativeFpRate` ≤10%（仅非 degraded）；no-graph 当前 100%，需 answerability 验证。
+* `negativeFpRate` ≤10%（检索口径，仅非 degraded）；M0 no-graph 0%；M1.1 新负样本检索口径 100%（答案级空答案 18/20，见上表）。
 * p95 检索延迟 ≤1.2s。
 * `precision@5` 只报告、不作 gate（单标签数据上限约 0.2）。
 
@@ -149,7 +220,7 @@ node eval/kb-qa/scripts/kb-manifest.mjs
 
 后续工作见 `docs/development-plan.md`：
 
-1. **M1.1**：citation 低成本校验、通用拒答、deep 延迟治理。
+1. **M1.1**：citation 低成本校验、通用拒答、deep 延迟治理；评测集扩展已落地（`queries.m1.jsonl` 30 条 + `dataset.m1.json`，见上节）。
 2. **M1.2**：多 KB、项目/global 范围、`must_not` 跨项目标注。
 3. **M1.3**：记忆工具只读联邦。
 4. **M1.4**：npm 发布、CI、升级门禁。

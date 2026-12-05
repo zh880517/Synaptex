@@ -2,8 +2,13 @@
 /**
  * 最小答案（answer digest）评分：关键点覆盖率 / 指针精确率 / 上下文压缩率。
  *
- * 输入：queries.jsonl + 产品 gateway 的 run（含 answer/context）。
- * 用法：node eval/kb-qa/answer-score.mjs --run <run.jsonl> --out <report.md>
+ * 输入：queries.jsonl（或 queries.m1.jsonl 等扩展集）+ 产品 gateway 的 run（含 answer/context）。
+ * 用法：node eval/kb-qa/answer-score.mjs --queries <queries.jsonl> --run <run.jsonl> --out <report.md>
+ *
+ * M1.1 扩展：summary 增加 modeCounts（fast/deep/auto/other）、avgLatencyMs、degradedRows；
+ * 每 query 增加 mode/latency/degraded。这三个运行指标按“参与打分的 queries”统计（与覆盖/精确率同口径，
+ * 负样本与无 answer_points 的 query 不参与）；老 run 无 mode 字段时归入 other，无 latency 记为 —，
+ * 无 degraded 字段按 false。
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -14,6 +19,20 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_QUERIES = path.join(HERE, 'queries.jsonl');
 const COVER_THRESHOLD = 0.6;
 const PRECISION_THRESHOLD = 0.5;
+const MODE_BUCKETS = ['fast', 'deep', 'auto', 'other'];
+
+function normalizeMode(row) {
+  const mode = typeof row?.mode === 'string' ? row.mode.trim().toLowerCase() : '';
+  return MODE_BUCKETS.includes(mode) ? mode : 'other';
+}
+
+function normalizeLatency(row) {
+  return Number.isFinite(row?.latency_ms) ? row.latency_ms : null;
+}
+
+function normalizeDegraded(row) {
+  return row?.degraded === true;
+}
 
 function parseArgs(argv) {
   const opts = { queries: DEFAULT_QUERIES, run: null, out: null };
@@ -88,9 +107,14 @@ function main() {
       answerChars: row.answer?.chars ?? 0,
       answerTokens: row.answer?.tokensEstimate ?? 0,
       snippetChars: row.context?.snippet_chars ?? null,
+      mode: normalizeMode(row),
+      latency: normalizeLatency(row),
+      degraded: normalizeDegraded(row),
     });
   }
   const negatives = queries.filter((query) => query.negative).map((query) => rowById.get(query.id)).filter(Boolean);
+  const modeCounts = Object.fromEntries(MODE_BUCKETS.map((mode) => [mode, 0]));
+  for (const row of records) modeCounts[row.mode] += 1;
   const summary = {
     queries: records.length,
     expectedPoints: records.reduce((sum, row) => sum + row.expectedCount, 0),
@@ -102,6 +126,9 @@ function main() {
     avgAnswerTokens: round(mean(records.map((row) => row.answerTokens))),
     negativeRows: negatives.length,
     negativeEmptyAnswers: negatives.filter((row) => !row.answer || row.answer.points.length === 0).length,
+    modeCounts,
+    avgLatencyMs: round(mean(records.map((row) => row.latency).filter((value) => value !== null))),
+    degradedRows: records.filter((row) => row.degraded).length,
   };
   summary.contextReduction = summary.avgSnippetChars && summary.avgAnswerChars !== null
     ? round(1 - summary.avgAnswerChars / summary.avgSnippetChars)
@@ -135,6 +162,16 @@ function main() {
     `| 平均 answer token 估算 | ${summary.avgAnswerTokens ?? '—'} |`,
     `| 负样本空答案 | ${summary.negativeEmptyAnswers} / ${summary.negativeRows} |`,
     '',
+    '## 模式与延迟',
+    '',
+    '统计口径：参与打分的 queries（非负样本且有 answer_points、且 run 中有对应行）；老 run 无 mode 归入 other，无 latency 显示 —，无 degraded 字段按 false。',
+    '',
+    `| 指标 | 值 |`,
+    `| :--- | ---: |`,
+    `| mode fast / deep / auto / other | ${summary.modeCounts.fast} / ${summary.modeCounts.deep} / ${summary.modeCounts.auto} / ${summary.modeCounts.other} |`,
+    `| 平均延迟 (ms) | ${summary.avgLatencyMs ?? '—'} |`,
+    `| degraded 行 | ${summary.degradedRows} |`,
+    '',
     '## 按类型',
     '',
     '| type | n | 关键点覆盖 | 精确率 | answer chars |',
@@ -143,9 +180,9 @@ function main() {
   for (const [type, bucket] of [...byType.entries()].sort()) {
     lines.push(`| ${type} | ${bucket.length} | ${round(mean(bucket.map((row) => row.pointCoverage))) ?? '—'} | ${round(mean(bucket.map((row) => row.precision).filter((value) => value !== null))) ?? '—'} | ${round(mean(bucket.map((row) => row.answerChars))) ?? '—'} |`);
   }
-  lines.push('', '## 每 query', '', '| id | type | 覆盖 | 精确率 | answer chars |', '| :--- | :--- | ---: | ---: | ---: |');
+  lines.push('', '## 每 query', '', '| id | type | 覆盖 | 精确率 | answer chars | mode | latency (ms) | degraded |', '| :--- | :--- | ---: | ---: | ---: | :--- | ---: | :--- |');
   for (const row of records) {
-    lines.push(`| ${row.id} | ${row.type} | ${row.covered}/${row.expectedCount} | ${row.precision === null ? '—' : row.precision.toFixed(2)} | ${row.answerChars} |`);
+    lines.push(`| ${row.id} | ${row.type} | ${row.covered}/${row.expectedCount} | ${row.precision === null ? '—' : row.precision.toFixed(2)} | ${row.answerChars} | ${row.mode} | ${row.latency ?? '—'} | ${row.degraded} |`);
   }
 
   const report = `${lines.join('\n')}\n`;
