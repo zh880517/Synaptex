@@ -18,6 +18,14 @@ export interface DshAnswererOptions {
   timeoutMs?: number;
   /** deep 模式单个工具调用（search/expand）超时；缺省 8000。 */
   toolTimeoutMs?: number;
+  /** 单个 section 送入 prompt 的字符上限；缺省 2400（M1.1b E2 实验后默认）。 */
+  sectionTextLimit?: number;
+  /** 单次 prompt（不含 system 段）的输入总字符护栏；缺省 40000。 */
+  promptCharLimit?: number;
+  /** 答案总字符预算（解析阶段生效）；缺省 900。 */
+  maxAnswerChars?: number;
+  /** 是否在 fast/deep system prompt 追加自条件化多跳指令；缺省 true。 */
+  multiHopPrompt?: boolean;
 }
 
 const DEFAULT_PROVIDER = 'litllm';
@@ -29,27 +37,42 @@ export const DEEP_ANSWER_TIMEOUT_CAP_MS = 15_000;
 export const DEFAULT_TOOL_TIMEOUT_MS = 8_000;
 /** knowledge_search 返回条数上限。 */
 export const SEARCH_TOPK_CAP = 10;
+/** 单 section 输入预算缺省值；M1.1b E2 实验后定为 2400（多跳 judge 覆盖 0.490→0.570）。 */
+export const DEFAULT_SECTION_TEXT_LIMIT = 2_400;
+/** 单次 prompt(不含 system 段) 的输入总字符护栏缺省值；覆盖 15×2400 及 headers。 */
+export const DEFAULT_PROMPT_CHAR_LIMIT = 40_000;
+/** 答案总字符预算缺省值；M1.1b E2 实验后定为 900。 */
+export const DEFAULT_MAX_ANSWER_CHARS = 900;
+/** 多跳指令缺省开启。 */
+const DEFAULT_MULTI_HOP_PROMPT = true;
 const DEFAULT_BUDGET: AnswerBudget = {
   maxToolCalls: 6,
   maxSearchCalls: 4,
   maxExpandCalls: 2,
 };
-const SECTION_TEXT_LIMIT = 900;
-const ANSWER_CHAR_LIMIT = 600;
 
-const FAST_SYSTEM_PROMPT = `你是战斗代码知识库的最小答案生成器。只输出一个 JSON 对象，不要 markdown，不要解释。
+/** 自条件化多跳指令：不写代码分类器，由模型自行判断问题是否含多个子问题。 */
+const MULTI_HOP_PROMPT = `多跳问题处理（若适用）：
+- 如果问题包含多个子问题（从…到…、分别、哪些环节、完整链路等），先在心中拆成 2~4 个；每个子问题至少输出 1 条关键点；
+- 按原问句顺序组织；每条只引用一个 section，跨子问题请拆成不同点；
+- 每条尽量给机制/条件/数字/锚点，不要只复述一段。`;
+
+function fastSystemPrompt(maxAnswerChars: number): string {
+  return `你是战斗代码知识库的最小答案生成器。只输出一个 JSON 对象，不要 markdown，不要解释。
 输入会给出问题与编号的 KB section（S1、S2...）。
 输出格式：
 {"answerable": true|false, "points": [{"text": "一句话关键点", "citations": ["S1"]}]}
 要求：
-- 只回答“问题直接需要的关键点”，1~5 条，总长不超过 ${ANSWER_CHAR_LIMIT} 字；
+- 只回答“问题直接需要的关键点”，1~5 条，总长不超过 ${maxAnswerChars} 字；
 - 不要背景铺垫、不要大段原文、不要重复问题；
 - 每条 citation 用 S1/S2 引用给出的 section；
 - 每条结论必须能由对应 section 原文直接支持；不要写 section 没明说的推断、合并或经验补充；
 - 如果 section 不足以回答，或问题问的是 KB 未记录的内容，answerable=false、points=[]；
 - 不要调用工具，不要编造输入中没有的结论。`;
+}
 
-const SYSTEM_PROMPT = `你是战斗代码知识库的检索型答案 Agent。只输出一个 JSON 对象，不要 markdown，不要解释。
+function deepSystemPrompt(maxAnswerChars: number): string {
+  return `你是战斗代码知识库的检索型答案 Agent。只输出一个 JSON 对象，不要 markdown，不要解释。
 你可以调用工具：
 - knowledge_search(query, topK?)：搜索 KB 章节，返回 uri/heading/snippet；
 - knowledge_expand(uri, heading)：展开某个章节的完整正文。
@@ -57,9 +80,39 @@ const SYSTEM_PROMPT = `你是战斗代码知识库的检索型答案 Agent。只
 1. **必须先调用 knowledge_search 查询**，不能凭记忆或未经验证的直觉回答；需要细节时用 knowledge_expand；
 2. 只根据工具返回的 KB 内容回答，不要编造；
 3. 输出格式：{"answerable": true|false, "points": [{"text": "一句话关键点", "citations": ["uri#heading"]}]}
-4. 1~5 条，总长不超过 ${ANSWER_CHAR_LIMIT} 字；citations 用工具返回的 uri#heading 原文；
+4. 1~5 条，总长不超过 ${maxAnswerChars} 字；citations 用工具返回的 uri#heading 原文；
 5. 每条结论必须能由其 citation 的 section 原文直接支持；不要写 section 没明说的推断或跨 section 合并；
 6. 如果 KB 不足以回答或问题问的是 KB 未记录的内容，answerable=false、points=[]。`;
+}
+
+export interface SystemPromptOptions {
+  /** 答案总字符预算；缺省 900。 */
+  maxAnswerChars?: number;
+  /** 是否追加多跳指令；缺省 true。 */
+  multiHopPrompt?: boolean;
+}
+
+/** 组装 fast/deep system prompt（含答案字数预算与可选多跳指令）。 */
+export function buildSystemPrompt(useTools: boolean, options: SystemPromptOptions = {}): string {
+  const maxAnswerChars = options.maxAnswerChars ?? DEFAULT_MAX_ANSWER_CHARS;
+  const base = useTools ? deepSystemPrompt(maxAnswerChars) : fastSystemPrompt(maxAnswerChars);
+  return (options.multiHopPrompt ?? DEFAULT_MULTI_HOP_PROMPT) ? `${base}\n\n${MULTI_HOP_PROMPT}` : base;
+}
+
+export interface BuildPromptOptions {
+  query: string;
+  sections: readonly AnswerSection[];
+  useTools: boolean;
+  budget: AnswerBudget;
+  /** 单 section 字符上限；缺省 2400。 */
+  sectionTextLimit?: number;
+  /** prompt（不含 system 段）总字符护栏；缺省 40000。 */
+  promptCharLimit?: number;
+  /** 是否追加自条件化多跳指令；缺省 true。 */
+  multiHopPrompt?: boolean;
+  /** 答案总字符预算（写入 system prompt）；缺省 900。 */
+  maxAnswerChars?: number;
+}
 
 /**
  * 用内嵌 DSH Agent 生成最小答案：DSH 负责调用模型/编排，输入仍是 top sections。
@@ -76,6 +129,10 @@ export class DshAnswerer implements Answerer {
   private readonly log: (message: string) => void;
   private readonly timeoutMs: number;
   private readonly toolTimeoutMs: number;
+  private readonly sectionTextLimit: number;
+  private readonly promptCharLimit: number;
+  private readonly maxAnswerChars: number;
+  private readonly multiHopPrompt: boolean;
   private runtime: DshRuntime | undefined;
   private booting: Promise<DshRuntime> | undefined;
 
@@ -90,6 +147,10 @@ export class DshAnswerer implements Answerer {
     this.log = options.log ?? (() => undefined);
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+    this.sectionTextLimit = options.sectionTextLimit ?? DEFAULT_SECTION_TEXT_LIMIT;
+    this.promptCharLimit = options.promptCharLimit ?? DEFAULT_PROMPT_CHAR_LIMIT;
+    this.maxAnswerChars = options.maxAnswerChars ?? DEFAULT_MAX_ANSWER_CHARS;
+    this.multiHopPrompt = options.multiHopPrompt ?? DEFAULT_MULTI_HOP_PROMPT;
   }
 
   async answer(query: string, sections: readonly AnswerSection[]): Promise<AnswerDigest> {
@@ -129,7 +190,19 @@ export class DshAnswerer implements Answerer {
         'DSH agent create timeout',
       );
       handle.agent.followup({
-        content: [{ type: 'text', text: buildPrompt(query, seeds, useTools, this.budget) }],
+        content: [{
+          type: 'text',
+          text: buildPrompt({
+            query,
+            sections: seeds,
+            useTools,
+            budget: this.budget,
+            sectionTextLimit: this.sectionTextLimit,
+            promptCharLimit: this.promptCharLimit,
+            multiHopPrompt: this.multiHopPrompt,
+            maxAnswerChars: this.maxAnswerChars,
+          }),
+        }],
         source: { kind: 'user' },
       });
       await withTimeout(handle.agent.whenIdle(), timeoutMs, 'DSH agent answer timeout');
@@ -143,7 +216,7 @@ export class DshAnswerer implements Answerer {
     }
     if (!lastText.trim()) throw new Error('DSH agent 未返回 assistant 文本');
     if (toolState) this.log(`tool usage ${JSON.stringify(toolState.snapshot())}`);
-    return parseAnswerContent(lastText, sections);
+    return parseAnswerContent(lastText, sections, { maxTotalChars: this.maxAnswerChars });
   }
 
   async dispose(): Promise<void> {
@@ -307,24 +380,59 @@ export class DshAnswerer implements Answerer {
   }
 }
 
-function buildPrompt(
-  query: string,
-  sections: readonly AnswerSection[],
-  useTools: boolean,
-  budget: AnswerBudget,
-): string {
-  const context = sections.map((section, index) => {
-    const sid = `S${index + 1}`;
-    return `[${sid}] ${section.uri}#${section.heading}\n${section.text.slice(0, SECTION_TEXT_LIMIT)}`;
-  }).join('\n\n');
-  const system = useTools ? SYSTEM_PROMPT : FAST_SYSTEM_PROMPT;
+/**
+ * 组装一次请求的 prompt：system 段 + 工具预算 + 问题 + 逐 section 截断后的正文。
+ * 输入预算规则：单 section 正文 ≤ sectionTextLimit；题头 + 各 section（含 headers，system 段不计入）
+ * 总长 ≤ promptCharLimit（设计 §3 Task 1）；剩余预算不足时截断该 section 正文或停止追加。
+ */
+export function buildPrompt(options: BuildPromptOptions): string {
+  const { query, sections, useTools, budget } = options;
+  const sectionTextLimit = normalizeLimit(options.sectionTextLimit, DEFAULT_SECTION_TEXT_LIMIT);
+  const promptCharLimit = normalizeLimit(options.promptCharLimit, DEFAULT_PROMPT_CHAR_LIMIT);
+  const maxAnswerChars = normalizeLimit(options.maxAnswerChars, DEFAULT_MAX_ANSWER_CHARS);
+  const system = buildSystemPrompt(useTools, {
+    maxAnswerChars,
+    multiHopPrompt: options.multiHopPrompt,
+  });
   const seedLabel = useTools
     ? '初始 candidates（可用 S1..Sn 引用；工具返回的 section 用 uri#heading 原文引用）：'
     : 'KB sections（用 S1..Sn 引用）：';
   const budgetText = useTools
     ? `\n工具预算：最多 ${budget.maxToolCalls} 次调用、${budget.maxSearchCalls} 次 search、${budget.maxExpandCalls} 次 expand；达到预算立即输出最终 JSON。`
     : '';
-  return `${system}${budgetText}\n\n问题：${query}\n\n${seedLabel}\n${context || '（无，先用 knowledge_search 搜索）'}`;
+  const head = `${budgetText}\n\n问题：${query}\n\n${seedLabel}\n`;
+  const contextBudget = Math.max(0, promptCharLimit - head.length);
+  const context = renderSections(sections, sectionTextLimit, contextBudget);
+  return `${system}${head}${context || '（无，先用 knowledge_search 搜索）'}`;
+}
+
+/** 逐 section 渲染；headers 也计入 contextBudget，预算不足时截断正文或停止追加。 */
+function renderSections(
+  sections: readonly AnswerSection[],
+  sectionTextLimit: number,
+  contextBudget: number,
+): string {
+  const entries: string[] = [];
+  let used = 0;
+  for (let index = 0; index < sections.length; index += 1) {
+    const section = sections[index]!;
+    const header = `[S${index + 1}] ${section.uri}#${section.heading}`;
+    const separator = entries.length > 0 ? 2 : 0;
+    const available = contextBudget - used - separator;
+    // 连 header + 换行都放不下时停止追加，避免后续 section 只留半截标题。
+    if (available <= header.length + 1) break;
+    const text = section.text.slice(0, Math.min(sectionTextLimit, available - header.length - 1));
+    const entry = `${header}\n${text}`;
+    entries.push(entry);
+    used += separator + entry.length;
+  }
+  return entries.join('\n\n');
+}
+
+/** 预算参数归一：非有限值用缺省；负数/小数收敛为 0 起的整数。 */
+function normalizeLimit(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.floor(value));
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

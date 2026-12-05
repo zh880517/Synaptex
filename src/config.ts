@@ -44,6 +44,14 @@ const DEFAULT_ANSWER: AnswerConfig = {
   // （负样本弃权 18/20，旧正样本 0 误杀，新多跳 0 误杀；见 M1.1 Task D 报告）。
   answerabilityMinLexical: 0.045,
   answerabilityMinScore: 0.355,
+  // M1.1b E2 实验后默认：单 section 2400（多跳 judge 覆盖 0.490→0.570，旧 80 0.610→0.582）。
+  sectionTextLimit: 2_400,
+  // 单次 prompt（不含 system 段）输入总字符硬护栏：15×(2400+headers) 约 36k，取 40000 留余量。
+  promptCharLimit: 40_000,
+  // 答案总字符预算；E2 定为 900；超预算时 parse 会把最后一条点按剩余预算截断。
+  maxAnswerChars: 900,
+  // 自条件化多跳指令由模型自行判断是否适用，不写代码分类器。
+  multiHopPrompt: true,
   budget: {
     maxToolCalls: 6,
     maxSearchCalls: 4,

@@ -109,6 +109,10 @@ function buildAnswerService(
     answerability: 'heuristic' as const,
     answerabilityMinLexical: 0.045,
     answerabilityMinScore: 0.355,
+    sectionTextLimit: 2_400,
+    promptCharLimit: 40_000,
+    maxAnswerChars: 900,
+    multiHopPrompt: true,
     budget: { maxToolCalls: 6, maxSearchCalls: 4, maxExpandCalls: 2 },
   };
   const log = (message: string) => console.error(`[answer] ${message}`);
@@ -118,6 +122,10 @@ function buildAnswerService(
     sections,
     budget: answerConfig.budget,
     timeoutMs: answerConfig.timeoutMs,
+    sectionTextLimit: answerConfig.sectionTextLimit,
+    promptCharLimit: answerConfig.promptCharLimit,
+    maxAnswerChars: answerConfig.maxAnswerChars,
+    multiHopPrompt: answerConfig.multiHopPrompt,
     log,
   };
   const fastAnswerer = new DshAnswerer({ ...common, useTools: false });

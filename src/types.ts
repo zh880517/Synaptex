@@ -95,6 +95,14 @@ export interface AnswerConfig {
   answerabilityMinLexical: number;
   /** top1 score 下限；低于则弃权；缺省 0.355。 */
   answerabilityMinScore: number;
+  /** 单个 section 送入 prompt 的字符上限；缺省 2400（M1.1b E2 实验后默认）。 */
+  sectionTextLimit: number;
+  /** 单次 prompt（不含 system 段）输入总字符护栏；缺省 40000。 */
+  promptCharLimit: number;
+  /** 答案总字符预算；缺省 900。 */
+  maxAnswerChars: number;
+  /** 是否在 fast/deep system prompt 追加自条件化多跳指令；缺省 true。 */
+  multiHopPrompt: boolean;
   budget: AnswerBudget;
 }
 
