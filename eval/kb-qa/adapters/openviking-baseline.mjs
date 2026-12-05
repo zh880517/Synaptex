@@ -2,7 +2,7 @@
 /**
  * baseline-kb 适配器：逐条问题调用 OpenViking find，取 KB 文档级 top-k。
  *
- * 契约（docs/kb-qa-probe-design.md §7、eval/kb-qa/systems.json 的 runContract）：
+ * 契约（eval/kb-qa/README.md、eval/kb-qa/systems.json 的 runContract）：
  *   每条 query 输出一行 JSON：
  *   { id, granularity:"doc", results: [{kind:"kb", uri, rank, score}], latency_ms, tokens:0, source_calls:1, degraded:false }
  *   单条请求失败时 results 为空、degraded 为 true 并附 error；整批不中断，无结果也照样写一行。

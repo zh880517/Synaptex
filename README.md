@@ -1,45 +1,42 @@
 # Synaptex
 
-知识库 / 记忆工具的本地检索网关。M0 先实现 **no-graph 检索网关**：多取 KB 候选 → 章节级重排 → 输出 `uri + heading` 指针；对“KB 是否记录 X”类问题做存在性验证。
+本地知识检索网关：把知识库（当前为 OpenViking resources）转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
-> 评测结论：在 mlbb 战斗 KB 的 80 条探针上，no-graph 已通过全部 pilot 门槛（docRecall 0.811 / sectionRecall 0.622 / MRR 0.566 / 负样本 FP 0 / p95 752ms）；本次没有证明 Engram 图必要。详见 `eval/kb-qa/final-conclusion-2026-12-04.md`。
+> 80 条 mlbb 战斗 KB 探针：docRecall@5 **0.811**（KB 直接搜索 0.662）、sectionRecall **0.622**、MRR **0.566**、负样本 FP **0%**、p95 **752ms**。最小答案相对“KB 直接 top-5 + LLM”语义覆盖 **0.320 → 0.764**。
+
+## 文档
+
+* [架构说明](docs/architecture.md)：组件、数据模型、索引/检索/答案流程图、接口与限制。
+* [后续开发计划](docs/development-plan.md)：M1 答案质量、多 KB/范围、记忆工具联邦、发布。
+* [评测集与口径](eval/kb-qa/README.md)：80 条数据、baseline、评分命令。
+* [评测最终结论](eval/kb-qa/final-conclusion-2026-12-04.md)：为什么 M0 先做 no-graph。
 
 ## 要求
 
-* Node `>=24.9.0 <25`（当前开发机 Node 26 可构建/测试；**DSH `/api/answer` 建议用 Node 24 跑**）。
-* 本机 OpenViking 可用（默认 `http://127.0.0.1:1933`），KB 默认 `viking://resources/mlbb/battle`。
-* 检索路径只用 Node 内置 `http`/`fetch`/`Intl.Segmenter`/`node:sqlite`；`dependencies` 里的 DSH 最小核心仅用于内嵌 KB 提纯，未 boot 时不影响纯检索。
-* `npm install` 当前约 237MB / 2.5 万文件（DSH 最小核心 + 原生平台包）。
+* Node `>=24.9.0 <25`；开发机 Node 26 可构建/测试，但 `/api/answer` 建议用 Node 24。
+* OpenViking 可用（默认 `http://127.0.0.1:1933`），KB 默认 `viking://resources/mlbb/battle`。
+* `/api/answer` 需要 LLM key（默认环境变量 `LITLLM_API_KEY`）；纯检索不需要 DSH/LLM。
 
-## 构建与运行
+## 快速开始
 
 ```powershell
-npm install          # 仅开发依赖 typescript / @types/node
-npm run build        # tsc -> dist/
-node dist/src/cli.js init
-node dist/src/cli.js index       # 拉 KB 全量/增量写入 SQLite 章节索引
-node dist/src/cli.js graph build # 从 active units 建 Engram 图（默认 graphWeight=0，不参与检索）
-node dist/src/cli.js check
-node dist/src/cli.js dsh-check   # 启动/释放内嵌 DSH 最小核心，列出 agents/llm/tools/systemPrompt
+npm install
+npm run build
+
+node dist/src/cli.js init          # 创建数据目录/config.json
+node dist/src/cli.js index         # 从 OpenViking 建/刷新章节索引
+node dist/src/cli.js check         # OpenViking + 索引 + Gateway 自检
 node dist/src/cli.js search 技能施法主链路
 node dist/src/cli.js answer 技能施法主链路 --mode fast
-node dist/src/cli.js extract --limit 20   # 规则 fallback draft units
-$env:LITLLM_API_KEY = "..."               # LLM 提纯需要
-node dist/src/cli.js extract --provider llm --limit 20   # 真 LLM 提纯
-node dist/src/cli.js units list --status draft
-node dist/src/cli.js units activate <unit-id>
-node dist/src/cli.js start
-node dist/src/cli.js mcp     # stdio MCP：synaptex_search / synaptex_answer / synaptex_expand
-# 打开 http://127.0.0.1:4318
+node dist/src/cli.js start         # http://127.0.0.1:4318
+node dist/src/cli.js mcp           # stdio MCP：search / answer / expand
 ```
 
-`search/start/check` 会优先使用 `$SYNAPTEX_HOME/index.db`；没有索引时回退到实时 `find(read_content=true)`。`index` 用 `modTime+size` 预筛、sha256 确认变更，删除消失文档，可反复跑做增量刷新。
-
-也可用 npm scripts：`npm run check`、`npm run start`、`npm run search -- 技能施法主链路`、`npm run index`。
+数据目录：`$SYNAPTEX_HOME` > `%APPDATA%\Synaptex` > `~/.synaptex`。`index.db` 是派生索引，可随时用 `synaptex index` 重建；索引缺失时检索会实时查 OpenViking。
 
 ## 配置
 
-数据目录：`$SYNAPTEX_HOME` > `%APPDATA%\Synaptex` > `~/.synaptex`；配置文件 `config.json`，章节索引 `index.db`，unit staging `units.db`。
+`config.json` 关键默认值（完整说明见架构文档）：
 
 ```json
 {
@@ -58,64 +55,52 @@ node dist/src/cli.js mcp     # stdio MCP：synaptex_search / synaptex_answer / s
     "headingBonus": 0.15,
     "bodyBonus": 0.03,
     "existenceCoverage": 0.8,
-    "minLexical": 0,
     "unitWeight": 0,
     "graphWeight": 0
   },
   "llm": {
     "baseUrl": "https://llm.moontontech.net/v1",
     "model": "deepseek-flash",
-    "apiKeyEnv": "LITLLM_API_KEY",
-    "api": "chat-completions"
+    "apiKeyEnv": "LITLLM_API_KEY"
   },
   "answer": {
     "mode": "auto",
     "candidateTopK": 15,
     "timeoutMs": 30000,
     "verifyCitations": false,
-    "budget": {
-      "maxToolCalls": 6,
-      "maxSearchCalls": 4,
-      "maxExpandCalls": 2
-    }
+    "budget": { "maxToolCalls": 6, "maxSearchCalls": 4, "maxExpandCalls": 2 }
   }
 }
 ```
 
-## HTTP API
+## 接口
 
-* `GET /health` → `{ status, project, kbUri, serverTime }`
-* `GET /api/config` → 非敏感配置
-* `GET /api/index/status` → `{ built, documents, sections }`
-* `POST /api/search` → body `{ "query": "...", "topK": 5 }`；返回章节指针（`uri/heading/rank/score/lexical/snippet`）+ `queryId`
-* `POST /api/answer` → body `{ "query": "...", "topK": 15, "mode": "fast|deep|auto" }`；返回 **1~5 条最小关键点**（`answer.points`，带 citations）+ section 指针；`mode` 可覆盖配置
-* `POST /api/feedback` → body `{ "queryId": 1, "usedIds": ["..."], "negative": false }`；写入本地反馈表
-* `GET /` → 本地检索页
+HTTP：
 
-服务只由 CLI 绑定 `config.server.host`；默认 loopback、无鉴权、无 CORS，不面向公网。
+| 接口 | 作用 |
+| :--- | :--- |
+| `GET /health`、`GET /api/config`、`GET /api/index/status` | 健康、非敏感配置、索引状态 |
+| `POST /api/search` | `{query, topK?}` → section 指针 + `queryId` |
+| `GET /api/section?uri=&heading=` | 单个 section 正文 |
+| `POST /api/answer` | `{query, topK?, mode?}` → 1~5 条关键点 + citations |
+| `POST /api/feedback` | `{queryId?, usedIds?, negative?}` |
 
-## 当前范围 / 限制
+MCP：`synaptex_search` / `synaptex_answer` / `synaptex_expand`，全部只读，返回最小结构。
 
-* M0 no-graph 检索：SQLite 章节索引、检索日志、反馈、answerability gate 已接入。
-* **内嵌 DSH 最小核心已 boot 验证**（`dsh-check`：agents/llm/tools/systemPrompt 全部 ok，可正常 dispose）。
-* **LLM 提纯 extractor 已接线**：`extract --provider llm` 走 OpenAI-compatible chat completions（默认 litllm/deepseek-flash，key 读 `LITLLM_API_KEY`），已用真实接口跑通 1 个 section；默认仍可 `--provider rule` 用确定性 fallback。
-* **unit staging 已跑通**：`draft/active/rejected`、`units list/activate/reject`；extractor 变更或 `--force` 会重新生成。
-* **active unit 重排已实现但默认关闭**：unit 命中 query 时给 source section 加权；本次实测 108/375 个 LLM unit 均未产生稳定检索增益（最多 +1 条 section，更多 unit 反而略降 MRR），因此默认 `unitWeight=0`，unit 继续留在 staging 供后续质量实验。
-* **DSH 最小答案已接入，默认 `auto`（fast-first）**：
-  * fast：只给 top-15 section，DSH 直接合成；80 条覆盖 0.616 / 精确率 0.910 / 319 字 / p95 2.9s。
-  * deep：DSH 调用 `knowledge_search`/`knowledge_expand`；覆盖 0.764 / 精确率 0.926 / 464 字 / p95 15.2s。
-  * **auto 默认**：先 fast，低置信才 deep；实测 fast 71 / deep 3，覆盖 **0.610**、精确率 **0.873**、平均 **329 字**、p50 2.3s / p95 6.9s。
-  * 工具预算 6 次 / search 4 / expand 2；超预算工具返回 `BUDGET_EXCEEDED`；同一 `uri+heading` 不重复 expand；超时/失败降级到 fast/抽取式。
-  * **工具权限已收紧**：每个 DSH answer agent 会 deny 掉 base 的全局工具（实测 29 个），只保留 `knowledge_search` / `knowledge_expand`；fast 模式全部屏蔽。并发 4 请求实测无串话。
-  * citation 抽检：默认 auto **58/74 = 78.4%** 被引用 section 支持、0 缺失；开启 `verifyCitations=true` 后 **71/76 = 93.4%**，但覆盖降到 0.562、p95 升到 20.3s。
-* **Engram 图核心已实现并验证，默认关闭**：
-  * `synaptex graph build` 从 active units 建 anchor/lexical/source 边；本轮 375 units / **3846 edges**（anchor 1600、lexical 472、source 1774）。
-  * 80 条对照：base 0.811 / 0.622 / MRR 0.566；词面图 0.02 时 docRecall 0.838 但 sectionRecall 0.595、MRR 0.551；embedding 语义图 0.02 时 docRecall 0.851 但 section 0.595、MRR 0.537。
-  * 结论：**词面边和 `text-embedding-3-small` 语义边都未带来检索增益，默认 `graphWeight=0`**；图实现保留供后续 harder 数据集实验。
-* **未做项目/global 多库**；未接记忆工具联邦。
-* KB 内容实时/增量从 OpenViking 拉取并落在本地 `index.db`，本服务不写 KB。
-* 存在性验证只覆盖“是否记录/支持/覆盖/包含/有”形式；通用无答案拒答未实现。
-* 检索质量结论基于 80 条 mlbb 探针；模块级 KB 文档尚未覆盖，不能外推。
+服务默认只监听 `127.0.0.1`，无鉴权，不面向公网。
+
+## 当前状态
+
+已实现：章节索引/增量刷新、章节重排、存在性 gate、fast/deep/auto 最小答案、citation 结构校验、工具预算/缓存/降级、HTTP/MCP/CLI、内嵌 DSH、`npm pack` 安装验证。47 项测试。
+
+默认关闭（有实现，无稳定增益）：Engram 图扩散、unit rerank、strict citation verifier。
+
+已知限制：
+
+* 单 KB、单项目；未接记忆工具联邦。
+* citation 默认支持率 78.4%（strict 93.4%，但 p95 20.3s）。
+* 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式，不是通用拒答。
+* `package.json` 仍 `private: true`，尚未发布 registry。
 
 ## 测试
 
@@ -123,10 +108,14 @@ node dist/src/cli.js mcp     # stdio MCP：synaptex_search / synaptex_answer / s
 npm test   # tsc + node --test dist/tests
 ```
 
-当前 47 个自动化测试全过（覆盖 gateway/kb、HTTP、index、units、llm-extractor、signals、answer、distill、tool-state、graph）；`dsh-check` 为需要 Node 24 + DSH 依赖的手动冒烟（不进 `npm test`，避免每次测试 boot 整个 DSH）。
+`dsh-check` 需要 Node 24 + DSH 依赖，作为手动冒烟，不进 `npm test`。
 
-## 后续
+## 开发
 
-1. M0.2：KB 提纯 Agent（DSH 已 boot，接 LLM provider 配置 + 提取 prompt/契约 + staging）；项目/global 多库。
-2. M1：记忆工具联邦、通用 answerability、人工有用率与 CI 统计。
-3. Engram 图暂缓，等 harder 多跳探针集显示不足再引入。
+代码导航用 [CodeGraph](https://www.npmjs.com/package/@colbymchenry/codegraph)：
+
+```powershell
+codegraph init .
+codegraph context "answer service fallback"
+codegraph node Gateway.search
+```

@@ -1,6 +1,6 @@
 # KB QA 评测集（mlbb / mltrunk）
 
-本目录是 `docs/kb-qa-probe-design.md` 的落地：**80 条**查询（pilot 20 + AI 生成 60），覆盖 9 类；global/工具类 KB 暂缓，因为首批只做 mlbb 战斗 KB。
+本目录是 Synaptex 检索与最小答案的评测资产（对应 `docs/architecture.md` §9）：**80 条**查询（pilot 20 + AI 生成 60），覆盖 9 类；global/工具类 KB 暂缓，因为首批只做 mlbb 战斗 KB。
 
 ## 文件
 
@@ -147,10 +147,12 @@ node eval/kb-qa/scripts/kb-manifest.mjs
 
 ## 下一步
 
-1. 以 `gateway-no-graph v6` 为基线，进入 **M0 产品化**：章节索引/重排 + answerability + 项目/global 范围。
-2. **暂缓 Engram 图**：等更难的多跳探针集显示 sectionRecall/有用率不足时再引入。
-3. 记忆工具联邦后置；先做稳 KB 单源。
-4. 补通用无答案拒答、人工有用率、bootstrap CI 后再扩验收。
+后续工作见 `docs/development-plan.md`：
+
+1. **M1.1**：citation 低成本校验、通用拒答、deep 延迟治理。
+2. **M1.2**：多 KB、项目/global 范围、`must_not` 跨项目标注。
+3. **M1.3**：记忆工具只读联邦。
+4. **M1.4**：npm 发布、CI、升级门禁。
 
 ## 约定
 

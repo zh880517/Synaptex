@@ -3,7 +3,7 @@
  * eval/kb-qa/score.mjs — KB QA 探针集评分脚本（零第三方依赖，Node >= 18）。
  *
  * 口径来源：
- *   - docs/kb-qa-probe-design.md §6（指标定义）/ §7（目录与运行契约）
+ *   - eval/kb-qa/README.md（指标定义与运行契约）
  *   - eval/kb-qa/systems.json runContract
  *
  * v2 口径（审计修正，替换旧版 3 个可绕过/不可比口径）：
