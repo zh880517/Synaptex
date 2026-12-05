@@ -103,19 +103,27 @@ function buildAnswerService(
     candidateTopK: 15,
     timeoutMs: 30_000,
     verifyCitations: false,
+    citationCheck: 'heuristic' as const,
+    citationMinSupport: 0.45,
+    citationKeepSupport: 0.8,
+    answerability: 'heuristic' as const,
+    answerabilityMinLexical: 0.045,
+    answerabilityMinScore: 0.355,
     budget: { maxToolCalls: 6, maxSearchCalls: 4, maxExpandCalls: 2 },
   };
+  const log = (message: string) => console.error(`[answer] ${message}`);
   const common = {
     model: config.llm.model,
     gateway,
     sections,
     budget: answerConfig.budget,
     timeoutMs: answerConfig.timeoutMs,
-    log: (message: string) => console.error(`[answer] ${message}`),
+    log,
   };
   const fastAnswerer = new DshAnswerer({ ...common, useTools: false });
   const deepAnswerer = new DshAnswerer({ ...common, useTools: true });
-  const verifier = answerConfig.verifyCitations && config.llm
+  // strict 需要 verifier；verifyCitations=true 保持向后兼容（config 已映射为 strict）。
+  const verifier = (answerConfig.citationCheck === 'strict' || answerConfig.verifyCitations) && config.llm
     ? new CitationVerifier({
       baseUrl: config.llm.baseUrl,
       model: config.llm.model,
@@ -131,6 +139,13 @@ function buildAnswerService(
     verifier,
     mode: answerConfig.mode,
     candidateTopK: answerConfig.candidateTopK,
+    citationCheck: answerConfig.citationCheck,
+    citationMinSupport: answerConfig.citationMinSupport,
+    citationKeepSupport: answerConfig.citationKeepSupport,
+    answerability: answerConfig.answerability,
+    answerabilityMinLexical: answerConfig.answerabilityMinLexical,
+    answerabilityMinScore: answerConfig.answerabilityMinScore,
+    log,
   });
 }
 

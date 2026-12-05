@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ToolState } from '../src/answer/tool-state.js';
+import { ToolState, searchCacheKey } from '../src/answer/tool-state.js';
 
 test('ToolState：search/expand/total 预算与 section 缓存', () => {
   const state = new ToolState({ maxToolCalls: 2, maxSearchCalls: 1, maxExpandCalls: 1 });
@@ -10,5 +10,43 @@ test('ToolState：search/expand/total 预算与 section 缓存', () => {
   assert.equal(state.cachedSection('u', 'h'), '正文');
   assert.equal(state.allowSearch().ok, false);
   assert.equal(state.allowExpand().ok, false);
-  assert.deepEqual(state.snapshot(), { toolCalls: 2, searchCalls: 1, expandCalls: 0 });
+  assert.deepEqual(state.snapshot(), {
+    toolCalls: 2,
+    searchCalls: 1,
+    expandCalls: 0,
+    searchCacheHits: 0,
+  });
+});
+
+test('ToolState：search 缓存 key 归一化（trim + 小写 + 压缩空白）', () => {
+  assert.equal(searchCacheKey('  Foo   Bar '), 'foo bar');
+  assert.equal(searchCacheKey('FOO\n\tbar'), 'foo bar');
+  assert.equal(searchCacheKey('知识库   检索'), '知识库 检索');
+  assert.equal(searchCacheKey('   '), '');
+});
+
+test('ToolState：search 缓存命中计数、命中不消耗 search 预算', () => {
+  const state = new ToolState({ maxToolCalls: 3, maxSearchCalls: 1, maxExpandCalls: 1 });
+  assert.equal(state.cachedSearch('Foo Bar'), undefined);
+  state.cacheSearch('  Foo   Bar ', '{"degraded":false,"results":[{"uri":"viking://x#h"}]}');
+  // 大小写/空白不同也算同一 key。
+  assert.equal(state.cachedSearch('foo BAR'), '{"degraded":false,"results":[{"uri":"viking://x#h"}]}');
+  assert.equal(state.cachedSearch('  foo bar  '), '{"degraded":false,"results":[{"uri":"viking://x#h"}]}');
+  // 未命中的 key 不增加计数。
+  assert.equal(state.cachedSearch('other query'), undefined);
+  assert.deepEqual(state.snapshot(), {
+    toolCalls: 0,
+    searchCalls: 0,
+    expandCalls: 0,
+    searchCacheHits: 2,
+  });
+  // 命中不占预算：缓存后仍能消耗唯一一次 search 预算，之后才被拦。
+  assert.deepEqual(state.allowSearch(), { ok: true });
+  assert.equal(state.allowSearch().ok, false);
+  assert.deepEqual(state.snapshot(), {
+    toolCalls: 2,
+    searchCalls: 1,
+    expandCalls: 0,
+    searchCacheHits: 2,
+  });
 });

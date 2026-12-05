@@ -1,12 +1,14 @@
 import type { AnswerBudget } from '../types.js';
 
-/** 单次 answer 请求内的工具预算与 section 缓存。 */
+/** 单次 answer 请求内的工具预算、section 缓存与 search 结果缓存。 */
 export class ToolState {
   private readonly budget: AnswerBudget;
   private toolCalls = 0;
   private searchCalls = 0;
   private expandCalls = 0;
+  private searchCacheHits = 0;
   private readonly sectionCache = new Map<string, string>();
+  private readonly searchCache = new Map<string, string>();
 
   constructor(budget: AnswerBudget) {
     this.budget = budget;
@@ -48,9 +50,32 @@ export class ToolState {
     this.sectionCache.set(cacheKey(uri, heading), text);
   }
 
-  snapshot(): { toolCalls: number; searchCalls: number; expandCalls: number } {
-    return { toolCalls: this.toolCalls, searchCalls: this.searchCalls, expandCalls: this.expandCalls };
+  /** 命中返回缓存结果并记一次 hit；未命中返回 undefined。 */
+  cachedSearch(query: string): string | undefined {
+    const key = searchCacheKey(query);
+    const cached = this.searchCache.get(key);
+    if (cached === undefined) return undefined;
+    this.searchCacheHits += 1;
+    return cached;
   }
+
+  cacheSearch(query: string, result: string): void {
+    this.searchCache.set(searchCacheKey(query), result);
+  }
+
+  snapshot(): { toolCalls: number; searchCalls: number; expandCalls: number; searchCacheHits: number } {
+    return {
+      toolCalls: this.toolCalls,
+      searchCalls: this.searchCalls,
+      expandCalls: this.expandCalls,
+      searchCacheHits: this.searchCacheHits,
+    };
+  }
+}
+
+/** search 结果缓存 key：trim + 小写 + 压缩空白，避免同义查询重复打网关。 */
+export function searchCacheKey(query: string): string {
+  return query.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
 function cacheKey(uri: string, heading: string): string {

@@ -32,6 +32,18 @@ const DEFAULT_ANSWER: AnswerConfig = {
   timeoutMs: 30_000,
   // 默认不额外调 LLM 校验 citation（+2~4s）；strict 模式可开。
   verifyCitations: false,
+  // 默认启发式：纯词面校验，不产生 LLM 延迟；strict 才调 verifier。
+  citationCheck: 'heuristic',
+  // 启发式覆盖率下限：0.45 在 product-answer/auto2 抽检上约 80% precision（见 M1.1 Task A 报告）。
+  citationMinSupport: 0.45,
+  // strict 三档分流：覆盖率 ≥0.8 直接保留，不再调 verifier。
+  citationKeepSupport: 0.8,
+  // 默认开启通用 answerability：top1 lexical/score 双阈值，低于阈值直接弃权。
+  answerability: 'heuristic',
+  // 阈值由 20 条负样本 / 74 条旧正样本 / 10 条新多跳正样本的 top15 检索结果校准
+  // （负样本弃权 18/20，旧正样本 0 误杀，新多跳 0 误杀；见 M1.1 Task D 报告）。
+  answerabilityMinLexical: 0.045,
+  answerabilityMinScore: 0.355,
   budget: {
     maxToolCalls: 6,
     maxSearchCalls: 4,
@@ -78,16 +90,21 @@ export function ensureDataDir(): string {
 
 function mergeConfig(input: Partial<AppConfig>): AppConfig {
   const base = defaultConfig();
+  const baseAnswer = base.answer ?? DEFAULT_ANSWER;
+  const mergedAnswer: AnswerConfig = {
+    ...baseAnswer,
+    ...(input.answer ?? {}),
+    budget: { ...baseAnswer.budget, ...(input.answer?.budget ?? {}) },
+  };
+  // 兼容映射：显式 citationCheck 优先；否则 verifyCitations=true → strict，其余 → heuristic。
+  mergedAnswer.citationCheck = input.answer?.citationCheck
+    ?? (mergedAnswer.verifyCitations === true ? 'strict' : 'heuristic');
   return {
     openviking: { ...base.openviking, ...(input.openviking ?? {}) },
     server: { ...base.server, ...(input.server ?? {}) },
     gateway: { ...base.gateway, ...(input.gateway ?? {}) },
     llm: { ...(base.llm ?? DEFAULT_LLM), ...(input.llm ?? {}) },
-    answer: {
-      ...(base.answer ?? DEFAULT_ANSWER),
-      ...(input.answer ?? {}),
-      budget: { ...(base.answer ?? DEFAULT_ANSWER).budget, ...(input.answer?.budget ?? {}) },
-    },
+    answer: mergedAnswer,
   };
 }
 
@@ -102,9 +119,19 @@ export function saveConfig(config: AppConfig, file = configPath()): void {
   writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 }
 
+/**
+ * init 落盘的默认配置：省略 citationCheck，让 mergeConfig 按 verifyCitations 推导。
+ * 否则新配置会显式写死 'heuristic'，用户之后只改 verifyCitations=true 不会映射为 strict。
+ */
+function initConfigPayload(): AppConfig {
+  const config = defaultConfig();
+  if (config.answer) delete (config.answer as Partial<AnswerConfig>).citationCheck;
+  return config;
+}
+
 /** 首次运行创建默认配置；已存在则不动。 */
 export function initConfig(file = configPath()): { created: boolean; path: string } {
   if (existsSync(file)) return { created: false, path: file };
-  saveConfig(defaultConfig(), file);
+  saveConfig(initConfigPayload(), file);
   return { created: true, path: file };
 }

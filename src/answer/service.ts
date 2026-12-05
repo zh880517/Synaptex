@@ -1,8 +1,31 @@
-import type { AnswerMode, AnswerResult, AnswerRunner, GatewayRunner, SectionStore } from '../types.js';
-import type { AnswerDigest, SearchHit } from '../types.js';
+import type {
+  AnswerDigest,
+  AnswerMode,
+  AnswerPoint,
+  AnswerResult,
+  AnswerRunner,
+  AnswerabilityMode,
+  CitationCheckMode,
+  GatewayRunner,
+  KbSection,
+  SearchHit,
+  SectionStore,
+} from '../types.js';
 import { distillAnswer, type AnswerSection } from './distill.js';
 import type { Answerer } from './types.js';
 import type { CitationVerifier } from './citation-verifier.js';
+import {
+  DEFAULT_ANSWERABILITY_MIN_LEXICAL,
+  DEFAULT_ANSWERABILITY_MIN_SCORE,
+  assessAnswerability,
+} from './answerability.js';
+import {
+  DEFAULT_CITATION_KEEP_SUPPORT,
+  DEFAULT_CITATION_MIN_SUPPORT,
+  checkPointSupport,
+  filterSupportedPoints,
+  parseCitation,
+} from './citation-check.js';
 
 export interface AnswerServiceOptions {
   gateway: GatewayRunner;
@@ -12,6 +35,20 @@ export interface AnswerServiceOptions {
   verifier?: CitationVerifier;
   mode?: AnswerMode;
   candidateTopK?: number;
+  /** citation 校验档位；缺省 heuristic。 */
+  citationCheck?: CitationCheckMode;
+  /** 启发式覆盖率下限；缺省 0.45。 */
+  citationMinSupport?: number;
+  /** strict 直接保留、不调 verifier 的覆盖率下限；缺省 0.8。 */
+  citationKeepSupport?: number;
+  /** answerability 门禁档位；缺省 heuristic。 */
+  answerability?: AnswerabilityMode;
+  /** top1 lexical 下限；缺省 0.045。 */
+  answerabilityMinLexical?: number;
+  /** top1 score 下限；缺省 0.355。 */
+  answerabilityMinScore?: number;
+  /** 日志 sink（不含 `[answer]` 前缀）；缺省写入 stderr。 */
+  log?: (message: string) => void;
 }
 
 /**
@@ -20,6 +57,8 @@ export interface AnswerServiceOptions {
  * - deep：DSH 自己调 knowledge_search/knowledge_expand；
  * - auto：简单问题 fast，复杂/低分区问题 deep。
  * deep 失败或超时会降级到 fast，再降级到抽取式答案。
+ * answerability 门禁在检索后、生成答案前：top1 词面/分数过低直接弃权（不算 degraded）。
+ * citation 校验在结构校验之后：off 原样；heuristic 纯启发式；strict 三档分流。
  */
 export class AnswerService implements AnswerRunner {
   private readonly gateway: GatewayRunner;
@@ -29,6 +68,13 @@ export class AnswerService implements AnswerRunner {
   private readonly verifier: CitationVerifier | undefined;
   private readonly mode: AnswerMode;
   private readonly candidateTopK: number;
+  private readonly citationCheck: CitationCheckMode;
+  private readonly citationMinSupport: number;
+  private readonly citationKeepSupport: number;
+  private readonly answerability: AnswerabilityMode;
+  private readonly answerabilityMinLexical: number;
+  private readonly answerabilityMinScore: number;
+  private readonly logSink: (message: string) => void;
 
   constructor(options: AnswerServiceOptions) {
     this.gateway = options.gateway;
@@ -38,20 +84,52 @@ export class AnswerService implements AnswerRunner {
     this.verifier = options.verifier;
     this.mode = options.mode ?? 'auto';
     this.candidateTopK = options.candidateTopK ?? 15;
+    this.citationCheck = options.citationCheck ?? 'heuristic';
+    this.citationMinSupport = normalizeSupport(options.citationMinSupport, DEFAULT_CITATION_MIN_SUPPORT);
+    this.citationKeepSupport = normalizeSupport(options.citationKeepSupport, DEFAULT_CITATION_KEEP_SUPPORT);
+    this.answerability = options.answerability ?? 'heuristic';
+    this.answerabilityMinLexical = options.answerabilityMinLexical ?? DEFAULT_ANSWERABILITY_MIN_LEXICAL;
+    this.answerabilityMinScore = options.answerabilityMinScore ?? DEFAULT_ANSWERABILITY_MIN_SCORE;
+    this.logSink = options.log ?? ((message) => { process.stderr.write(`[answer] ${message}\n`); });
   }
 
   async answer(query: string, topK?: number, modeOverride?: AnswerMode): Promise<AnswerResult> {
     const started = performance.now();
     const response = await this.gateway.search(query, topK ?? this.candidateTopK);
-    if (response.degraded || response.results.length === 0) {
+    // 检索故障保持 degraded 语义，不能被“弃权”掩盖。
+    if (response.degraded) {
       return {
         query,
         answer: emptyAnswer(),
         results: response.results,
         latencyMs: response.latencyMs,
-        degraded: response.degraded,
+        degraded: true,
         ...(response.error ? { error: response.error } : {}),
       };
+    }
+    // answerability 门禁：检索后、fast/deep 之前；正确弃权不算 degraded。
+    if (this.answerability !== 'off') {
+      const assessment = assessAnswerability(response.results, {
+        minLexical: this.answerabilityMinLexical,
+        minScore: this.answerabilityMinScore,
+      });
+      if (!assessment.answerable) {
+        this.log(
+          `abstained reason=${assessment.reason} bestLexical=${assessment.bestLexical} bestScore=${assessment.bestScore}`,
+        );
+        return {
+          query,
+          answer: emptyAnswer(),
+          results: response.results,
+          latencyMs: response.latencyMs,
+          degraded: false,
+          mode: 'fast',
+          abstain: assessment.reason,
+        };
+      }
+    }
+    if (response.results.length === 0) {
+      return { query, answer: emptyAnswer(), results: response.results, latencyMs: response.latencyMs, degraded: false };
     }
     const candidates = this.collectSections(response.results);
     const requested = modeOverride ?? this.mode;
@@ -62,12 +140,11 @@ export class AnswerService implements AnswerRunner {
     if (requested !== 'deep') {
       try {
         const raw = await this.fastAnswerer.answer(query, candidates);
-        const validated = this.validate(raw);
-        const verified = validated.points.length > 0 ? await this.verify(validated) : validated;
-        if (verified.points.length > 0) fastAnswer = verified;
+        const checked = await this.applyCitationCheck(this.validate(raw));
+        if (checked.points.length > 0) fastAnswer = checked;
         if (requested === 'fast') {
           if (fastAnswer) return this.result(query, fastAnswer, response.results, started, 'fast');
-          errors.push('fast answer had no valid citations');
+          errors.push('fast answer had no supported citations');
         } else if (fastAnswer && isConfident(fastAnswer, response.results)) {
           return this.result(query, fastAnswer, response.results, started, 'fast');
         }
@@ -79,12 +156,11 @@ export class AnswerService implements AnswerRunner {
     if (requested !== 'fast') {
       try {
         const raw = await this.deepAnswerer.answer(query, []);
-        const validated = this.validate(raw);
-        const verified = validated.points.length > 0 ? await this.verify(validated) : validated;
-        if (verified.points.length > 0) {
-          return this.result(query, verified, response.results, started, 'deep');
+        const checked = await this.applyCitationCheck(this.validate(raw));
+        if (checked.points.length > 0) {
+          return this.result(query, checked, response.results, started, 'deep');
         }
-        errors.push('deep answer had no valid citations');
+        errors.push('deep answer had no supported citations');
       } catch (error) {
         errors.push(`deep failed: ${errorMessage(error)}`);
       }
@@ -95,7 +171,14 @@ export class AnswerService implements AnswerRunner {
     }
 
     // 最后降级：从已取 section 做抽取式答案，至少给 Agent 可用内容。
-    const extracted = distillAnswer(query, candidates);
+    // collectSections 会用 snippet 兜底 index 缺失的候选，这类候选没有 store 正文：
+    // 先剔除以避免抽取出的 citation 指向不存在的 section，也不让它们占用抽取名额。
+    const extractable = candidates.filter((section) => this.citationExists(`${section.uri}#${section.heading}`));
+    if (extractable.length !== candidates.length) {
+      this.log(`extractive fallback candidates=${extractable.length}/${candidates.length}`);
+    }
+    // 兜底结构校验：仍按 store 过滤并重算 digest，全部被过滤时返回空答案（保持 degraded）。
+    const extracted = this.validate(distillAnswer(query, extractable));
     return {
       ...this.result(query, extracted, response.results, started, 'fast'),
       degraded: true,
@@ -103,14 +186,127 @@ export class AnswerService implements AnswerRunner {
     };
   }
 
-  private async verify(answer: AnswerDigest): Promise<AnswerDigest> {
-    if (!this.verifier) return answer;
-    try {
-      return await this.verifier.verify(answer, this.sections);
-    } catch {
-      // 校验器故障不误删答案。
-      return answer;
+  /**
+   * citation 校验：
+   * - heuristic：丢弃启发式不支持的点；
+   * - strict：启发式三档分流——低分丢、高分直接留、中间区间交 verifier；
+   *   verifier 未注入/失败时回退启发式结果（不误删）。
+   */
+  private async applyCitationCheck(answer: AnswerDigest): Promise<AnswerDigest> {
+    const checked = answer.points.length;
+    if (this.citationCheck === 'off' || checked === 0) return answer;
+
+    if (this.citationCheck === 'heuristic') {
+      const filtered = filterSupportedPoints(
+        answer,
+        (citation) => this.sectionFor(citation),
+        { minSupport: this.citationMinSupport },
+      );
+      this.logCheck('heuristic', checked, filtered.dropped);
+      return filtered.answer;
     }
+
+    const high: AnswerPoint[] = [];
+    const middle: AnswerPoint[] = [];
+    for (const point of answer.points) {
+      const support = checkPointSupport(point, this.pointSections(point), {
+        minSupport: this.citationMinSupport,
+      });
+      if (!support.supported) continue;
+      // 数字锚点不一致的点即使覆盖率达标也交给 verifier 复核。
+      if (support.score >= this.citationKeepSupport && support.reason !== 'number-mismatch') high.push(point);
+      else middle.push(point);
+    }
+
+    if (!this.verifier) {
+      const kept = new Set<AnswerPoint>([...high, ...middle]);
+      this.log(
+        `citation check mode=strict checked=${checked} dropped=${checked - kept.size} verifier=0ms fallback=heuristic reason=no-verifier`,
+      );
+      return this.selectPoints(answer, kept);
+    }
+    if (middle.length === 0) {
+      const kept = new Set<AnswerPoint>(high);
+      this.log(`citation check mode=strict checked=${checked} dropped=${checked - kept.size} verifier=0ms keptHigh=${high.length}`);
+      return this.selectPoints(answer, kept);
+    }
+
+    const started = performance.now();
+    let verifiedMiddle = new Set<AnswerPoint>();
+    let verifyFailed = false;
+    try {
+      const subset = this.digestOf(middle);
+      const verified = await this.verifier.verify(subset, this.sections);
+      // 不依赖 verifier 返回同一 point 引用：按 text+citations 键映射回原始点
+      // （verifier 可能返回克隆/反序列化后的对象，引用过滤会静默丢点）。
+      verifiedMiddle = new Set(this.matchVerified(middle, verified.points));
+    } catch {
+      // verifier 故障不误删：回退启发式结果。
+      verifiedMiddle = new Set(middle);
+      verifyFailed = true;
+    }
+    const verifierMs = Math.round(performance.now() - started);
+    const kept = new Set<AnswerPoint>([...high, ...verifiedMiddle]);
+    this.log(
+      `citation check mode=strict checked=${checked} dropped=${checked - kept.size} verifier=${verifierMs}ms keptHigh=${high.length} verified=${middle.length}`
+      + (verifyFailed ? ' fallback=heuristic reason=verify-failed' : ''),
+    );
+    return this.selectPoints(answer, kept);
+  }
+
+  /**
+   * 把 verifier 返回的点映射回 middle 里的原始点。
+   * 用 `text + citations` 作为键（同键点时按出现顺序依次消费），不依赖对象引用同一性。
+   */
+  private matchVerified(middle: readonly AnswerPoint[], verified: readonly AnswerPoint[]): AnswerPoint[] {
+    const queues = new Map<string, AnswerPoint[]>();
+    for (const point of middle) {
+      const key = supportKey(point);
+      const queue = queues.get(key);
+      if (queue) queue.push(point);
+      else queues.set(key, [point]);
+    }
+    const accepted: AnswerPoint[] = [];
+    for (const point of verified) {
+      const original = queues.get(supportKey(point))?.shift();
+      if (original) accepted.push(original);
+    }
+    return accepted;
+  }
+
+  private logCheck(mode: CitationCheckMode, checked: number, dropped: number): void {
+    this.log(`citation check mode=${mode} checked=${checked} dropped=${dropped}`);
+  }
+
+  private log(message: string): void {
+    this.logSink(message);
+  }
+
+  private sectionFor(citation: string): KbSection | null {
+    const reference = parseCitation(citation);
+    if (!reference) return null;
+    return this.sections.getSections(reference.uri)?.find((section) => section.heading === reference.heading) ?? null;
+  }
+
+  private pointSections(point: AnswerPoint): KbSection[] {
+    const sections: KbSection[] = [];
+    for (const citation of point.citations) {
+      const section = this.sectionFor(citation);
+      if (section) sections.push(section);
+    }
+    return sections;
+  }
+
+  private digestOf(points: readonly AnswerPoint[]): AnswerDigest {
+    const citations = [...new Set(points.flatMap((point) => point.citations))];
+    const chars = points.reduce((sum, point) => sum + point.text.length, 0);
+    return { points: [...points], citations, chars, tokensEstimate: Math.ceil(chars / 2) };
+  }
+
+  private selectPoints(answer: AnswerDigest, keep: ReadonlySet<AnswerPoint>): AnswerDigest {
+    const points = answer.points.filter((point) => keep.has(point));
+    if (points.length === answer.points.length) return answer;
+    return this.digestOf(points);
   }
 
   async dispose(): Promise<void> {
@@ -134,17 +330,11 @@ export class AnswerService implements AnswerRunner {
   private validate(answer: AnswerDigest): AnswerDigest {
     const points = answer.points.filter((point) => point.citations.every((citation) => this.citationExists(citation)));
     if (points.length === answer.points.length) return answer;
-    const citations = [...new Set(points.flatMap((point) => point.citations))];
-    const chars = points.reduce((sum, point) => sum + point.text.length, 0);
-    return { points, citations, chars, tokensEstimate: Math.ceil(chars / 2) };
+    return this.digestOf(points);
   }
 
   private citationExists(citation: string): boolean {
-    const hash = citation.indexOf('#');
-    if (hash <= 0) return false;
-    const uri = citation.slice(0, hash);
-    const heading = citation.slice(hash + 1);
-    return this.sections.getSections(uri)?.some((section) => section.heading === heading) === true;
+    return this.sectionFor(citation) !== null;
   }
 
   private result(
@@ -163,6 +353,16 @@ export class AnswerService implements AnswerRunner {
       mode,
     };
   }
+}
+
+function normalizeSupport(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(1, Math.max(0, value));
+}
+
+/** strict 子集合并键：verifier 返回克隆点时仍能映射回原始点。 */
+function supportKey(point: AnswerPoint): string {
+  return `${point.text}\u0000${point.citations.join('\u0000')}`;
 }
 
 function isConfident(answer: AnswerDigest, results: readonly SearchHit[]): boolean {

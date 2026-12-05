@@ -16,11 +16,19 @@ export interface DshAnswererOptions {
   budget?: AnswerBudget;
   log?: (message: string) => void;
   timeoutMs?: number;
+  /** deep 模式单个工具调用（search/expand）超时；缺省 8000。 */
+  toolTimeoutMs?: number;
 }
 
 const DEFAULT_PROVIDER = 'litllm';
 const DEFAULT_MODEL = 'deepseek-flash';
 const DEFAULT_TIMEOUT_MS = 180_000;
+/** deep 模式总超时上限：工具多轮调用不能把单请求拖过 15s。 */
+export const DEEP_ANSWER_TIMEOUT_CAP_MS = 15_000;
+/** deep 模式单次工具调用超时。 */
+export const DEFAULT_TOOL_TIMEOUT_MS = 8_000;
+/** knowledge_search 返回条数上限。 */
+export const SEARCH_TOPK_CAP = 10;
 const DEFAULT_BUDGET: AnswerBudget = {
   maxToolCalls: 6,
   maxSearchCalls: 4,
@@ -67,6 +75,7 @@ export class DshAnswerer implements Answerer {
   private readonly budget: AnswerBudget;
   private readonly log: (message: string) => void;
   private readonly timeoutMs: number;
+  private readonly toolTimeoutMs: number;
   private runtime: DshRuntime | undefined;
   private booting: Promise<DshRuntime> | undefined;
 
@@ -80,6 +89,7 @@ export class DshAnswerer implements Answerer {
     this.budget = options.budget ?? DEFAULT_BUDGET;
     this.log = options.log ?? (() => undefined);
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
   }
 
   async answer(query: string, sections: readonly AnswerSection[]): Promise<AnswerDigest> {
@@ -87,6 +97,7 @@ export class DshAnswerer implements Answerer {
     if (sections.length === 0 && !useTools) return emptyAnswer();
     const seeds = useTools ? [] : sections;
     const toolState = useTools ? new ToolState(this.budget) : undefined;
+    const timeoutMs = resolveAnswerTimeoutMs(this.timeoutMs, useTools);
     const runtime = await this.ensureRuntime();
     const agents = runtime.ctx.get('agents');
     if (!agents) throw new Error('DSH agents 服务不可用');
@@ -114,14 +125,14 @@ export class DshAnswerer implements Answerer {
             await this.registerTools(agentCtx, toolState, useTools);
           },
         }),
-        this.timeoutMs,
+        timeoutMs,
         'DSH agent create timeout',
       );
       handle.agent.followup({
         content: [{ type: 'text', text: buildPrompt(query, seeds, useTools, this.budget) }],
         source: { kind: 'user' },
       });
-      await withTimeout(handle.agent.whenIdle(), this.timeoutMs, 'DSH agent answer timeout');
+      await withTimeout(handle.agent.whenIdle(), timeoutMs, 'DSH agent answer timeout');
       // assistant/message 事件在 whenIdle 前后同一批提交；留一帧确保监听器已收齐。
       await new Promise((resolve) => setTimeout(resolve, 100));
     } finally {
@@ -150,6 +161,7 @@ export class DshAnswerer implements Answerer {
       const gateway = this.gateway;
       const sections = this.sections;
       const log = this.log;
+      const toolTimeoutMs = this.toolTimeoutMs;
       const budgetResult = (reason: string): string => JSON.stringify({
         error: 'BUDGET_EXCEEDED',
         reason,
@@ -158,25 +170,42 @@ export class DshAnswerer implements Answerer {
     if (gateway) {
       agentCtx.tools.register(defineTool({
         name: 'knowledge_search',
-        description: '搜索战斗代码知识库的章节，返回 uri、heading 与短片段。需要更多内容时再用 knowledge_expand。',
+        description: '搜索战斗代码知识库的章节，返回 uri、heading 与短片段。需要更多内容时再用 knowledge_expand；相同 query 重复调用会命中缓存。',
         parameters: {
           query: { type: 'string', required: true, description: '搜索问题' },
-          topK: { type: 'number', description: '返回条数，1~20，缺省 8' },
+          topK: { type: 'number', description: `返回条数，1~${SEARCH_TOPK_CAP}，缺省 8` },
         },
         output: {
           schema: { type: 'string' },
           render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
         },
         async execute(args: { query: string; topK?: number }): Promise<string> {
+          // 缓存命中不是一次真实调用：直接返回且不消耗 tool/search 预算（刻意设计）。
+          const cachedResult = state.cachedSearch(args.query);
+          if (cachedResult !== undefined) {
+            log(`knowledge_search(${args.query}) -> cache hit`);
+            return cachedSearchPayload(cachedResult);
+          }
           const gate = state.allowSearch();
           if (!gate.ok) {
             log(`knowledge_search blocked: ${gate.reason}`);
             return budgetResult(gate.reason);
           }
-          const topK = Math.max(1, Math.min(20, Math.floor(args.topK ?? 8)));
-          const response = await gateway.search(args.query, topK);
+          const topK = clampSearchTopK(args.topK);
+          const response = await withToolTimeout(
+            gateway.search(args.query, topK),
+            toolTimeoutMs,
+            'knowledge_search',
+          ).catch((error) => {
+            if (error instanceof ToolTimeoutError) return undefined;
+            throw error;
+          });
+          if (!response) {
+            log(`knowledge_search(${args.query}, topK=${topK}) -> TOOL_TIMEOUT`);
+            return toolTimeoutResult();
+          }
           log(`knowledge_search(${args.query}, topK=${topK}) -> ${response.results.length} results`);
-          return JSON.stringify({
+          const payload = JSON.stringify({
             degraded: response.degraded,
             results: response.results.map((result) => ({
               uri: result.uri,
@@ -185,6 +214,10 @@ export class DshAnswerer implements Answerer {
               score: result.score,
             })),
           });
+          // 只缓存正常检索结果：degraded 是网关故障（results 多为空），
+          // 若写入缓存，同请求内重试会命中并丢失 degraded 标记，被误读成“KB 无内容”。
+          if (shouldCacheSearch(response)) state.cacheSearch(args.query, payload);
+          return payload;
         },
       }));
     }
@@ -214,7 +247,24 @@ export class DshAnswerer implements Answerer {
             log(`knowledge_expand blocked: ${gate.reason}`);
             return budgetResult(gate.reason);
           }
-          const section = sections.getSections(args.uri)?.find((item) => item.heading === args.heading);
+          let timedOut = false;
+          // 结构性包裹：SectionStore.getSections 目前是同步 SQLite 调用，定时器无法抢占同步阻塞；
+          // 只有 SectionStore 异步化后才能真正防住卡死，这里保证不把异常抛给 agent。
+          const section = await withToolTimeout(
+            Promise.resolve().then(() => sections.getSections(args.uri)?.find((item) => item.heading === args.heading)),
+            toolTimeoutMs,
+            'knowledge_expand',
+          ).catch((error) => {
+            if (error instanceof ToolTimeoutError) {
+              timedOut = true;
+              return undefined;
+            }
+            throw error;
+          });
+          if (timedOut) {
+            log(`knowledge_expand(${args.uri}#${args.heading}) -> TOOL_TIMEOUT`);
+            return toolTimeoutResult();
+          }
           log(`knowledge_expand(${args.uri}#${args.heading}) -> ${section ? 'ok' : 'NOT_FOUND'}`);
           if (!section) return 'NOT_FOUND';
           const text = section.text.slice(0, 6000);
@@ -284,6 +334,60 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: s
       promise,
       new Promise<T>((_, reject) => {
         timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** deep 模式总超时：工具多轮调用封顶 15s；fast 保持调用方 timeout。 */
+export function resolveAnswerTimeoutMs(timeoutMs: number, useTools: boolean): number {
+  return useTools ? Math.min(timeoutMs, DEEP_ANSWER_TIMEOUT_CAP_MS) : timeoutMs;
+}
+
+/** knowledge_search 的 topK 收敛：缺省 8，范围 1~10。 */
+export function clampSearchTopK(value: number | undefined): number {
+  const requested = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : 8;
+  return Math.max(1, Math.min(SEARCH_TOPK_CAP, requested));
+}
+
+/** 工具超时给 agent 的返回值：转成 JSON 提示收口，不把异常抛给 agent。 */
+export function toolTimeoutResult(): string {
+  return JSON.stringify({
+    error: 'TOOL_TIMEOUT',
+    instruction: '工具调用超时，不要重试同一调用；用已经获得的内容立刻输出最终 JSON 答案。',
+  });
+}
+
+/** 只有正常检索结果可写缓存；degraded 是网关故障，缓存会把一次性故障固化成“KB 无内容”。 */
+export function shouldCacheSearch(response: { degraded: boolean }): boolean {
+  return !response.degraded;
+}
+
+/** 命中 search 缓存给 agent 的返回值：保留 results 并标记 cached。 */
+export function cachedSearchPayload(result: string): string {
+  let results: unknown = [];
+  try {
+    const parsed = JSON.parse(result) as { results?: unknown } | null;
+    if (Array.isArray(parsed?.results)) results = parsed.results;
+  } catch {
+    // 缓存内容不是合法 JSON 时按空结果返回，避免把坏数据抛给 agent。
+  }
+  return JSON.stringify({ cached: true, results });
+}
+
+/** 工具调用超时专用错误：只在工具边界内被捕获，不向外抛。 */
+class ToolTimeoutError extends Error {}
+
+async function withToolTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new ToolTimeoutError(`${message} timeout after ${timeoutMs}ms`)), timeoutMs);
         timer.unref?.();
       }),
     ]);

@@ -66,6 +66,12 @@ export interface AnswerDigest {
 
 export type AnswerMode = 'fast' | 'deep' | 'auto';
 
+/** citation 校验档位：off 不校验；heuristic 纯启发式；strict 启发式 + LLM 三档分流。 */
+export type CitationCheckMode = 'off' | 'heuristic' | 'strict';
+
+/** answerability 门禁档位：off 关闭；heuristic 按 top1 lexical/score 阈值弃权。 */
+export type AnswerabilityMode = 'off' | 'heuristic';
+
 export interface AnswerBudget {
   maxToolCalls: number;
   maxSearchCalls: number;
@@ -77,6 +83,18 @@ export interface AnswerConfig {
   candidateTopK: number;
   timeoutMs: number;
   verifyCitations: boolean;
+  /** 缺省 heuristic；显式配置优先，兼容 verifyCitations=true → strict。 */
+  citationCheck: CitationCheckMode;
+  /** 启发式 token 覆盖率下限；缺省 0.45。 */
+  citationMinSupport: number;
+  /** strict 模式“直接保留、不调 verifier”的覆盖率下限；缺省 0.8。 */
+  citationKeepSupport: number;
+  /** answerability 门禁档位；缺省 heuristic。 */
+  answerability: AnswerabilityMode;
+  /** top1 lexical 下限；低于则弃权；缺省 0.045。 */
+  answerabilityMinLexical: number;
+  /** top1 score 下限；低于则弃权；缺省 0.355。 */
+  answerabilityMinScore: number;
   budget: AnswerBudget;
 }
 
@@ -88,6 +106,8 @@ export interface AnswerResult {
   degraded: boolean;
   mode?: AnswerMode;
   error?: string;
+  /** 弃权原因（如 low-score）；有值表示 answerability 门禁主动返回空答案。 */
+  abstain?: string;
 }
 
 export interface AnswerRunner {
