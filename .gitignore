@@ -159,6 +159,7 @@ vite.config.ts.timestamp-*
 # Synaptex runtime/build artifacts
 dist/
 .synaptex/
+.codegraph/
 *.db
 *.db-wal
 *.db-shm
