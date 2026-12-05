@@ -19,7 +19,8 @@
 * `adapters/product-answer.mjs`：调真实产品 `/api/answer` 的评测适配器。
 * `adapters/baseline-answer.mjs`：KB 直接 top-5 文档 + LLM 的对照基线（无网关）。
 * `adapters/graph-embedding.mjs`：active units → `text-embedding-3-small` → semantic kNN 图 → 扩散重排实验。
-* `answer-score.mjs` / `judge-answers.mjs`：最小答案的 token 覆盖率与 LLM 语义评审；`answer-score.mjs` 支持 `--queries` 切换扩展集，summary 含 modeCounts / avgLatencyMs / degradedRows。
+* `answer-score.mjs` / `judge-answers.mjs`：最小答案的 token 覆盖率与 LLM 语义评审；`answer-score.mjs` 支持 `--queries` 切换扩展集，summary 含 modeCounts / avgLatencyMs / degradedRows；`judge-answers.mjs --details` 输出逐参考点 `coveredIds`（不改变默认输出）。
+* `scripts/answer-visible.mjs`：输入证据可见性（只读 `index.db` 的 sections 表，不联网），按 section 前 N 字计算参考点 2-gram 覆盖率。
 * `score.mjs`：评分脚本（doc/section 双粒度、recall/MRR/precision/negative FP/延迟）。
 * `runs/`：各系统运行结果。
 * `reports/`：评分报告（markdown + JSON）。
@@ -185,6 +186,123 @@ node eval/kb-qa/answer-score.mjs --run <run.jsonl>
 | 30 条平均延迟 | 可回答题 10 条 3.3~3.7s（heuristic）/ 4.6s（strict） |
 
 结论：citation 90% 目标只在 strict 成立；多跳答案覆盖不足，列入 M1.1b。完整记录见 `reports/m1.1-2026-12-05.md`。
+
+## M1.1b 评测工具与实验（2026-12-05）
+
+M1.1b 要解释“输入证据被 900 字截断”这个瓶颈，并把 judge 从单个整数改为逐参考点可审计。本节脚本都不改检索/答案逻辑，`answer-visible.mjs` 只读、不联网。
+
+完整结果见 `reports/m1.1b-2026-12-05.md`（E0/E1/E2 三轮、30 条 m1、旧 80 回归、citation）。
+
+### 输入证据可见性：`scripts/answer-visible.mjs`
+
+对 `queries.m1.jsonl` 的 10 条多跳题（`negative=false` 且有 `expected`/`acceptable`），对每个 `answer_points` 参考点，计算 2-gram token 在 section 前 N 字内的覆盖率（参考点侧过滤停用词/纯数字，词面口径同 `src/kb/section.ts` tokenize 与 `src/answer/citation-check.ts` contentTokens），覆盖率 ≥ `--threshold` 记为“可见”。
+
+```powershell
+$env:SYNAPTEX_HOME = "C:\Users\admin\AppData\Local\Temp\synaptex-eval-base"
+
+# 默认口径：expected+acceptable 标签 section，阈值 0.6
+node eval/kb-qa/scripts/answer-visible.mjs `
+  --home $env:SYNAPTEX_HOME `
+  --limit 900,1200,1800,2400,3000 `
+  --out eval/kb-qa/reports/<name>.md
+```
+
+参数：`--queries`（默认 `queries.m1.jsonl`）、`--home`（必需，也可用 `SYNAPTEX_HOME`）、`--limit`（可重复或逗号分隔，默认 900）、`--threshold`（默认 0.6）、`--run`（可选：改用 run 的 `results` 候选 section 池）、`--out`（markdown；省略则打印到 stdout）、`--json [path]`（JSON；未指定时 `--out` 为 `.md` 写同名 `.json`，其他后缀写 `<out>.json`，不覆盖 markdown 报告）。
+
+实测（2026-12-05，eval base `index.db`，47 个参考点）：
+
+| 口径 | 900 | 1200 | 1800 | 2400 | 3000 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 标签 section，阈值 0.6（脚本默认） | 20/47=0.426 | 23/47=0.489 | 29/47=0.617 | 30/47=0.638 | 31/47=0.660 |
+| run 候选 15 节，阈值 0.45（设计评审 §1.2A 口径） | 20/47=0.426 | 23/47=0.489 | 27/47=0.574 | 28/47=0.596 | **30/47=0.638** |
+
+复现设计评审曲线（`design-review.md` §1.2(A) 的“15 个候选 section、≥0.45”口径；M1.1 的 `m1-answer` / `m1-answer2` / `m1-strict` 三份 run 候选相同，均可得上表第二行）：
+
+```powershell
+node eval/kb-qa/scripts/answer-visible.mjs `
+  --home $env:SYNAPTEX_HOME `
+  --run <M1.1 m1 多跳 answer run（含 15 条候选）> `
+  --threshold 0.45 `
+  --limit 900,1200,1800,2400,3000
+```
+
+**口径差异（重要）**：`design.md` §0 引用的 900/1200/1800/2400/3000 曲线（`20/23/27/28/30`）是 **run 候选池（每条 15 个候选 section）+ 0.45 阈值** 口径；脚本默认口径是**标签 section + 0.6 阈值**，在 1800 起数字更高（29/30/31）。两种口径都保留，但**不要混用**：引用 `design.md` 的数字时必须用 `--run --threshold 0.45`；引用脚本默认输出时说明是标签口径。可见性衡量的是 fast 输入“能不能看到证据”，只是**近似下界**（只看词面覆盖，不代表模型能合成），用途是解释 judge 涨跌、排实验优先级，**不作判分/验收指标**。
+
+### judge 逐参考点：`judge-answers.mjs --details`
+
+`--details` 让 judge 逐个参考点返回 `coveredIds`（覆盖的参考点序号，1 起）。markdown 增加 `coveredIds` 列和「逐参考点覆盖」明细表；JSON 每条记录增加 `coveredIds` / `pointCovered` / `expectedPoints`。**不加 `--details` 时输出与 JSON 结构完全不变**，summary 仍为 `avgCoverage`/`avgPrecision`/`coveredPoints`/`expectedPoints`/`avgAnswerChars`/`avgAnswerTokens`。模型未返回合法 `coveredIds` 时该 query 的逐点为 `null`（markdown 显示 `—`），summary 用整数 `covered` 回退，并在报告中给出警告。
+
+**口径注意（重要）**：`--details` **换了 judge 协议**——records 以逐点 `coveredIds`/`pointCovered` 为主，整数 `covered` 只作缺失回退。M1.1 的 0.44~0.53 基线是**旧整数口径**，不能与 `--details` 的逐点结果直接混比。因此 M1.1b 的 E0/E1/E2 **判据统一用旧整数口径**（judge 不加 `--details`，与历史 0.44~0.53 可比），`--details` 只做逐点诊断/审计；若要改用逐点口径判分，必须**先在同一协议下重跑基线**再比较。
+
+```powershell
+$env:LITLLM_API_KEY = "..."
+node eval/kb-qa/judge-answers.mjs `
+  --queries eval/kb-qa/queries.m1.jsonl `
+  --run eval/kb-qa/runs/product-answer/<run>.jsonl `
+  --out eval/kb-qa/reports/<run>.judge.md `
+  --details
+```
+
+### M1.1b 实验命令（先旧整数基线，再 E0 → E1 → E2）
+
+设计 v3 §2 的判据是 **10 条多跳 × 3 轮 judge 语义覆盖（旧整数口径）**；`--details` 只做逐点诊断。基线/E0/E1/E2 的答案配置通过评测 home 的 `config.json` 的 `answer.*` 切换（`product-answer` 启动真实产品进程，不读脚本参数）。先写一个只改 `answer` 段、保留其余键的小函数：
+
+```powershell
+$env:SYNAPTEX_HOME = "C:\Users\admin\AppData\Local\Temp\synaptex-eval-base"
+
+# 只改评测 home 的 answer.*（保留 config.json 其他键；文件不存在则新建）
+function Set-ExperimentAnswer([hashtable]$patch) {
+  $path = Join-Path $env:SYNAPTEX_HOME 'config.json'
+  $cfg = if (Test-Path $path) { Get-Content $path -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+  if (-not $cfg.ContainsKey('answer')) { $cfg['answer'] = @{} }
+  foreach ($key in $patch.Keys) { $cfg['answer'][$key] = $patch[$key] }
+  $cfg | ConvertTo-Json -Depth 10 | Set-Content $path -Encoding UTF8
+}
+
+# 0) 基线（默认 900/600、multiHopPrompt=true）——E0 的判据对照，必须同轮/同口径跑
+Set-ExperimentAnswer @{ sectionTextLimit = 900; promptCharLimit = 32000; maxAnswerChars = 600; multiHopPrompt = $true }
+# 1) E0：只加输入预算（2400/40000），关闭多跳 prompt 以保持单变量；通过后 3 轮
+# Set-ExperimentAnswer @{ sectionTextLimit = 2400; promptCharLimit = 40000; maxAnswerChars = 600; multiHopPrompt = $false }
+# 2) E1：E0 + multiHopPrompt=true；通过后 3 轮
+# Set-ExperimentAnswer @{ sectionTextLimit = 2400; promptCharLimit = 40000; maxAnswerChars = 600; multiHopPrompt = $true }
+# 3) E2（仅当 E1 3 轮均值仍 < 0.60）：E1 + maxAnswerChars=900（32000 会裁候选，实跑用 40000）
+# Set-ExperimentAnswer @{ sectionTextLimit = 2400; promptCharLimit = 40000; maxAnswerChars = 900; multiHopPrompt = $true }
+```
+
+```powershell
+# 每个配置跑 3 轮；$tag 依次设成 baseline / e0 / e1 / e2
+$tag = 'baseline'
+1..3 | ForEach-Object {
+  $run = "eval/kb-qa/runs/product-answer/m1.1b-$tag-r$_.jsonl"
+  node eval/kb-qa/adapters/product-answer.mjs `
+    --home $env:SYNAPTEX_HOME `
+    --queries eval/kb-qa/queries.m1.jsonl `
+    --out $run
+  # 判据：旧整数口径（不加 --details），与 M1.1 的 0.44~0.53 可比
+  node eval/kb-qa/judge-answers.mjs --queries eval/kb-qa/queries.m1.jsonl --run $run --out "$run.judge.md"
+  # 诊断：逐点口径另出一份，不参与判据
+  node eval/kb-qa/judge-answers.mjs --queries eval/kb-qa/queries.m1.jsonl --run $run --out "$run.judge-details.md" --details
+  node eval/kb-qa/answer-score.mjs --queries eval/kb-qa/queries.m1.jsonl --run $run --out "$run.score.md"
+  # 30 条 m1 的延迟 p95（含负样本行）与检索口径
+  node eval/kb-qa/score.mjs --queries eval/kb-qa/queries.m1.jsonl --run $run --out "$run.retrieval.md" --json "$run.retrieval.json"
+}
+```
+
+```powershell
+# 输入可见性（解释 judge 涨跌，不发 LLM）；两条曲线口径不要混用
+node eval/kb-qa/scripts/answer-visible.mjs --home $env:SYNAPTEX_HOME --limit 900,1200,1800,2400,3000 --out eval/kb-qa/reports/m1.1b-visibility-labels.md
+node eval/kb-qa/scripts/answer-visible.mjs --home $env:SYNAPTEX_HOME --run <M1.1 m1 多跳 answer run> --threshold 0.45 --limit 900,1200,1800,2400,3000 --out eval/kb-qa/reports/m1.1b-visibility-candidates.md
+
+# 旧 80 回归（合并门禁，默认 queries.jsonl；用最佳配置跑 1 轮）
+node eval/kb-qa/adapters/product-answer.mjs --home $env:SYNAPTEX_HOME --out eval/kb-qa/runs/product-answer/m1.1b-old80.jsonl
+node eval/kb-qa/judge-answers.mjs --run eval/kb-qa/runs/product-answer/m1.1b-old80.jsonl --out eval/kb-qa/runs/product-answer/m1.1b-old80.judge.md
+node eval/kb-qa/answer-score.mjs --run eval/kb-qa/runs/product-answer/m1.1b-old80.jsonl --out eval/kb-qa/runs/product-answer/m1.1b-old80.score.md
+
+# citation 复跑（heuristic 必跑；strict 视成本）
+node eval/kb-qa/citation-check.mjs --home $env:SYNAPTEX_HOME --run eval/kb-qa/runs/product-answer/m1.1b-old80.jsonl --out eval/kb-qa/reports/m1.1b-citation.md
+```
+
+注意：`--out` 同时写同名 `.json`（`answer-visible` 非 `.md` 后缀写 `<out>.json`，不覆盖报告）；`judge-answers` 需要 `LITLLM_API_KEY`，`answer-visible` 只读不联网。实验记录写入 `eval/kb-qa/reports/m1.1b-*.md`。
 
 ## 通过门槛（scorer v2 口径）
 
