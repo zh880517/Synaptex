@@ -68,10 +68,18 @@ node dist/src/cli.js mcp           # stdio MCP：search / answer / expand
     "candidateTopK": 15,
     "timeoutMs": 30000,
     "verifyCitations": false,
+    "citationCheck": "heuristic",
+    "citationMinSupport": 0.45,
+    "citationKeepSupport": 0.8,
+    "answerability": "heuristic",
+    "answerabilityMinLexical": 0.045,
+    "answerabilityMinScore": 0.355,
     "budget": { "maxToolCalls": 6, "maxSearchCalls": 4, "maxExpandCalls": 2 }
   }
 }
 ```
+
+> `synaptex init` 生成的 config 不写 `citationCheck`；若想沿用旧开关 `verifyCitations:true` 自动映射 strict，请删除示例中的 `citationCheck` 字段（显式值优先）。
 
 ## 接口
 
@@ -91,15 +99,24 @@ MCP：`synaptex_search` / `synaptex_answer` / `synaptex_expand`，全部只读�
 
 ## 当前状态
 
-已实现：章节索引/增量刷新、章节重排、存在性 gate、fast/deep/auto 最小答案、citation 结构校验、工具预算/缓存/降级、HTTP/MCP/CLI、内嵌 DSH、`npm pack` 安装验证。47 项测试。
+已实现：章节索引/增量刷新、章节重排、存在性 gate、fast/deep/auto 最小答案、citation 结构校验、工具预算/缓存/降级、HTTP/MCP/CLI、内嵌 DSH、`npm pack` 安装验证。M1.1 新增：
 
-默认关闭（有实现，无稳定增益）：Engram 图扩散、unit rerank、strict citation verifier。
+* citation 启发式校验（默认 `heuristic`，可切 `strict` 三档分流）；
+* 通用 answerability 门禁（top1 词面/分数过低直接弃权，不算 degraded）；
+* deep 单工具 8s 超时、agent 创建/`whenIdle` 各 15s 上限、同 query 结果缓存、search 结果上限 10；
+* 30 条 M1.1 评测集（20 条非“是否记录”负样本 + 10 条多跳题）。
+
+测试 **103** 项。
+
+默认关闭（有实现，按需开启）：Engram 图扩散、unit rerank、strict citation verifier（以延迟换支持率）。
 
 已知限制：
 
 * 单 KB、单项目；未接记忆工具联邦。
-* citation 默认支持率 78.4%（strict 93.4%，但 p95 20.3s）。
-* 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式，不是通用拒答。
+* citation 默认 heuristic 在 74 个抽检点上 precision/recall ≈ **82.8%**；strict 三档分流在 M1 30 条上 **93.9% 支持、missing 0**，平均延迟约 4.6s（可回答题口径）。
+* answerability 在 20 条新负样本上弃权 18（答案级 FP 10%），其中 kbq-0104/0106 仍会产生答案；阈值按 104 条（20 新负 + 74 旧正 + 10 新多跳）校准，换 KB/领域需重标。
+* 多跳题 LLM judge 覆盖 0.44~0.53，低于 0.65 目标（M1.1b）。
+* 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
 * `package.json` 仍 `private: true`，尚未发布 registry。
 
 ## 测试

@@ -127,8 +127,14 @@ flowchart LR
 | `gateway.unitWeight` / `graphWeight` | 0 / 0 | 实验信号，默认关闭 |
 | `answer.mode` | `auto` | fast-first，低置信进 deep |
 | `answer.candidateTopK` | 15 | 答案候选 section 数 |
-| `answer.timeoutMs` | 30000 | DSH agent 创建/等待超时 |
-| `answer.verifyCitations` | false | strict LLM 校验，默认关闭 |
+| `answer.timeoutMs` | 30000 | fast 的 agent 超时；deep 另有创建/`whenIdle` 各 15s 上限 |
+| `answer.verifyCitations` | false | 旧 strict 开关；兼容保留 |
+| `answer.citationCheck` | `heuristic` | `off` / `heuristic` / `strict` 三档 |
+| `answer.citationMinSupport` | 0.45 | 启发式 token 覆盖率下限 |
+| `answer.citationKeepSupport` | 0.8 | strict 模式直接保留、不调 verifier 的下限 |
+| `answer.answerability` | `heuristic` | top1 词面/分数过低时弃权 |
+| `answer.answerabilityMinLexical` | 0.045 | top1 lexical 下限 |
+| `answer.answerabilityMinScore` | 0.355 | top1 score 下限 |
 | `answer.budget` | 6 / 4 / 2 | 总工具 / search / expand 次数 |
 
 ## 4. 数据模型
@@ -212,37 +218,47 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["POST /api/answer"] --> G["Gateway.search(topK=15)"]
-    G --> E{"degraded 或空结果？"}
-    E -->|是| Empty["返回空答案，透传 degraded"]
-    E -->|否| F["fast：DSH Agent（无工具）<br/>输入 S1..Sn sections"]
+    G --> E{"degraded？"}
+    E -->|是| Deg["返回空答案，degraded=true"]
+    E -->|否| E2{"results 为空？"}
+    E2 -->|是| Ab["空答案；answerability 开时 abstain=no-results"]
+    E2 -->|否| AB{"answerability 通过？"}
+    AB -->|否| Ab2["空答案 + abstain，degraded=false"]
+    AB -->|是| F["fast：DSH Agent（无工具）<br/>输入 S1..Sn sections"]
     F --> P["解析 JSON：answerable / points / citations"]
     P --> V["结构校验：citation 必须指向存在的 section"]
-    V --> Vf{"verifyCitations？"}
-    Vf -->|是| Sv["LLM citation verifier"]
-    Vf -->|否| Mode
-    Sv --> Mode{"请求 mode"}
+    V --> Vf{"citationCheck"}
+    Vf -->|off| Mode
+    Vf -->|heuristic| Hf["启发式过滤低支持点"]
+    Vf -->|strict| Sv["三档：低分丢 / 高分留 / 中间 LLM verifier"]
+    Hf --> Mode{"请求 mode"}
+    Sv --> Mode
     Mode -->|fast| Fast["返回 fast 答案"]
     Mode -->|auto| Conf{"置信？<br/>points≥2 且 chars≥50 且 topScore≥0.35"}
     Conf -->|是| Fast
     Conf -->|否| Deep["deep：DSH Agent + knowledge_search / expand"]
     Mode -->|deep| Deep
-    Deep --> Tool["预算 6/4/2；section 缓存；超预算返回 BUDGET_EXCEEDED"]
+    Deep --> Tool["预算 6/4/2；section/search 缓存；超预算 BUDGET_EXCEEDED"]
     Tool --> P2["解析 / 校验 / 可选 verifier"]
     P2 --> Ok{"有有效 points？"}
     Ok -->|是| DeepOk["返回 deep 答案"]
     Ok -->|否| Fb["回退 fast；再回退抽取式 distillAnswer"]
     F -. 异常/超时 .-> Deep
     Deep -. 异常/超时 .-> Fb
-    Fb --> Deg["degraded=true + error"]
+    Fb --> Deg2["degraded=true + error"]
 ```
 
 规则：
 
+* **answerability**：检索后先看 top1（`results[0]`）的 `lexical` 与 `score`；低于阈值直接弃权，返回空答案 + `abstain`，不标 degraded。
 * **fast**：不注册工具，DSH 只基于传入的 top-15 sections 合成；适合简单问题。
 * **deep**：DSH 必须先用 `knowledge_search` 查，再按需 `knowledge_expand`；只能看 KB 工具返回的内容。
 * **auto**：先 fast，低置信才 deep；低置信判据是分数、点数、长度三者同时满足。
+* **citationCheck**：`heuristic` 丢弃启发式低支持点；`strict` 低分丢、高分直接留、中间区间交 LLM verifier。
 * fast 无有效 citation、deep 失败/超时、最终都失败时，降级到抽取式 `distillAnswer`，并标记 `degraded=true`。
 * 输出上限：1~5 条、单条 240 字、总 600 字；citation 支持 `S1..Sn` 与 `uri#heading` 两种写法。
+
+> 图注：answerability 的 `no-results` 实际在“results 为空”判断之前处理（结果等价）；strict 在 verifier 未注入/失败时回退 heuristic；fast 点全部被过滤时也会走抽取式 fallback（图中为简洁未画）。
 
 ### 5.4 内嵌 DSH 生命周期
 
@@ -293,7 +309,7 @@ score = docWeight      * docScore
 
 * 只匹配“是否记录 / 支持 / 覆盖 / 包含 / 有”形式的问题。
 * 去掉问题框架词与通用停用词，得到“主体 token”；要求某个 section 的主体覆盖率 ≥ `existenceCoverage`（默认 0.8），否则返回空结果。
-* 这是**只针对该类问题的明确弃权**，不是通用“问题无答案”检测；6 条负样本的 0% FP 不能外推。
+* 这是**只针对该类问题的明确弃权**；更一般的无答案问题由 answerability 门禁补充（见 §6.5）。
 
 ### 6.4 答案契约与校验
 
@@ -308,20 +324,23 @@ DSH 只允许输出一个 JSON 对象：
 }
 ```
 
-校验分三层：
+校验分四层：
 
 1. **解析层**：`answerable=false` → 空答案；最多 5 条、单条 240 字、总 600 字；citation 必须是 `S1..Sn` 或 `uri#heading`。
 2. **结构层**：citation 指向的 section 必须真实存在；否则丢弃该答案点。
-3. **可选语义层**：`verifyCitations=true` 时调用 LLM 校验“section 是否支持该结论”；默认关闭，避免额外 2~4s。
+3. **启发式层**（`citationCheck=heuristic`，默认）：token 覆盖率 + 文件/代码锚点 + 数字一致性；低于 `citationMinSupport` 的点丢弃。离线 74 点回放 precision/recall 约 82.8%（不承诺 90%）。
+4. **可选语义层**（`citationCheck=strict`）：低分点直接丢、高分点（≥`citationKeepSupport`）直接留、中间区间交 LLM verifier；high 档抽检 93.8%。`verifyCitations=true` 是旧 strict 开关，兼容保留。
 
 ### 6.5 预算、缓存、降级
 
 | 机制 | 行为 |
 | :--- | :--- |
+| answerability | 只看 top1；`lexical < 0.045` 或 `score < 0.355` 时弃权，空答案 + `abstain`，不标 degraded |
 | tool budget | 总 6 次、search 4 次、expand 2 次；超预算返回 `BUDGET_EXCEEDED`，要求 Agent 立即收口 |
 | section cache | 同一请求内已 expand 的 `uri#heading` 直接命中，不重复读 |
+| search cache | 同一请求内相同 query（trim/小写/压缩空白）复用结果；命中不消耗 search 预算；degraded 结果不缓存 |
 | 工具权限 | 每个 answer agent deny 掉 DSH base 的全局工具（实测 29 个），只保留 `knowledge_search` / `knowledge_expand`；fast 模式全部屏蔽 |
-| 超时 | `answer.timeoutMs` 同时约束 agent 创建与 `whenIdle`；超时进降级链 |
+| 超时 | 单工具 8s；deep 的 agent 创建/`whenIdle` 上限 15s；fast 仍用 `answer.timeoutMs` |
 | 降级链 | deep 失败 → fast；fast 失败 → 抽取式；最终标记 `degraded=true` |
 
 ### 6.6 实验模块（默认关闭）
@@ -330,7 +349,7 @@ DSH 只允许输出一个 JSON 对象：
 | :--- | :--- | :--- | :--- |
 | unit rerank | active unit 命中 query 时给 source section 加分 | 108 units 仅 +1 条 section，375 units 无增益、MRR 略降 | `unitWeight=0` |
 | Engram 图 | unit 为节点，anchor/lexical/source 边，2 跳扩散 | 词面图 docRecall 0.838 但 sectionRecall 0.595；embedding 图 0.851 / 0.595 | `graphWeight=0` |
-| strict verifier | LLM 逐点校验 citation | 支持率 93.4%，但覆盖 0.562、p95 20.3s | `verifyCitations=false` |
+| strict citation | 低分丢 / 高分留 / 中间 LLM verifier | high 档 15/16 = 93.8%；中间档 42 点交 verifier | `citationCheck=heuristic` |
 
 ## 7. 对外接口
 
@@ -343,7 +362,7 @@ DSH 只允许输出一个 JSON 对象：
 | `GET /api/index/status` | — | `built / documents / sections` |
 | `POST /api/search` | `{ query, topK? }` | section 指针 + `queryId` + 抽取式 `answer` |
 | `GET /api/section` | `?uri=&heading=` | 单个 section 正文 |
-| `POST /api/answer` | `{ query, topK?, mode? }` | `answer.points` + citations + section 指针 |
+| `POST /api/answer` | `{ query, topK?, mode? }` | `answer.points` + citations + `mode/degraded`；弃权时 `abstain` + 空 points |
 | `POST /api/feedback` | `{ queryId?, usedIds?, negative? }` | `{ ok: true }` |
 | `GET /` | — | 本地检索页 |
 
@@ -411,7 +430,7 @@ codegraph explore "answer service fallback"
 
 > 955ms 是产品 HTTP `/api/search` 实测；评测原型 gateway-no-graph v6 为 752ms。
 
-最小答案（`/api/answer`，80 条）：
+最小答案（`/api/answer`，80 条，**M0 代码口径**）：
 
 | 方案 | 语义覆盖 | 精确率 | 平均字符 | p95 |
 | :--- | ---: | ---: | ---: | ---: |
@@ -420,7 +439,26 @@ codegraph explore "answer service fallback"
 | DSH deep（+KB 工具） | **0.764** | **0.926** | 464 | 15.2s |
 | DSH auto（默认） | 0.610 | 0.873 | 329 | 6.9s |
 
-citation 抽检：默认 58/74 = **78.4%** 支持、0 缺失；strict 71/76 = **93.4%**，p95 20.3s。
+> M1.1 改了默认行为（answerability + heuristic citation 过滤），但未在 80 条上端到端复测；80 条数字仍是 M0 口径。M1.1 的 30 条新集见 §9.1。
+
+citation 抽检：默认 heuristic 在 74 点回放上 precision/recall 约 **82.8%**；strict 三档 high 档 93.8%、中间档 42 点交 verifier。旧 M0 的默认 58/74 = 78.4%、strict 71/76 = 93.4% 已作为历史口径保留。
+
+### 9.1 M1.1 评测集（30 条）
+
+`eval/kb-qa/queries.m1.jsonl`：20 条非“是否记录”负样本 + 10 条多跳/综合题，标签逐字命中 index.db 30/30。
+
+| 指标 | 实测（2026-12-05，heuristic 2 轮 + strict 1 轮） | 说明 |
+| :--- | :--- | :--- |
+| 负样本空答案 | **18/20（答案级 FP 10%）** | 2 条进入答案生成（kbq-0104/0106） |
+| 旧 74 正样本误弃 | 0 | 阈值 0.045/0.355 |
+| 新 10 多跳误弃 | 0 | 同上 |
+| 多跳答案语义覆盖 | 0.44 ~ 0.53（LLM judge） | precision 0.94~1.0；低于 0.65 目标 |
+| 多跳答案 token 覆盖 | 0.15 ~ 0.23 | 长标签下词面口径明显低估 |
+| mode / 延迟 | fast 7~8、deep 2~3；可回答题平均 3.3~3.7s | degraded 0（仅可回答题） |
+| citation 支持率（heuristic） | **84.6%（missing 0，修复后）**；修复前对照 88.9%（missing 1） | 未达 90%，与 74 点回放一致 |
+| citation 支持率（strict） | **46/49 = 93.9%，missing 0** | 可回答题平均延迟 4.6s；30 条 mode fast 10 / deep 0 |
+
+**结论**：默认 heuristic 约 83~85%（单 run 实测），90% 需要 strict（实测 93.9%）；多跳答案覆盖不足，M1.1b 先补多跳答案质量，再进 M1.2。
 
 复跑：
 
@@ -438,8 +476,9 @@ node eval/kb-qa/score.mjs --run <run>.jsonl --out <report>.md --json <report>.js
 * **DSH 固定版本**：`0.2.2-rc.5` 最小核心；依赖安装约 237MB / 2.5 万文件。
 * **单 KB 单项目**：`config` 只有一个 `kbUri`；无项目注册表、无 global 库。
 * **无记忆工具联邦**：未接 OpenViking 记忆、DSH 记忆或其它 MCP 记忆工具。
-* **无通用拒答**：存在性 gate 只覆盖“是否记录/支持/覆盖…”形式。
-* **citation 支持率**：默认 78.4%，strict 93.4% 但延迟高。
+* **通用拒答为启发式**：answerability 只按 top1 lexical/score 判断；20 条新负样本 FP 10%，不是模型级“无答案”检测。
+* **citation 支持率**：默认 heuristic 约 82.8%（74 点回放）/ 84.6%（M1 30 条，修复后；修复前 88.9% 含 1 条 missing）；strict 实测 93.9%、missing 0，可回答题平均延迟约 4.6s。
+* **多跳答案质量不足**：10 条多跳题 LLM judge 覆盖 0.44~0.53，低于 0.65 目标；M1.1b 处理。
 * **图/units 默认关闭**：没有足够证据证明增益；实验代码保留。
 * **本地服务无鉴权**：只监听 loopback，不要暴露公网。
 

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased (M1.1, 2026-12-05)
+
+### Added
+
+* citation 启发式校验：`answer.citationCheck=off|heuristic|strict`，默认 heuristic；token 覆盖 + 文件/代码锚点 + 数字一致性；strict 三档（低分丢/高分留/中间 LLM verifier）；`citationMinSupport` / `citationKeepSupport` 可配。
+* 通用 answerability 门禁：`answer.answerability=off|heuristic`，默认 heuristic；top1 lexical/score 过低直接弃权，返回 `abstain` 且不标 degraded。
+* deep 工具治理：单工具 8s 超时、agent 创建/`whenIdle` 各 15s 上限、同 query search 缓存、search 结果上限 10、degraded 结果不缓存。
+* 评测集：`eval/kb-qa/queries.m1.jsonl`（20 非“是否记录”负样本 + 10 多跳/综合）与 `dataset.m1.json`；`answer-score.mjs` 增加 mode/延迟/degraded 指标。
+* 抽取式 fallback 也做 citation 结构校验，悬空 citation 归零。
+
+### Changed
+
+* `synaptex init` 不再把 `citationCheck` 写进 config，保证旧 `verifyCitations=true` 仍映射 strict。
+* citation 默认从“结构校验”升级为“启发式过滤”；strict 不再是全量 LLM 校验，而是三档分流。
+
+### Known limits
+
+* 默认 heuristic citation 约 82.8%（74 点回放）/ 84.6%（M1 30 条，修复后；修复前对照 88.9% 含 1 条 missing）；strict 93.9%、missing 0，平均延迟约 4.6s（可回答题口径）。
+* M1 多跳答案 LLM judge 覆盖 0.44~0.53，低于 0.65 目标；M1.1b 处理。
+* 20 条新负样本答案级 FP 10%（2/20 进入答案生成）。
+* 仍单 KB、单项目，未接记忆工具联邦。
+* 已知延后：MCP `synaptex_answer` 未透传 `abstain`；search 缓存 key 不含 topK；expand 的 section 查找是同步的，超时防护有限；`citationCheck`/`answerability` 枚举与阈值未做运行时 clamp。
+
 ## 0.1.0 (2026-12-05)
 
 首个正式 M0 版本。

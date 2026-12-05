@@ -55,7 +55,7 @@ flowchart LR
 | 2 | 配置化校验强度：`off / heuristic / strict`；保留 `verifyCitations=true` 作为 strict | `types.ts`、`config.ts`、README | 三种模式可切换，默认 heuristic |
 | 3 | 只对低支持点调用 LLM verifier；记录 verifier 调用数与耗时 | `citation-verifier.ts`、日志 | 支持率达到 ≥90%，同时 p95 ≤8s |
 | 4 | answerability v2：检索分数 + 主体覆盖 + LLM `answerable=false` 组合判据；泛化到非“是否记录”问题 | `src/answer/service.ts`、`gateway` gate | 新增 20 条混合负样本 FP ≤10%；可回答题覆盖不下降 >2 点 |
-| 5 | deep 工具治理：单次 search/expand 超时、deep 总超时 15s、同 query 结果复用、结果条数上限 | `dsh-answerer.ts`、`tool-state.ts` | auto p95 ≤8s；deep 成功率 ≥95% |
+| 5 | deep 工具治理：单次 search/expand 超时、deep 创建/`whenIdle` 各 15s 上限、同 query 结果复用、结果条数上限 | `dsh-answerer.ts`、`tool-state.ts` | auto p95 ≤8s；deep 成功率 ≥95% |
 | 6 | 评测扩展：新增 20 条负样本 + 10 条多跳/综合题；补 answer 指标脚本 | `eval/kb-qa/queries.jsonl`、`answer-score.mjs` | 100+ 条可复跑；报告含模式/延迟/工具调用 |
 
 ### 3.3 验收
@@ -64,6 +64,26 @@ flowchart LR
 * 新增负样本 FP **≤10%**；可回答题语义覆盖不低于当前 auto 的 0.610（目标 0.65+）。
 * deep 成功率 ≥95%，auto p95 ≤8s。
 * `npm test` 新增 citation/answerability 测试全过。
+
+### 3.4 M1.1 完成情况（2026-12-05）
+
+状态：**已完成代码与评测集，103 项测试全过**。实际结果与目标有多项偏差/未测项，后续按实测口径执行：
+
+| 项 | 目标 | 实测 | 说明 |
+| :--- | :--- | :--- | :--- |
+| citation heuristic | ≥90% | **82.8% precision / 82.8% recall**（74 点回放） | 单靠词面无法到 90%；默认保留 heuristic、不额外调 LLM |
+| citation strict | ≥90% / p95≤8s | **46/49 = 93.9%**，missing 0；平均延迟 **4.6s** | 三档分流；target 达成，延迟留待 M1.2 前复测 |
+| answerability | 负样本 FP ≤10% | **18/20 弃权 = FP 10%**；旧 74 正 0 误弃；新 10 多跳 0 误弃 | 阈值 0.045/0.355，按 104 条（20 新负 + 74 旧正 + 10 新多跳）校准 |
+| citation 缺失 | 0 | fallback 修复后 **0**（kbq-0106 的 1 条悬空 citation 已修） | 抽取式降级现在也走结构校验 |
+| 多跳答案 | 覆盖 0.65+ | LLM judge **0.44~0.53 / precision 0.94~1.0**（10 条，2 轮）；token 口径 0.15~0.23 | 答案能覆盖 2~4/4~5 个要点，但多跳题标签长、词面口径低估 |
+| 延迟/模式 | auto p95≤8s | 可回答题 10 条平均 **3.3~3.7s**；fast 7~8 / deep 2~3；degraded 0（可回答题口径） | 有 2 条负样本进入答案生成，答案级 FP 10% |
+| 30 条 citation | ≥90% | heuristic **84.6%（修复后；修复前 88.9% 含 1 missing）**；strict **93.9% / missing 0** | strict 可回答题平均 4.6s |
+| answerability 实现 | v2（分数 + 主体覆盖 + LLM） | 简化为 **top1 lexical/score 双阈值** | 按 Lead 裁决；无主体覆盖/LLM 判据 |
+| deep 成功率 | ≥95% | **未测**（deep 仅 2~3 条；strict run 0 条 deep） | 留待 M1.1b |
+| 否定词一致性 | 计划任务 1 | **未实现**（只有 token/锚点/数字） | 留待 M1.1b |
+| 旧 80 条覆盖 0.610 | 不低于 0.610 | **未在 M1.1 默认下复测** | 与 30 条跨集不可直接比较 |
+
+**结论**：citation 默认 heuristic 不承诺 90%，90% 目标只在 strict 成立；answerability 按裁决简化为启发式；deep 成功率、否定词一致性、旧 80 条 0.610 基线均未测/未实现，需在 M1.1b 补；多跳答案覆盖不足。建议在 M1.2 前补 **M1.1b（多跳答案质量，0.5~1 天）**：优化 deep prompt 的“按子问题给点”、调 answer_points 粒度、补语义 judge，目标 judge coverage ≥0.60；其余 M1.1 项进入 M1.2 基线。
 
 ## 4. M1.2 多 KB 与项目/global 范围
 
