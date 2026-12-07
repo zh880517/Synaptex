@@ -3,7 +3,21 @@ import type { AnswerDigest, SectionStore } from '../types.js';
 export interface CitationVerifierOptions {
   baseUrl: string;
   model: string;
-  apiKey: string;
+  /**
+   * 静态 key（兼容旧测试/旧调用点）。生产路径用 `apiKeyProvider` 惰性取 key：
+   * `clearKey()` 之后不必重建 AnswerService，verifier 立即拿到 `undefined` 并跳过请求（I-2）。
+   */
+  apiKey?: string;
+  /**
+   * 惰性 key 提供者（优先于 `apiKey`）。返回 `undefined`/空白 = 当前无 key：
+   * **不发请求**、原样返回答案（不因校验器不可用误删答案，也绝不把已清除的旧 key 发出去）。
+   */
+  apiKeyProvider?: () => string | undefined;
+  /**
+   * 思考强度（spec §4.4：请求体带 `model` 与（显式时）`reasoning_effort`）。
+   * `undefined`/`'auto'`/`'off'` 时不发送该字段。
+   */
+  reasoningEffort?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }
@@ -23,7 +37,9 @@ const SYSTEM_PROMPT = `你是 citation 校验器。给你若干条“结论 + �
 export class CitationVerifier {
   private readonly baseUrl: string;
   private readonly model: string;
-  private readonly apiKey: string;
+  private readonly apiKey: string | undefined;
+  private readonly apiKeyProvider: (() => string | undefined) | undefined;
+  private readonly reasoningEffort: string | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
 
@@ -31,12 +47,29 @@ export class CitationVerifier {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.model = options.model;
     this.apiKey = options.apiKey;
+    this.apiKeyProvider = options.apiKeyProvider;
+    // 'auto'/'off' 都不发 reasoning_effort（'off' 的语义就是"不发送 reasoning 参数"）。
+    this.reasoningEffort = options.reasoningEffort === undefined
+      || options.reasoningEffort === 'auto'
+      || options.reasoningEffort === 'off'
+      ? undefined
+      : options.reasoningEffort;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
+  /** 解析当前 key：provider 优先（惰性），否则静态值。 */
+  private resolveApiKey(): string | undefined {
+    const key = this.apiKeyProvider === undefined ? this.apiKey : this.apiKeyProvider();
+    const trimmed = key?.trim();
+    return trimmed === undefined || trimmed === '' ? undefined : trimmed;
+  }
+
   async verify(answer: AnswerDigest, sections: SectionStore): Promise<AnswerDigest> {
     if (answer.points.length === 0) return answer;
+    // I-2：无 key 时不发请求（clearKey 后旧 key 必须立即失效）。
+    const apiKey = this.resolveApiKey();
+    if (apiKey === undefined) return answer;
     const items: Array<{ index: number; point: string; citation: string; text: string }> = [];
     for (const [index, point] of answer.points.entries()) {
       const citation = point.citations[0];
@@ -55,11 +88,13 @@ export class CitationVerifier {
     try {
       response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
           model: this.model,
           temperature: 0,
           response_format: { type: 'json_object' },
+          // 显式档位才带 reasoning_effort（spec §4.4）。
+          ...(this.reasoningEffort === undefined ? {} : { reasoning_effort: this.reasoningEffort }),
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
             {

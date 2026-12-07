@@ -129,6 +129,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * 严格位于 root 之下（不含 root 本身、不允许 `..` 逃逸/异盘）。
+ *
+ * E9 单点：`settings/service.ts`（config.json / 备份路径）与 `settings/llm-secret-store.ts`
+ * （DPAPI 密钥文件）都必须 import 这一份实现，禁止再复制路径判定逻辑。
+ */
+export function isStrictlyInside(root: string, target: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(target));
+  if (relative === '') return false;
+  if (path.isAbsolute(relative)) return false;
+  if (relative === '..' || relative.startsWith(`..${path.sep}`)) return false;
+  return true;
+}
+
 function safeUnlink(ops: FileOps, file: string): void {
   try {
     ops.unlink(file);

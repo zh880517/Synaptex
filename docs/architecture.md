@@ -111,8 +111,9 @@ flowchart LR
 
 M2 T1 起，服务装配只有一条路径：CLI `start` 与 `node dist/src/server/main.js` 都调用同一个 `startService`，不存在第二套 bootstrap。
 
-* `src/service/`：`startService(options)` 依次装配 config → 单实例锁 → IndexStore → Gateway（含单层联邦）→ AnswerService（内嵌 DSH 懒启动，启动阶段不 boot）→ HTTP server → listen，返回 `{ url, host, port, dataDir, server, close() }`。
-* `close()` 幂等且不抛：按 HTTP → AnswerService/DSH → IndexStore → memoryTools → 锁 的顺序释放；端口随之释放。
+* `src/service/`：`startService(options)` 依次装配 config → 单实例锁 → 运行时 DSH profile → 密钥注入（M2 T3）→ IndexStore → Gateway（含单层联邦）→ AnswerService（内嵌 DSH 懒启动，启动阶段不 boot）→ Settings 服务（热应用）→ HTTP server → listen，返回 `{ url, host, port, dataDir, server, settings, llm, close() }`。
+* 启动与热应用共用 `assembleComponents()`（`src/service/assemble.ts`）这一条构造路径：不存在「启动一套、热应用另一套」。
+* `close()` 幂等且不抛：按 HTTP（停止接收 + 等在途请求）→ settings（置关闭标记 + 等在途事务结束）→ AnswerService/DSH → IndexStore → memoryTools → 锁 → 撤销 env 密钥注入 的顺序释放；端口随之释放。
 * `src/server/`：`createHttpServer` 与路由、静态页、请求校验、访问日志、错误响应；联邦 wrapper 只在 `createHttpServer` 内安装一次（装配层只传裸 gateway + memoryTools）。
 * `src/server/main.ts`：进程入口，只解析 `SYNAPTEX_HOME`/`SYNAPTEX_PORT`、等 SIGINT/SIGTERM、给出退出码（0 优雅退出 / 1 启动失败 / 2 env 非法）；import 无副作用。
 * 单实例：`<dataDir>/synaptex.lock` 独占创建 + pid 存活判定 + 陈旧锁回收；第二个实例在 listen 前抛 `ServiceAlreadyRunningError`（含 pid/地址/锁文件），**不换端口**、不影响已运行实例。
@@ -124,9 +125,11 @@ M2 T1 起，服务装配只有一条路径：CLI `start` 与 `node dist/src/serv
 
 ```text
 <dataDir>/
-├─ config.json      # 配置
+├─ config.json      # 配置（永不出现 LLM key 明文）
 ├─ index.db         # 章节索引 + 检索日志 + 反馈（派生数据，可重建）
 ├─ index.db.bak-*   # 旧库首次被新版本打开时、迁移写入前的自动备份（见 §14.3）
+├─ dsh-profile/     # 运行时 DSH profile（M2 T3 生成：package.json / cordis.yml / cordis.patch.yml）
+├─ secrets/llm.bin  # DPAPI 加密的 LLM key（单行 base64，仅当前 Windows 用户可解，M2 T3）
 └─ dsh-home/        # 内嵌 DSH 的隔离 HOME
 ```
 
@@ -178,7 +181,9 @@ M2 T1 起，服务装配只有一条路径：CLI `start` 与 `node dist/src/serv
 * **原子写**：同目录临时文件（`.tmp-config-<pid>-<8hex>`，`wx` + 0o600）→ write → **fsync** → rename 覆盖；
   rename 对 `EPERM/EBUSY/EACCES` 重试 3 次（25/50/100ms）；失败只清理本次临时文件，目标文件与备份不变；
   Windows 不做目录 fsync（实测 `EPERM`），启动时清扫「本前缀 + 死 pid」的残留临时文件。
-* **热应用事务**：`build(新配置) → beforePersist(伴随写，T3) → 备份 → 原子写 → 读回校验 → swap → dispose(旧组件)`；
+* **热应用事务**：`beforeBuild(可选，返回 undo) → build(新配置) → beforePersist(伴随写) → 备份 → 原子写 → 读回校验 → swap → dispose(旧组件)`；
+  钩子是**每次 apply 专属**的（`apply(patch, { hooks })`），引擎不持有全局意图状态；
+  失败：先执行 `beforeBuild` 的 undo，再 `afterRollback`（T3：恢复密钥/profile/env）；
   落盘前任一步失败：配置不变、旧组件保留；落盘后失败：用**内存快照字节**原子回滚（优先于备份）并标注 `rolledBack`；
   旧组件 dispose 失败/超时**不回滚**（新配置已生效），结果标注 `disposeTimedOut/disposeError`。
   进程内 FIFO 串行 + `expectedDigest` 乐观锁；写前复核发现外部修改返回 `ECONFLICT`。引擎与业务无关
@@ -325,7 +330,8 @@ sequenceDiagram
 ```
 
 * DSH runtime 懒启动、进程内复用；每个请求独立 session/agent，结束即 dispose。
-* profile 随包发布：`profiles/synaptex`（`dsh-base`），HMR 已禁用；`DSH_HOME` 隔离到数据目录，不碰 `~/.dsh`。
+* profile 分两层：包内 `profiles/synaptex`（`dsh-base` + HMR 关闭）只作**复制种子**；实际启动用
+  `<dataDir>/dsh-profile/`（M2 T3 生成，provider 配置由 settings 渲染，见 §15）。
 * DSH 版本精确 pin `0.2.2-rc.5`；只装最小核心，不装 umbrella。
 
 ## 6. 关键设计
@@ -814,3 +820,101 @@ MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutd
 | `.github/workflows/ci.yml` | Node 24.x：`npm ci` → `npm run build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录 `npm install <tgz>` 安装冒烟（断言 `dist/src/cli.js`、`node_modules/.bin/synaptex`、`--help` 用法输出且 exit ∈{0,2}、`init` exit 0） | 不引用 secrets、不 publish、不写用户目录（写路径仅 `$RUNNER_TEMP` 与 `SYNAPTEX_HOME=$RUNNER_TEMP/...`）；**不跑 live `synaptex check`**（需 OpenViking/KB，走发布前人工门禁） |
 
 环境要求：Node `>=24.9.0 <25`（发布目标）；开发机 Node 26 可构建/测试，但 npm 会输出 `EBADENGINE` warning。安装冒烟依赖公共 registry（`@deepseek-ai/dsh-* 0.2.2-rc.5` rc 依赖），隔离环境需镜像/内网 registry。
+
+## 15. M2 T3 LLM 设置与 DSH 接线（2026-12-07）
+
+把「LLM 设置 → 运行时 DSH profile → DPAPI 密钥 → 测试连接 → 热应用」接成一条链，**唯一**的 provider 配置来源从静态文件改为运行时渲染。
+
+### 15.1 模块与职责
+
+| 文件 | 职责 | 禁止 |
+| :--- | :--- | :--- |
+| `src/settings/llm-catalog.ts` | Phase 1 内置模型目录（`deepseek-flash` → off/low/medium/high）+ `resolveEffort`/`availableEfforts`；思考强度的**唯一事实源** | 别处再拼档位表 |
+| `src/settings/llm-secret-store.ts` | `SecretStore` 接口 + DPAPI 实现（`<dataDir>/secrets/llm.bin`）+ 内存替身 | 明文 fallback、明文进 argv/日志 |
+| `src/settings/llm-key.ts` | key 来源判定（dpapi > env > none）与进程内 `process.env[apiKeyEnv]` 注入/精确撤销（**env 租约**：记录注入前状态，失败精确还原） | 打变量名/值 |
+| `src/settings/llm-profile.ts` | 运行时 profile 生成（复制种子 + 渲染 `cordis.patch.yml`）+ **每次渲染产出都过 `dsh-llm-pi-ai` 的 `Config()`** + `resolveDshLlmOptions`/`prepareDshRuntime` | 直接把配置对象序列化进 YAML |
+| `src/settings/llm-test.ts` | 测试连接（`/models` 优先 → 回退最小 chat completion，10s）+ `redactLlmDetail` 脱敏 | 返回请求头/完整 body |
+| `src/settings/llm.ts` | 门面 `view/save/clearKey/test` + `LlmCompanion`（**per-call 事务**：`beforeBuild`/`beforePersist`/`afterRollback`/`commitStandalone`，无构造期全局意图状态） | 自己写 config.json（只经 T2 服务）、跨事务共享意图 |
+
+### 15.2 运行时 profile（`<dataDir>/dsh-profile/`）
+
+* 包内 `profiles/synaptex`（`package.json` + `cordis.yml`）只作**复制种子**；`cordis.patch.yml` 由渲染器生成，
+  **静态 provider 段已删除**（E9：不得并存两套 provider 配置来源）。
+* 复制/写入用 `writeConfigAtomic`（原子替换），幂等：内容不变不写；`created`/`changed` 如实返回。
+* 渲染规则：`api` 恒为 `openai-completions`（Synaptex 侧的 `chat-completions` 是另一个枚举）；
+  `reasoningEfforts` 是**复数 map**（键=档位名、值=线上拼写，只有 `off` 可为 null）；
+  标量统一单引号（`'` → `''`）；`agent-default-model` 的 provider/model 与 provider 段同步，且**不设**思考强度
+  （避免 session-title 等辅助调用被拉高）。
+* 校验分层（生产路径同样生效，不只测试）：`buildProfileModel()` 产出与文本逐字段一致的 model →
+  `renderProfilePatch()` 只格式化 model → `ensureRuntimeProfile()` 在**任何写盘之前**用 `Config()` 校验
+  provider 段（每次渲染都校验，失败抛错且不留半成品）。配置期另有 `parseConfig` 拒绝
+  `llm.baseUrl/model/apiKeyEnv` 的控制字符与首尾空白（换行会打断 YAML → 保存成功但首次 boot 才失败）。
+  注意 pi-ai 的 schema **不拒绝未知键**（把 `reasoningEfforts` 写成单数会被静默放过），所以拼写只能由渲染器保证。
+* installAnchor 仍指向**包内 `package.json`**：bundle 从安装目录解析，profile 目录不需要 `node_modules`。
+
+### 15.3 密钥（DPAPI）
+
+* `powershell.exe -NoProfile -NonInteractive -Command <常量脚本>`，脚本必以 `Add-Type -AssemblyName System.Security` 开头
+  （PS 5.1 裸用该类型会 "type not found"）；**明文只经 stdin**；stdout 用 `[Console]::Out.Write` 取 base64。
+* 文件内容 = 单行 base64（DPAPI blob），原子写、0o600；解密前 `trim()`；解密失败**不删文件**（保留证据）。
+* 非 Windows / 无 PowerShell：`available()===false`，`set()` 抛 `ENOTSUP`，**没有明文 fallback**。
+* 注入面（风险 R3，Phase 1 接受）：`process.env[apiKeyEnv]` 对 DSH 的 launch-environment 快照与每个 MCP 记忆工具
+  stdio 子进程（继承全量 env）可见。
+* **env 租约（I-3）**：每次注入前快照目标变量（不存在 / 旧值）；成功保留新值，`clearKey`/`close()` 时
+  按快照**精确还原**（原来没有 → delete；原来有用户值 → 恢复原值，绝不删用户变量）；事务失败时由
+  T2 调 `beforeBuild` 返回的 undo 先还原 env，再 `afterRollback` 恢复密钥/profile 并重新 `sync`，
+  因此失败保存不会在 env 里残留明文 key。
+  Phase 2 的替代方案是写 DSH 凭据库（`<dshHome>/credentials.json`），本期不做。
+
+### 15.4 思考强度的三段映射
+
+```text
+config.llm.reasoningEffort ('auto'|'off'|'low'|'medium'|'high')
+├─ ① profile 渲染：reasoningEfforts map（只声明模型支持的档位；只有 off 可为 null；非推理模型 → false）
+├─ ② DSH agentOptions：'auto' → 省略该键；显式档位原样传（'off' 也显式，适配器转成"不发送参数"）
+└─ ③ CitationVerifier（strict）：显式档位才带 body.reasoning_effort（'auto'/'off' 都不带）
+```
+
+校验时机：读配置只校验值域（`config.ts`）；保存/测试连接校验 **model capability**（非法 → `EINVALID` +
+`details.availableReasoningEfforts`，HTTP 层映射 400）；运行时兜底由 DSH 的 `UNSUPPORTED_REASONING_EFFORT` 带出。
+
+### 15.5 测试连接
+
+`GET {baseUrl}/models`（Bearer）→ 200 即判定（模型不在列表只加 detail 不判失败；401/403 直接失败且不回退）→
+4xx/5xx/网络错误回退 `POST {baseUrl}/chat/completions`（`max_tokens:1`、显式档位带 `reasoning_effort`）；
+总超时 10s；返回 `{ok, latencyMs, model, detail?}`，`detail` 经 `redactLlmDetail`（抹 key 字面值/Bearer/授权头/URL
+userinfo，截断 300）。
+
+### 15.6 热应用接线
+
+* `startService` 启动阶段：`await ensureRuntimeProfile`（含 `Config()` 校验）→ `keys.sync(config.llm)`（DPAPI 注入 env）→
+  `assembleComponents` → `createSettingsService`（`build` = `assembleComponents`，`dispose` = 排空 + 释放）→ `createLlmSettings`。
+* 一次保存的意图是**per-call hooks**（`settings.apply(patch, { hooks })`），T2 不持有任何全局钩子/意图状态：
+  1. `beforeBuild`：把"本次待保存 key / 当前 DPAPI key"临时注入**新** `apiKeyEnv`（env 租约），
+     保证只改 `apiKeyEnv` 时 build 期也能判定 answer 可用；返回的 undo 在失败时精确还原 env；
+  2. `build`：`assembleComponents`（此时 `buildAnswerService` 能读到 key）；
+  3. `beforePersist`：写 DPAPI 密钥 → 渲染并校验运行时 profile → 同步 env；
+  4. 备份 → 原子写 config → 读回校验 → swap → drain/dispose 旧件。
+* 失败语义：任一步失败 → `undo`（撤销 env）→ `afterRollback`（恢复旧密钥 → 旧 patch 文本 → 旧 env，
+  每步独立 try，失败只记日志）；build 失败由 T2 catch 补齐 rollback（不会漏撤销 env）。
+* 配置无变化但带 key（`noop`）：T2 不写盘也不调 hooks 的 `beforeBuild`/`beforePersist`，门面走
+  `commitStandalone()` 单独落密钥；noop 路径失败不会改动 env。
+* `CitationVerifier` 通过 `apiKeyProvider` **惰性**读 env：`clearKey()` 后旧 key 立即失效（无 key 时
+  不发请求、原样保留答案），不需要重建 AnswerService。
+* CLI 过渡面（I-6）：`synaptex answer` / `mcp` / `dsh-check` 与 `startService` 共用
+  `prepareDshRuntime()` 渲染的 `<dataDir>/dsh-profile/`（`checkDsh(options)` 接受 `profileDir`/`dshHome`，
+  `dsh-check` 输出如实打印使用的渲染目录）；包内 `profiles/synaptex` 只有 `package.json` + `cordis.yml` 种子，
+  代码不再假设包内存在 `cordis.patch.yml`。
+* `HttpRuntime` seam：`createHttpServer({ runtime })` 每请求取当前快照（快照里 gateway 已由 `buildHttpSearchGateway`
+  预包，HTTP 层不再二次包装）；静态模式行为逐字不变。
+* 关闭顺序（F-1/I-7）：**HTTP** 停止接收新请求并等在途请求 → **settings.dispose()**（置关闭标记拒绝新事务 →
+  等待队列中/在途事务结束，超时记录且不取消底层事务）→ answer/DSH → index → memoryTools → 锁 → 撤销 env 注入。
+  等待保证 `slot.current()` 就是最终生效的那件，不会在 dispose 之后又被 swap 替换。
+
+### 15.7 已知风险
+
+| # | 风险 | 缓解 |
+| :-- | :--- | :--- |
+| R1 | `openai-completions` 对真实网关的兼容性未验证（旧静态 profile 用 `openai-responses`） | 手工验收第一步即"保存 → 测试连接 → 发一次真实 answer"；若网关只认 `max_tokens`，渲染器加 `compat.maxTokensField` 即可（不改 UI） |
+| R3 | 注入 env 的 key 对 DSH 插件/MCP 子进程可见 | 记录在案；`clearKey`/`close()` 精确撤销；Phase 2 走 DSH 凭据库 |
+| R4 | `beforePersist` 与 config 落盘之间若有并发首次 answer，旧 runtime 会按新 profile 启动 | profile 写在 `beforePersist` 最后一步，窗口最小；下次 apply/重启自愈 |

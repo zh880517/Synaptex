@@ -280,13 +280,33 @@ describe('I-2 回归：dataDir 必须传给 DSH home', () => {
     });
   });
 
-  it('静态接线锁：service.ts 默认调用点传 path.join(dir, "dsh-home")', () => {
+  it('静态接线锁：service.ts 经 assembleComponents 构造，dsh-home 由 T3 运行期参数带到 buildAnswerService', () => {
     // 这是无运行时注入点时的接线锁（不是行为断言）；行为证据见下一条用例与报告。
-    const source = readFileSync(path.join(WORKSPACE_ROOT, 'src', 'service', 'service.ts'), 'utf8');
+    // T3（D-3）：默认调用点从 service.ts 移到 assemble.ts 的 assembleComponents（启动/热应用共用一条构造路径），
+    // 参数个数放宽，但保留三条等价语义：①service 仍经共享装配器；②answer 仍拿裸 gateway；
+    // ③dshHome 仍是 <dataDir>/dsh-home（由 resolveDshLlmOptions 派生，见 llm-settings-profile 用例）。
+    const serviceSource = readFileSync(path.join(WORKSPACE_ROOT, 'src', 'service', 'service.ts'), 'utf8');
     assert.match(
-      source,
-      /buildAnswerService\(\s*config,\s*index,\s*gateway,\s*error,\s*path\.join\(\s*dir,\s*'dsh-home'\s*\)\s*\)/,
-      'service.ts 必须把 <dataDir>/dsh-home 传给 buildAnswerService',
+      serviceSource,
+      /const initial = assembleComponents\(config, deps\)/,
+      'service.ts 的启动装配必须走 assembleComponents',
+    );
+    assert.match(
+      serviceSource,
+      /build: \(next\) => assembleComponents\(next, deps\)/,
+      'service.ts 的热应用 build 必须复用同一条 assembleComponents 构造路径',
+    );
+
+    const assembleSource = readFileSync(path.join(WORKSPACE_ROOT, 'src', 'service', 'assemble.ts'), 'utf8');
+    assert.match(
+      assembleSource,
+      /buildAnswerService\(\s*config,\s*deps\.sections,\s*gateway,\s*deps\.error,\s*llmRuntime\.dshHome,\s*llmRuntime,?\s*\)/,
+      'assemble.ts 必须把 <dataDir>/dsh-home（llmRuntime.dshHome）与运行期 LLM 参数传给 buildAnswerService',
+    );
+    assert.match(
+      assembleSource,
+      /deps\.createAnswer\(\{ \.\.\.input, gateway \}\)/,
+      '注入的 answer 工厂必须拿裸 gateway（联邦只由 HTTP 层包一次）',
     );
   });
 

@@ -1,22 +1,42 @@
 /**
- * 单进程服务组装：config → 单实例锁 → IndexStore → Gateway（含单层联邦）→ AnswerService
- *（DSH 懒启动，这里不 boot）→ HTTP server → listen。
+ * 单进程服务组装：config → 单实例锁 → 运行时 DSH profile → 密钥注入 → IndexStore → Gateway（含单层联邦）
+ * → AnswerService（DSH 懒启动，这里不 boot）→ Settings 服务（热应用）→ HTTP server → listen。
  *
  * 这是 T1 之后**唯一**的服务装配路径：CLI `start` 与 `src/server/main.ts` 都调用它，
- * 不存在第二套 bootstrap。`close()` 幂等、不抛，按 HTTP → AnswerService/DSH → IndexStore →
- * memoryTools → 锁 的顺序释放。
+ * 不存在第二套 bootstrap；T3 起"启动"与"热应用"共用 `assembleComponents()`（同一条构造路径）。
+ *
+ * `close()` 幂等、不抛，顺序（F-1/I-7）：HTTP（停止接收新请求并等在途请求）→ settings（拒绝新事务 +
+ * 等待队列中/在途事务结束）→ answer/DSH → IndexStore → memoryTools → 锁 → 撤销 env 里的密钥注入。
  */
 import { mkdirSync } from 'node:fs';
 import type { Server } from 'node:http';
 import path from 'node:path';
-import { dataDir, loadConfig } from '../config.js';
+import { dataDir, defaultConfig, loadConfig } from '../config.js';
 import type { FederationTool } from '../federation.js';
 import { createHttpServer } from '../server/index.js';
-import type { HttpLogEntry } from '../server/index.js';
-import { closeMemoryTools, createMemoryTools } from '../sources/index.js';
-import type { AnswerRunner, AppConfig, GatewayRunner, SectionStore } from '../types.js';
-import { buildAnswerService, buildGateway, resolveGatewayScope } from './assemble.js';
-import type { GatewayScope } from './assemble.js';
+import type { HttpLogEntry, HttpServerOptions } from '../server/index.js';
+import { buildHttpSearchGateway } from '../server/federated.js';
+import { closeMemoryTools } from '../sources/index.js';
+import {
+  createLlmCompanion,
+  createLlmSettings,
+  type LlmSettings,
+} from '../settings/llm.js';
+import { createLlmKeyManager } from '../settings/llm-key.js';
+import { ensureRuntimeProfile, type EnsureProfileResult } from '../settings/llm-profile.js';
+import { createDpapiSecretStore, type SecretStore } from '../settings/llm-secret-store.js';
+import { createSettingsService } from '../settings/service.js';
+import { createSlot } from '../settings/hot-apply.js';
+import type { HotApplyComponents } from '../settings/hot-apply.js';
+import type { SettingsService } from '../settings/service.js';
+import type { AppConfig, GatewayRunner } from '../types.js';
+import {
+  assembleComponents,
+  type AssembleComponentsDeps,
+  type AssembleInput,
+  type DisposableAnswer,
+  type ServiceHandles,
+} from './assemble.js';
 import { formatServiceUrl, isLoopbackHost } from './endpoint.js';
 import { ServiceStartError } from './errors.js';
 import { logFederationBanner } from './federated.js';
@@ -25,21 +45,15 @@ import type { IndexStore } from '../index/store.js';
 import { acquireInstanceLock } from './instance-lock.js';
 import type { InstanceLock } from './instance-lock.js';
 
-/** 组装用输入：配置 + 已解析 dataDir + 已打开的索引 + 派生 scope。 */
-export interface AssembleInput {
-  config: AppConfig;
-  dataDir: string;
-  sections: SectionStore | undefined;
-  scope: GatewayScope;
-}
+export type { AssembleInput, DisposableAnswer };
 
-/** AnswerService 形状 + 可选 dispose（DSH runtime 释放）。 */
-export type DisposableAnswer = AnswerRunner & { dispose?(): Promise<void> | void };
+/** 旧组件 dispose 前等待在途答案的上限（热应用与关闭共用）。 */
+export const DRAIN_TIMEOUT_MS = 5_000;
 
 export interface StartServiceOptions {
   /** 配置注入：缺省 `loadConfig(path.join(dataDir, 'config.json'))`。 */
   config?: AppConfig;
-  /** 数据目录：缺省 config 模块的 `dataDir()`；同时决定 config.json / index.db / 锁位置。 */
+  /** 数据目录：缺省 config 模块的 `dataDir()`；同时决定 config.json / index.db / 锁 / dsh-profile 位置。 */
   dataDir?: string;
   /** 监听覆盖：缺省 `config.server.{host,port}`；port 允许 0（测试取随机端口）。 */
   host?: string;
@@ -52,6 +66,8 @@ export interface StartServiceOptions {
   error?: (message: string) => void;
   /** 单实例锁路径；缺省 `<dataDir>/synaptex.lock`；null=关闭单实例（仅测试/宿主自管）。 */
   lockFile?: string | null;
+  /** 密钥存储注入：缺省 `createDpapiSecretStore({dataDir})`；非 Windows 测试用 `createMemorySecretStore()`。 */
+  secretStore?: SecretStore;
   /** 测试注入：缺省 resolveGatewayScope + buildGateway。 */
   createGateway?: (input: AssembleInput) => GatewayRunner;
   /** 测试注入：缺省 buildAnswerService；显式返回 undefined = answer 关闭。 */
@@ -71,6 +87,10 @@ export interface ServiceHandle {
   readonly dataDir: string;
   /** 原样暴露，便于既有测试/宿主。 */
   readonly server: Server;
+  /** 配置服务（T5 的 `/api/settings/*` 路由直接用）。 */
+  readonly settings: SettingsService<ServiceHandles>;
+  /** LLM 设置门面（T5 的 `/api/settings/llm*` 直接用，见交付报告的契约表）。 */
+  readonly llm: LlmSettings;
   /** HTTP → answer/DSH → index → memoryTools → 锁；幂等（缓存同一 Promise），不抛。 */
   close(): Promise<void>;
 }
@@ -124,6 +144,35 @@ function listen(server: Server, host: string, port: number): Promise<BoundAddres
   });
 }
 
+/** 句柄 → HTTP 快照（gateway 预包联邦，避免每请求二次包装）。 */
+function toHttpOptions(
+  handles: ServiceHandles,
+  index: IndexStore | undefined,
+  log: ((entry: HttpLogEntry) => void) | null | undefined,
+): HttpServerOptions {
+  const base: HttpServerOptions = {
+    gateway: handles.gateway,
+    config: handles.config,
+    ...(index === undefined ? {} : { index }),
+    ...(handles.answer === undefined ? {} : { answer: handles.answer }),
+    memoryTools: handles.memoryTools,
+    ...(handles.defaultProject === undefined ? {} : { defaultProject: handles.defaultProject }),
+    ...(log === undefined ? {} : { log }),
+  };
+  return { ...base, gateway: buildHttpSearchGateway(base) };
+}
+
+/** dispose 旧句柄：先等在途答案（超时不取消），再释放 DSH/记忆工具。 */
+async function disposeHandles(previous: ServiceHandles, drainTimeoutMs = DRAIN_TIMEOUT_MS): Promise<void> {
+  try {
+    await previous.answer?.waitIdle?.(drainTimeoutMs);
+  } catch {
+    // waitIdle 约定不抛；兜底保持 dispose 链不断。
+  }
+  await previous.answer?.dispose?.();
+  await closeMemoryTools(previous.memoryTools);
+}
+
 export async function startService(options: StartServiceOptions = {}): Promise<ServiceHandle> {
   const info = options.info ?? ((message: string) => console.log(message));
   const error = options.error ?? ((message: string) => console.error(message));
@@ -163,6 +212,20 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     );
   }
 
+  // 运行时 DSH profile：必须在任何组件构造之前生成（provider 配置的唯一事实源）。
+  let profile: EnsureProfileResult;
+  try {
+    const llm = config.llm ?? defaultConfig().llm;
+    if (llm === undefined) throw new Error('缺少内置 LLM 默认配置');
+    profile = await ensureRuntimeProfile({ dataDir: dir, llm });
+  } catch (err) {
+    throw new ServiceStartError(
+      `服务启动失败：无法生成运行时 DSH profile（${dir}）。原因：${messageOf(err)}。`
+        + '请检查数据目录写权限，或重新安装（profiles/synaptex 种子缺失属于安装不完整）。',
+      { code: 'ESTART', cause: err },
+    );
+  }
+
   const lock: InstanceLock = await acquireInstanceLock({
     dir,
     host,
@@ -174,8 +237,11 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
 
   let server: Server | undefined;
   let index: IndexStore | undefined;
-  let answer: DisposableAnswer | undefined;
-  let tools: readonly FederationTool[] = [];
+  let slot: HotApplyComponents<ServiceHandles> | undefined;
+  let settings: SettingsService<ServiceHandles> | undefined;
+  let llmSettings: LlmSettings | undefined;
+  /** close() 时撤销 env 里的密钥注入。 */
+  let clearInjectedKey: (() => void) | undefined;
 
   let closing: Promise<void> | undefined;
   // close() 契约是「不抛」：注入的 error logger 本身抛错不得中断释放链（尤其锁）。
@@ -187,7 +253,8 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     }
   };
   const doClose = async (): Promise<void> => {
-    // 1) HTTP：停止接收 + 关空闲 keep-alive，等在途请求结束。
+    // 0) HTTP：停止接收新请求 + 关空闲 keep-alive，等在途请求结束
+    //    （在途热应用在请求处理器里被 await，因此这里结束时不会再刷新句柄）。
     const current = server;
     if (current !== undefined && current.listening) {
       try {
@@ -199,9 +266,17 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
         safeError(`关闭 HTTP 服务失败: ${messageOf(err)}`);
       }
     }
-    // 2) answer / DSH：漏这步会残留 fiber/定时器，进程不退出。
+    // 1) settings（F-1/I-7）：置关闭标记拒绝新事务 → 等待队列中/在途事务结束（超时由服务记录）。
+    //    这保证下面读到的 `slot.current()` 就是最终生效的那件，不会在 dispose 之后又被 swap 替换。
     try {
-      await answer?.dispose?.();
+      await settings?.dispose();
+    } catch (err) {
+      safeError(`关闭配置服务失败: ${messageOf(err)}`);
+    }
+    // 2) answer / DSH（槽里"当前那件"）：漏这步会残留 fiber/定时器，进程不退出。
+    const handles = slot?.current();
+    try {
+      await handles?.answer?.dispose?.();
     } catch (err) {
       safeError(`关闭 answer 失败: ${messageOf(err)}`);
     }
@@ -213,7 +288,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     }
     // 4) memoryTools（server 'close' 钩子可能已关；closeMemoryTools 幂等且不抛）。
     try {
-      await closeMemoryTools(tools);
+      await closeMemoryTools(handles?.memoryTools ?? []);
     } catch (err) {
       safeError(`关闭记忆工具失败: ${messageOf(err)}`);
     }
@@ -223,29 +298,70 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     } catch (err) {
       safeError(`释放单实例锁失败: ${messageOf(err)}`);
     }
+    // 6) 撤销 env 里的密钥注入（进程退出前不把 DPAPI 明文留在环境快照里）。
+    try {
+      clearInjectedKey?.();
+    } catch (err) {
+      safeError(`撤销密钥注入失败: ${messageOf(err)}`);
+    }
   };
   const close = (): Promise<void> => (closing ??= doClose());
 
   try {
     index = openIndex(dir);
-    const scope = resolveGatewayScope(config, error);
-    const input: AssembleInput = { config, dataDir: dir, sections: index, scope };
-    // 只构造裸 gateway：联邦 wrapper 由 createHttpServer 安装一次（单层）。
-    const gateway = options.createGateway?.(input) ?? buildGateway(config, scope, index);
-    tools = options.createMemoryTools?.(config) ?? createMemoryTools(config);
-    answer = options.createAnswer
-      ? options.createAnswer({ ...input, gateway })
-      : buildAnswerService(config, index, gateway, error, path.join(dir, 'dsh-home'));
 
-    server = createHttpServer({
-      gateway,
-      config,
-      ...(index === undefined ? {} : { index }),
-      ...(answer === undefined ? {} : { answer }),
-      memoryTools: tools,
-      ...(scope.defaultProject === undefined ? {} : { defaultProject: scope.defaultProject }),
-      ...(options.log === undefined ? {} : { log: options.log }),
+    // 密钥：DPAPI 优先注入 env（`buildAnswerService` 仍按 apiKeyEnv 读 env，唯一读取点不变）。
+    const secret = options.secretStore ?? createDpapiSecretStore({ dataDir: dir, log: info });
+    const keys = createLlmKeyManager({ secret, log: info });
+    clearInjectedKey = () => keys.clear();
+    const keySource = await keys.sync(config.llm);
+
+    const companion = createLlmCompanion({ secret, keys, dataDir: dir, log: info, error });
+    const deps: AssembleComponentsDeps = {
+      dataDir: dir,
+      sections: index,
+      error,
+      profileDir: profile.paths.dir,
+      info,
+      ...(options.createGateway === undefined ? {} : { createGateway: options.createGateway }),
+      ...(options.createAnswer === undefined ? {} : { createAnswer: options.createAnswer }),
+      ...(options.createMemoryTools === undefined ? {} : { createMemoryTools: options.createMemoryTools }),
+    };
+
+    // 启动与热应用共用同一条构造路径（E9：不存在第二套装配）。
+    const initial = assembleComponents(config, deps);
+    slot = createSlot<ServiceHandles>(initial);
+    const components = slot;
+    settings = createSettingsService<ServiceHandles>({
+      configPath,
+      dataDir: dir,
+      initialConfig: config,
+      components,
+      build: (next) => assembleComponents(next, deps),
+      dispose: (previous) => disposeHandles(previous),
+      log: info,
+      error,
     });
+    llmSettings = createLlmSettings({
+      settings,
+      secret,
+      keys,
+      companion,
+      log: info,
+    });
+
+    // 快照按"当前句柄"做身份缓存：稳态下每个请求零分配（联邦包只随配置变化重建一次）。
+    let snapshotHandles: ServiceHandles | undefined;
+    let snapshotOptions: HttpServerOptions | undefined;
+    const snapshot = (): HttpServerOptions => {
+      const handles = components.current();
+      if (snapshotOptions === undefined || snapshotHandles !== handles) {
+        snapshotHandles = handles;
+        snapshotOptions = toHttpOptions(handles, index, options.log);
+      }
+      return snapshotOptions;
+    };
+    server = createHttpServer({ ...snapshot(), runtime: { current: snapshot } });
 
     const bound = await listen(server, host, port);
     await lock.update({ host: bound.host, port: bound.port, url: bound.url });
@@ -259,17 +375,23 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
         ? `索引: ${index.counts().documents} docs / ${index.counts().sections} sections`
         : '索引: 未构建（实时查 OpenViking）',
     );
-    info(`LLM answer: ${answer ? `on (DSH/${config.llm?.model ?? 'unknown'})` : 'off（/api/answer 需要 LLM key）'}`);
-    logFederationBanner(config, tools, info);
+    const answerOn = components.current().answer !== undefined;
+    info(`LLM answer: ${answerOn ? `on (DSH/${config.llm?.model ?? 'unknown'})` : 'off（/api/answer 需要 LLM key）'}`);
+    info(`LLM key: source=${keySource}`);
+    info(`DSH profile: ${profile.paths.dir}`);
+    logFederationBanner(config, components.current().memoryTools, info);
 
-    return {
+    const handle: ServiceHandle = {
       url: bound.url,
       host: bound.host,
       port: bound.port,
       dataDir: dir,
       server,
+      settings,
+      llm: llmSettings,
       close,
     };
+    return handle;
   } catch (cause) {
     // 回滚顺序与关闭相反（HTTP → answer → index → memoryTools → 锁）；doClose 已逐段容错。
     await doClose();

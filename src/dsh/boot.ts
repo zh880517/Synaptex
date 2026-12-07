@@ -137,9 +137,25 @@ export async function bootDsh(options: DshBootOptions = {}): Promise<DshRuntime>
   };
 }
 
+/** `dsh-check` 的选项：显式传运行时渲染的 profile（I-6），不再默认回落到包内 profile。 */
+export interface CheckDshOptions {
+  /** 运行时 profile 目录（`<dataDir>/dsh-profile`）。 */
+  profileDir?: string;
+  /** DSH home（`<dataDir>/dsh-home`）。 */
+  dshHome?: string;
+  /** 测试注入：缺省 `bootDsh`（不真 boot 也能断言路径拼装）。 */
+  boot?: typeof bootDsh;
+}
+
 /** 只读自检：启动、列出关键服务、释放；供 CLI `dsh-check` 使用。 */
-export async function checkDsh(): Promise<{ services: Record<string, boolean> }> {
-  const runtime = await bootDsh();
+export async function checkDsh(
+  options: CheckDshOptions = {},
+): Promise<{ services: Record<string, boolean>; profileDir?: string }> {
+  const boot = options.boot ?? bootDsh;
+  const runtime = await boot({
+    ...(options.dshHome === undefined ? {} : { dshHome: options.dshHome }),
+    ...(options.profileDir === undefined ? {} : { profileDir: options.profileDir }),
+  });
   try {
     const services: Record<string, boolean> = {};
     for (const name of ['agents', 'llm', 'tools', 'systemPrompt']) {
@@ -149,7 +165,10 @@ export async function checkDsh(): Promise<{ services: Record<string, boolean> }>
         services[name] = false;
       }
     }
-    return { services };
+    return {
+      services,
+      ...(options.profileDir === undefined ? {} : { profileDir: options.profileDir }),
+    };
   } finally {
     await runtime.dispose();
   }

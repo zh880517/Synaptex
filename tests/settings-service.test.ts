@@ -9,6 +9,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from '
 import path from 'node:path';
 import { test } from 'node:test';
 import {
+  type ApplySettingsHooks,
   type ConfigBackupInfo,
   type SettingsService,
   SettingsError,
@@ -45,12 +46,14 @@ interface HarnessOptions {
   raw?: Record<string, unknown> | null;
   build?: (config: AppConfig) => Promise<Handle> | Handle;
   dispose?: (handle: Handle) => Promise<void> | void;
+  /** 伴随写钩子（T3 语义）：按 per-call hooks 注入每次 apply/restore。 */
   beforePersist?: (next: AppConfig) => Promise<void> | void;
   afterRollback?: (next: AppConfig, cause: unknown) => Promise<void> | void;
   fs?: FileOps;
   timers?: TimerApi;
   buildTimeoutMs?: number;
   drainTimeoutMs?: number;
+  disposeTimeoutMs?: number;
   failSwapAt?: number;
 }
 
@@ -82,7 +85,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
   let current = initial;
   let swapCount = 0;
 
-  const service = createSettingsService<Handle>({
+  const inner = createSettingsService<Handle>({
     configPath: file,
     dataDir: dir,
     initialConfig: initial.config,
@@ -106,15 +109,35 @@ function createHarness(options: HarnessOptions = {}): Harness {
       disposed.push(handle.tag);
       return options.dispose?.(handle);
     },
-    ...(options.beforePersist === undefined ? {} : { beforePersist: options.beforePersist }),
-    ...(options.afterRollback === undefined ? {} : { afterRollback: options.afterRollback }),
     ...(options.fs === undefined ? {} : { fs: options.fs }),
     ...(options.timers === undefined ? {} : { timers: options.timers }),
     ...(options.buildTimeoutMs === undefined ? {} : { buildTimeoutMs: options.buildTimeoutMs }),
     ...(options.drainTimeoutMs === undefined ? {} : { drainTimeoutMs: options.drainTimeoutMs }),
+    ...(options.disposeTimeoutMs === undefined ? {} : { disposeTimeoutMs: options.disposeTimeoutMs }),
     log: (line) => logs.push(line),
     error: (line) => errors.push(line),
   });
+
+  // 伴随写钩子按 per-call 注入（T3 语义：不存在构造期全局钩子）。
+  const harnessHooks: ApplySettingsHooks = {
+    ...(options.beforePersist === undefined ? {} : { beforePersist: options.beforePersist }),
+    ...(options.afterRollback === undefined ? {} : { afterRollback: options.afterRollback }),
+  };
+  const withHooks = (runOptions: { reason?: string; expectedDigest?: string; hooks?: ApplySettingsHooks } = {}) => ({
+    ...runOptions,
+    ...(options.beforePersist === undefined && options.afterRollback === undefined
+      ? {}
+      : { hooks: { ...harnessHooks, ...(runOptions.hooks ?? {}) } }),
+  });
+  const service: SettingsService<Handle> = {
+    snapshot: () => inner.snapshot(),
+    config: () => inner.config(),
+    apply: (patch, runOptions = {}) => inner.apply(patch, withHooks(runOptions)),
+    applyDocument: (nextRaw, runOptions = {}) => inner.applyDocument(nextRaw, withHooks(runOptions)),
+    restore: (backupPath, runOptions = {}) => inner.restore(backupPath, withHooks(runOptions)),
+    listBackups: () => inner.listBackups(),
+    dispose: () => inner.dispose(),
+  };
 
   return {
     dir,
@@ -982,6 +1005,84 @@ test('apply：嵌套 null 删除子键（gateway.topK:null）→ 文件不再含
     const raw = readConfigSnapshot(harness.file).raw;
     assert.equal('topK' in (raw.gateway as Record<string, unknown>), false, '嵌套 null 应删除该键');
     assert.equal(harness.service.config().gateway.topK, 5, '删除后回到默认值');
+  } finally {
+    harness.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// I-7（F-1）：dispose 必须等待队列中/在途事务结束，且不会在 swap 之后释放
+// ---------------------------------------------------------------------------
+
+test('dispose：等待在途事务结束（swap 后才返回）、期间新 apply 被 EAPPLY 拒绝', async () => {
+  const gate = deferred<void>();
+  const harness = createHarness({
+    build: async (config) => {
+      await gate.promise;
+      return { tag: 'slow', config };
+    },
+  });
+  try {
+    const pending = harness.service.apply(EFFORT_HIGH);
+    // 让 apply 进入 build（已占住 FIFO）。
+    await tick();
+    const startedAt = Date.now();
+    const dispose = harness.service.dispose();
+    // dispose 不得在事务结束前返回。
+    let disposeSettled = false;
+    void dispose.then(() => {
+      disposeSettled = true;
+    });
+    await tick();
+    assert.equal(disposeSettled, false, 'dispose 必须等待在途事务');
+    assert.equal(harness.current().tag, 'initial', 'dispose 等待期间不得 swap');
+    // 关闭期间到达的 apply 立即被拒绝（rejected，不同步抛）。
+    const rejected = await catchError(harness.service.apply(EFFORT_HIGH));
+    assert.equal(rejected.code, 'EAPPLY');
+    assert.match(rejected.message, /已关闭/);
+    // 放行事务：dispose 必须在 swap + dispose(旧件) 之后才返回。
+    let disposeSettledBeforeBusy = false;
+    void dispose.then(() => {
+      disposeSettledBeforeBusy = harness.current().tag === 'slow';
+    });
+    gate.resolve();
+    await pending;
+    await dispose;
+    await tick();
+    assert.equal(harness.current().tag, 'slow', '在途事务必须完成并 swap');
+    assert.deepEqual(harness.disposed, ['initial'], '旧件必须被释放');
+    assert.equal(disposeSettledBeforeBusy, true, 'dispose 返回时 swap 已发生');
+    assert.equal(harness.builds.length, 1, '关闭后的 apply 不得触发 build');
+    assert.ok(Date.now() - startedAt >= 0);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('dispose：在途事务超过 disposeTimeoutMs → 记录超时并返回（不取消底层事务）', async () => {
+  const gate = deferred<void>();
+  const harness = createHarness({
+    disposeTimeoutMs: 10,
+    build: async (config) => {
+      await gate.promise;
+      return { tag: 'late', config };
+    },
+  });
+  try {
+    const pending = harness.service.apply(EFFORT_HIGH);
+    await tick();
+    const dispose = harness.service.dispose();
+    // 10ms 超时后 dispose 必须返回（不无限等）。
+    await dispose;
+    assert.ok(
+      harness.errors.some((line) => line.includes('等待在途事务超时')),
+      `应记录超时日志: ${harness.errors.join(' | ')}`,
+    );
+    assert.equal(harness.current().tag, 'initial', '超时返回后底层事务仍未完成');
+    // 底层事务不被取消：放行后仍会完成并 swap（此时已过了 dispose）。
+    gate.resolve();
+    await pending;
+    assert.equal(harness.current().tag, 'late');
   } finally {
     harness.cleanup();
   }

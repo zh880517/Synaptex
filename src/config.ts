@@ -398,6 +398,29 @@ function requireString(value: unknown, label: string): string {
   return value.trim();
 }
 
+/** 控制字符（含换行/制表/NUL/DEL）：会破坏单行约束（YAML/prompt/日志）。 */
+const CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
+
+/**
+ * LLM 段的严格字符串（I-5）：拒绝控制字符与首尾空白，且**不做 trim 归一**。
+ *
+ * 为什么不用 `requireString`：`llm.baseUrl/model/apiKeyEnv` 会原样进运行时 `cordis.patch.yml`
+ * 的单引号标量；换行会截断 YAML 并注入额外键，首尾空白则让"保存的值"与"实际生效的值"不一致。
+ * 保存路径必须在写盘前 fail fast（否则首次 DSH boot 才失败，且没有回滚）。
+ */
+function requireExactString(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new ConfigValidationError(`配置 ${label} 不能为空`, label);
+  }
+  if (value !== value.trim() || CONTROL_CHAR.test(value)) {
+    throw new ConfigValidationError(
+      `配置 ${label} 不得包含控制字符或首尾空白（实际值含 ${value.length} 字符）`,
+      label,
+    );
+  }
+  return value;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -538,7 +561,8 @@ export function ensureDataDir(): string {
  * T2 只做「合法旧值能存能读 + reasoningEffort 值域」；key/模型目录属 T3。
  */
 function validateLlmSection(llm: LlmConfig): LlmConfig {
-  const baseUrl = requireString(llm.baseUrl, 'llm.baseUrl');
+  // I-5：baseUrl/model/apiKeyEnv 会原样进运行时 profile，必须拒绝控制字符与首尾空白。
+  const baseUrl = requireExactString(llm.baseUrl, 'llm.baseUrl');
   // S7/S-1：凭据不得进日志/错误/配置文件（错误消息只给半脱敏 URL）。
   assertUrlHasNoCredentials(baseUrl, 'llm.baseUrl');
   if (llm.api !== 'chat-completions') {
@@ -547,8 +571,8 @@ function validateLlmSection(llm: LlmConfig): LlmConfig {
       'llm.api',
     );
   }
-  const model = requireString(llm.model, 'llm.model');
-  const apiKeyEnv = requireString(llm.apiKeyEnv, 'llm.apiKeyEnv');
+  const model = requireExactString(llm.model, 'llm.model');
+  const apiKeyEnv = requireExactString(llm.apiKeyEnv, 'llm.apiKeyEnv');
   const effort = llm.reasoningEffort ?? 'auto';
   if (!(REASONING_EFFORTS as readonly string[]).includes(effort)) {
     throw new ConfigValidationError(

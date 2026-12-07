@@ -3,11 +3,13 @@
  *
  * 事务顺序（不可变）：
  *   读快照 → 乐观锁 → 合并/校验 → 无变化则 noop →
- *   build 新组件 → beforeSwap（写前复核 → 伴随写 → 备份 → 原子写 → 读回复核）→
+ *   beforeBuild（可选，返回 undo）→ build 新组件 →
+ *   beforeSwap（写前复核 → 伴随写 → 备份 → 原子写 → 读回复核）→
  *   swap → dispose 旧组件（等在途/超时）
+ * 钩子是**每次 apply 专属**的（`ApplySettingsRunOptions.hooks`），引擎不持有任何全局意图状态。
  *
  * 失败语义：
- * - 落盘之前失败：配置不变、旧组件不变、丢弃新件；
+ * - 落盘之前失败：undo（撤销 beforeBuild）→ afterRollback（撤销伴随写）→ 配置不变、旧组件不变、丢弃新件；
  * - 落盘之后失败：用**内存快照字节**（优先于备份）原子回滚文件，`rolledBack` 如实标注；
  * - dispose 旧组件失败/超时：**不回滚**（新配置已生效），结果里标注；
  * - 绝不「先改配置后补组件」。
@@ -18,6 +20,7 @@ import type { AppConfig } from '../types.js';
 import {
   backupConfigFile,
   digestOf,
+  isStrictlyInside,
   listConfigBackups,
   nodeFileOps,
   serializeConfig,
@@ -27,6 +30,7 @@ import {
 } from './config-store.js';
 import type { ConfigBackupInfo } from './config-store.js';
 import { diffDocuments, formatDiffLine } from './diff.js';
+import { drainWithTimeout } from './drain.js';
 import { SettingsError, toSettingsError, withRecoveryState } from './errors.js';
 import { createHotApply, HotApplyError } from './hot-apply.js';
 import type { HotApplyComponents, HotApplyOutcome } from './hot-apply.js';
@@ -39,9 +43,30 @@ import type {
   TimerApi,
 } from './types.js';
 
+/** `beforeBuild` 返回的撤销函数（失败时精确还原它做的副作用）。 */
+export type SettingsUndo = () => Promise<void> | void;
+
+/**
+ * **一次 apply 专属**的钩子（不存在构造期全局钩子：并发/非 LLM apply 不会消费其它事务的意图）。
+ *
+ * 顺序（失败语义与 T2 事务一致）：
+ *   校验/合并/noop 判定 → `beforeBuild`（返回 undo）→ build → `beforePersist`
+ *   → 备份 → 原子写 → 读回校验 → swap → dispose(旧)。
+ * 任一步失败：先 `undo`（撤销 beforeBuild），再 `afterRollback`（撤销 beforePersist）；两者都不得抛出。
+ */
+export interface ApplySettingsHooks {
+  /** 构造新组件之前调用（T3：把待保存密钥临时注入 env，让 build 判定 answer 可用）。 */
+  beforeBuild?(next: AppConfig): Promise<SettingsUndo | void> | SettingsUndo | void;
+  /** 组件构造成功、备份/写盘之前调用（T3：写 DPAPI 密钥 → 渲染运行时 profile → 同步 env）。 */
+  beforePersist?(next: AppConfig): Promise<void> | void;
+  /** 任一失败时撤销 `beforeBuild`/`beforePersist` 的副作用（不得抛出）。 */
+  afterRollback?(next: AppConfig, cause: unknown): Promise<void> | void;
+}
+
 export interface ApplySettingsRunOptions {
   reason?: string;
   expectedDigest?: string;
+  hooks?: ApplySettingsHooks;
 }
 
 export interface SettingsServiceOptions<H> {
@@ -55,19 +80,14 @@ export interface SettingsServiceOptions<H> {
   dispose(previous: H): Promise<void> | void;
   /** startService 已 load 的配置；用于 `current()` 与「文件不存在」的基线。 */
   initialConfig?: AppConfig;
-  /**
-   * T3 用：配置落盘之前的伴随写（DPAPI 密钥等）。顺序：build → beforePersist → 备份 → 写 config；
-   * 抛错 → afterRollback → 事务终止（config 未写）。
-   */
-  beforePersist?: (next: AppConfig) => Promise<void> | void;
-  /** T3 用：beforePersist 之后任一失败时撤销其副作用（如恢复旧密钥）。 */
-  afterRollback?: (next: AppConfig, cause: unknown) => Promise<void> | void;
   log?: (line: string) => void;
   error?: (line: string) => void;
   fs?: FileOps;
   timers?: TimerApi;
   buildTimeoutMs?: number;
   drainTimeoutMs?: number;
+  /** `dispose()` 等待在途事务的上限；超时只记录，不取消底层事务。 */
+  disposeTimeoutMs?: number;
 }
 
 export interface SettingsService<H> {
@@ -82,7 +102,10 @@ export interface SettingsService<H> {
   ): Promise<ApplySettingsResult>;
   restore(backupPath: string, options?: ApplySettingsRunOptions): Promise<ApplySettingsResult>;
   listBackups(): ConfigBackupInfo[];
-  /** 幂等；只置 disposed 标记，**不回滚配置**。 */
+  /**
+   * 幂等关闭：置关闭标记（新 apply 返回 `EAPPLY`）→ 等待队列中/在途事务结束（有超时并记录）
+   * → 释放。**不回滚配置**，也不取消底层事务。
+   */
   dispose(): Promise<void>;
 }
 
@@ -103,15 +126,6 @@ function errnoOf(err: unknown): string | undefined {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** 严格位于 root 之下（不含 root 本身、不允许 `..` 逃逸/异盘）。 */
-function isStrictlyInside(root: string, target: string): boolean {
-  const relative = path.relative(path.resolve(root), path.resolve(target));
-  if (relative === '') return false;
-  if (path.isAbsolute(relative)) return false;
-  if (relative === '..' || relative.startsWith(`..${path.sep}`)) return false;
-  return true;
 }
 
 function cloneDocument(raw: Readonly<Record<string, unknown>>): Record<string, unknown> {
@@ -174,6 +188,7 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
 
   let currentConfig: AppConfig = readInitial();
   let disposed = false;
+  let disposePromise: Promise<void> | undefined;
 
   // 进程内 FIFO：整个事务（含读快照/校验）串行，第二个 apply 读到的是第一个写完后的状态。
   let chain: Promise<unknown> = Promise.resolve();
@@ -452,6 +467,46 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
     let backupPath: string | undefined;
     let wrote = false;
     let rollbackCompleted = false;
+    const hooks = input.options.hooks;
+    /** `beforeBuild` 返回的撤销函数（任一步失败时执行；不同事务之间绝不共享）。 */
+    let undoBeforeBuild: SettingsUndo | undefined;
+    let rollbackRan = false;
+
+    /**
+     * 失败撤销（幂等、不得外抛）：先撤销 `beforeBuild` 的 env 注入，再调 per-call `afterRollback`
+     * （恢复密钥/profile/env）。build 失败不会经过 hot-apply 的 `onRollback`，由下面的 catch 补齐。
+     */
+    const runRollback = async (cause: unknown): Promise<void> => {
+      if (rollbackRan) return;
+      rollbackRan = true;
+      if (undoBeforeBuild !== undefined) {
+        try {
+          await undoBeforeBuild();
+        } catch (err) {
+          safeError(`[settings] 撤销事务准备副作用失败: ${messageOf(err)}`);
+        }
+      }
+      if (hooks?.afterRollback !== undefined) {
+        try {
+          await hooks.afterRollback(nextConfig, cause);
+        } catch (err) {
+          safeError(`[settings] 撤销伴随写入失败: ${messageOf(err)}`);
+        }
+      }
+    };
+
+    if (hooks?.beforeBuild !== undefined) {
+      try {
+        undoBeforeBuild = (await hooks.beforeBuild(nextConfig)) ?? undefined;
+      } catch (err) {
+        await runRollback(err);
+        fail(new SettingsError(
+          `配置应用失败：事务准备失败（例如密钥注入）。原因：${messageOf(err)}。`
+            + '配置未改动，旧组件仍在服务中；请检查日志后重试。',
+          { code: 'EBUILD', cause: err },
+        ));
+      }
+    }
 
     let outcome: HotApplyOutcome<H>;
     try {
@@ -467,10 +522,10 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
             previousText = rebased.text;
             existedBefore = rebased.exists;
 
-            // ② T3 伴随写（密钥先落盘，幂等）；失败 → 事务终止，config 未写。
-            if (options.beforePersist !== undefined) {
+            // ② 伴随写（T3：密钥先落盘、渲染运行时 profile、同步 env）；失败 → 事务终止，config 未写。
+            if (hooks?.beforePersist !== undefined) {
               try {
-                await options.beforePersist(nextConfig);
+                await hooks.beforePersist(nextConfig);
               } catch (err) {
                 throw new SettingsError(
                   `配置应用失败：新配置的伴随写入失败。原因：${messageOf(err)}。`
@@ -514,17 +569,12 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
               // 事务从未落盘：磁盘无需回滚。
               rollbackCompleted = true;
             }
-            if (options.afterRollback !== undefined) {
-              try {
-                await options.afterRollback(nextConfig, cause);
-              } catch (err) {
-                safeError(`[settings] 撤销伴随写入失败: ${messageOf(err)}`);
-              }
-            }
+            await runRollback(cause);
           },
         },
       );
     } catch (cause) {
+      await runRollback(cause);
       const failure = finalizeError(cause, {
         wrote,
         rolledBack: rollbackCompleted,
@@ -649,8 +699,22 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
       });
     },
     listBackups: () => listConfigBackups(configPath, { fs: ops }),
-    dispose: async () => {
+    dispose: () => (disposePromise ??= (async () => {
+      // ① 置关闭标记：此后新 apply/restore 一律 EAPPLY（已入队的继续执行）。
       disposed = true;
-    },
+      // ② 等待队列中/在途事务结束（含已 swap 的那件）；超时只记录，不取消底层事务。
+      const timeoutMs = options.disposeTimeoutMs ?? 5_000;
+      const pending = chain;
+      const drained = await drainWithTimeout(() => pending.then(() => undefined), {
+        timeoutMs,
+        timers,
+        onTimeout: (elapsedMs) => {
+          safeError(
+            `[settings] 关闭时等待在途事务超时（>${timeoutMs}ms，已等 ${elapsedMs}ms）；未取消底层事务。`,
+          );
+        },
+      });
+      if (drained.completed) log(`[settings] 关闭前事务已排空 elapsedMs=${drained.elapsedMs}`);
+    })()),
   };
 }

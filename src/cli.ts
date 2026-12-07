@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-import { dataDir, ensureDataDir, initConfig, loadConfig, resolveSources } from './config.js';
+import { dataDir, defaultConfig, ensureDataDir, initConfig, loadConfig, resolveSources } from './config.js';
 import { runMcpStdio } from './mcp.js';
 import { checkDsh } from './dsh/boot.js';
+import { prepareDshRuntime } from './settings/llm-profile.js';
+import type { PreparedDshRuntime } from './settings/llm-profile.js';
 import {
   buildAnswerService,
   buildClientForSource,
@@ -21,6 +23,7 @@ import { IndexStore } from './index/store.js';
 import { closeMemoryTools, createMemoryTools } from './sources/index.js';
 import type {
   AnswerMode,
+  AppConfig,
   SearchContext,
   SearchResponse,
   SourceScope,
@@ -187,6 +190,16 @@ async function commandStart(): Promise<number> {
   return waitForShutdownSignals(service.close, { info: (message) => console.log(message) });
 }
 
+/**
+ * 准备运行时 DSH profile（渲染 + `Config()` 校验）：CLI `answer`/`mcp`/`dsh-check` 与 `startService`
+ * 共用同一事实源（I-6：不再回落到包内 profile）。`llm` 缺省时用内置默认配置兜底。
+ */
+async function prepareCliDshRuntime(config: AppConfig): Promise<PreparedDshRuntime | undefined> {
+  const llm = config.llm ?? defaultConfig().llm;
+  if (llm === undefined) return undefined;
+  return prepareDshRuntime({ config, dataDir: dataDir(), llm });
+}
+
 async function commandSearch(args: string[]): Promise<number> {
   let project: string | undefined;
   let scopes: SourceScope[] | undefined;
@@ -316,7 +329,18 @@ async function commandAnswer(args: string[]): Promise<number> {
     return 1;
   }
   const gateway = buildGateway(config, scope, store);
-  const answer = buildAnswerService(config, store, gateway);
+  // I-6：用当前设置渲染的运行时 profile（含 Config() 校验），不再回落到包内 profile。
+  let prepared: PreparedDshRuntime | undefined;
+  try {
+    prepared = await prepareCliDshRuntime(config);
+  } catch (error) {
+    store.close();
+    console.error(`运行时 DSH profile 生成失败: ${errorMessage(error)}`);
+    return 1;
+  }
+  const answer = prepared === undefined
+    ? undefined
+    : buildAnswerService(config, store, gateway, undefined, prepared.llm.dshHome, prepared.llm);
   if (!answer) {
     store.close();
     console.error('LLM/DSH 未配置：需要 llm 配置且对应 apiKeyEnv 已设置');
@@ -347,7 +371,16 @@ async function commandMcp(): Promise<number> {
   // 记忆工具：仅 search 用联邦 wrapper；answer 仍用裸 gateway（Q11：答案/citation 以 KB 为准）。
   const memoryTools = createMemoryTools(config);
   const gateway = buildFederatedSearchGateway(config, bareGateway, memoryTools, scope.defaultProject);
-  const answer = buildAnswerService(config, store, bareGateway);
+  // I-6：CLI `mcp` 的 answer 也走运行时 profile；profile 生成失败只关 answer（检索仍可用，错误可见）。
+  let prepared: PreparedDshRuntime | undefined;
+  try {
+    prepared = await prepareCliDshRuntime(config);
+  } catch (error) {
+    console.error(`[synaptex] 运行时 DSH profile 生成失败，answer 关闭: ${errorMessage(error)}`);
+  }
+  const answer = prepared === undefined
+    ? undefined
+    : buildAnswerService(config, store, bareGateway, undefined, prepared.llm.dshHome, prepared.llm);
   let server: Awaited<ReturnType<typeof runMcpStdio>> | undefined;
   try {
     server = await runMcpStdio({ gateway, sections: store, answer });
@@ -442,9 +475,28 @@ async function commandCheck(): Promise<number> {
 }
 
 async function commandDshCheck(): Promise<number> {
+  const config = loadConfig();
+  // I-6：显式用运行时渲染的 profile（与 startService 同一事实源），不再用包内 profile。
+  let prepared: PreparedDshRuntime | undefined;
   try {
-    const { services } = await checkDsh();
-    console.log(`DSH boot/释放: ok`);
+    prepared = await prepareCliDshRuntime(config);
+  } catch (error) {
+    console.error(`DSH 检查失败：运行时 profile 生成失败: ${errorMessage(error)}`);
+    return 1;
+  }
+  if (prepared === undefined) {
+    console.error('DSH 检查失败：缺少 llm 配置，无法渲染运行时 profile');
+    return 1;
+  }
+  try {
+    const { services } = await checkDsh({
+      profileDir: prepared.profile.paths.dir,
+      dshHome: prepared.llm.dshHome,
+    });
+    console.log('DSH boot/释放: ok');
+    console.log(
+      `DSH profile: ${prepared.profile.paths.dir}（运行时渲染，changed=${String(prepared.profile.changed)}）`,
+    );
     for (const [name, available] of Object.entries(services)) {
       console.log(`  ${name}: ${available ? 'ok' : 'missing'}`);
     }

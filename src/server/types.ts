@@ -70,6 +70,15 @@ export interface HttpIndex {
   feedbackCounts?(options?: { sinceMs?: number }): FeedbackCounts;
 }
 
+/**
+ * 热应用运行期视图（T3）：每个请求解析"当前生效"的快照。
+ * 快照里的 `gateway` 必须**已经**由 `buildHttpSearchGateway` 预包（否则每次请求会重复联邦）；
+ * 因此运行期模式下 HTTP 层不再二次包装。
+ */
+export interface HttpRuntime {
+  current(): HttpServerOptions;
+}
+
 export interface HttpServerOptions {
   gateway: GatewayRunner;
   config: AppConfig;
@@ -87,4 +96,9 @@ export interface HttpServerOptions {
    * 缺省 `console.error(JSON.stringify(entry))`（stderr）；传 `null` 关闭。
    */
   log?: ((entry: HttpLogEntry) => void) | null;
+  /**
+   * 热应用模式（T3）：提供后每个请求用 `runtime.current()` 的快照，忽略上面这些静态字段
+   * （它们只作为构造期的初始快照，静态模式下行为逐字不变）。
+   */
+  runtime?: HttpRuntime;
 }

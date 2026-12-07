@@ -10,6 +10,13 @@ export interface DshAnswererOptions {
   provider?: string;
   model?: string;
   dshHome?: string;
+  /** 运行时 DSH profile 目录（`<dataDir>/dsh-profile`，T3 生成）；缺省用包内 profile。 */
+  profileDir?: string;
+  /**
+   * 思考强度（`off`/`low`/`medium`/`high`）；`undefined`/`'auto'` = 省略字段、交适配器默认。
+   * 合法性由 `src/settings/llm-catalog.ts` 校验，这里不再重复判断。
+   */
+  reasoningEffort?: string;
   gateway?: GatewayRunner;
   sections?: SectionStore;
   useTools?: boolean;
@@ -122,6 +129,8 @@ export class DshAnswerer implements Answerer {
   private readonly provider: string;
   private readonly model: string;
   private readonly dshHome: string | undefined;
+  private readonly profileDir: string | undefined;
+  private readonly reasoningEffort: string | undefined;
   private readonly gateway: GatewayRunner | undefined;
   private readonly sections: SectionStore | undefined;
   private readonly useTools: boolean;
@@ -140,6 +149,9 @@ export class DshAnswerer implements Answerer {
     this.provider = options.provider ?? DEFAULT_PROVIDER;
     this.model = options.model ?? DEFAULT_MODEL;
     this.dshHome = options.dshHome;
+    this.profileDir = options.profileDir;
+    // `auto` 与缺省同义：省略 agentOptions.reasoningEffort（适配器用 profile/路由默认）。
+    this.reasoningEffort = options.reasoningEffort === 'auto' ? undefined : options.reasoningEffort;
     this.gateway = options.gateway;
     this.sections = options.sections;
     this.useTools = options.useTools ?? true;
@@ -181,7 +193,12 @@ export class DshAnswerer implements Answerer {
       handle = await withTimeout(
         agents.create({
           sessionId,
-          agentOptions: { provider: this.provider, model: this.model },
+          agentOptions: {
+            provider: this.provider,
+            model: this.model,
+            // 'auto' 时该键不存在（spec §4.1-3）：显式档位才写入。
+            ...(this.reasoningEffort === undefined ? {} : { reasoningEffort: this.reasoningEffort }),
+          },
           setup: async (agentCtx: any) => {
             // context 按请求闭包传入：不能用实例字段，否则并发请求会串项目。
             await this.registerTools(agentCtx, toolState, useTools, context);
@@ -372,7 +389,12 @@ export class DshAnswerer implements Answerer {
   private async ensureRuntime(): Promise<DshRuntime> {
     if (this.runtime) return this.runtime;
     if (!this.booting) {
-      this.booting = bootDsh({ dshHome: this.dshHome, log: this.log })
+      this.booting = bootDsh({
+        ...(this.dshHome === undefined ? {} : { dshHome: this.dshHome }),
+        // 运行期 profile（`<dataDir>/dsh-profile`）：provider 配置由 settings 渲染，不再写死在包内。
+        ...(this.profileDir === undefined ? {} : { profileDir: this.profileDir }),
+        log: this.log,
+      })
         .then((runtime) => {
           this.runtime = runtime;
           this.booting = undefined;

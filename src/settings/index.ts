@@ -33,6 +33,7 @@ export {
   backupConfigFile,
   backupName,
   digestOf,
+  isStrictlyInside,
   listConfigBackups,
   nodeFileOps,
   parseTempPid,
@@ -64,4 +65,91 @@ export type {
 } from './hot-apply.js';
 
 export { createSettingsService } from './service.js';
-export type { ApplySettingsRunOptions, SettingsService, SettingsServiceOptions } from './service.js';
+export type {
+  ApplySettingsHooks,
+  ApplySettingsRunOptions,
+  SettingsService,
+  SettingsServiceOptions,
+  SettingsUndo,
+} from './service.js';
+
+// ---- T3: LLM 设置（模型目录 / 密钥存储 / 运行时 profile / 测试连接 / 门面） ----
+
+export {
+  BUILTIN_MODEL_CATALOG,
+  EFFORT_WIRE_VALUES,
+  FALLBACK_EFFORTS,
+  availableEfforts,
+  modelCapability,
+  resolveEffort,
+  resolveEffortWithin,
+  supportsReasoning,
+} from './llm-catalog.js';
+export type { EffortSource, ExplicitEffort, ModelCapability } from './llm-catalog.js';
+
+export {
+  DPAPI_TIMEOUT_MS,
+  SECRETS_DIR_NAME,
+  SECRET_FILE_NAME,
+  SecretStoreError,
+  createDpapiSecretStore,
+  createMemorySecretStore,
+} from './llm-secret-store.js';
+export type {
+  DpapiSecretStore,
+  DpapiSecretStoreOptions,
+  SecretStore,
+  SecretStoreErrorCode,
+  SpawnLike,
+  SpawnedChild,
+} from './llm-secret-store.js';
+
+export { createLlmKeyManager } from './llm-key.js';
+export type { EnvInjectionLease, KeySource, LlmKeyManager, LlmKeyManagerOptions } from './llm-key.js';
+
+export {
+  DEFAULT_MODEL,
+  DSH_CONTEXT_WINDOW,
+  DSH_PROVIDER_ID,
+  PACKAGED_PROFILE_DIR_NAME,
+  RUNTIME_PROFILE_DIR_NAME,
+  buildProfileModel,
+  defaultProfileSchemaValidator,
+  ensureRuntimeProfile,
+  packagedSeedDir,
+  prepareDshRuntime,
+  readProfilePatchText,
+  renderProfilePatch,
+  resolveDshLlmOptions,
+  runtimeProfilePaths,
+  writeProfilePatchAtomic,
+} from './llm-profile.js';
+export type {
+  DshLlmOptions,
+  EnsureProfileOptions,
+  EnsureProfileResult,
+  PrepareDshRuntimeOptions,
+  PreparedDshRuntime,
+  ProfileModel,
+  ProfileProviderConfig,
+  ProfileRenderInput,
+  ProfileSchemaValidator,
+  RuntimeProfilePaths,
+} from './llm-profile.js';
+
+export { LLM_TEST_DETAIL_MAX, LLM_TEST_TIMEOUT_MS, redactLlmDetail, testLlmConnection } from './llm-test.js';
+export type { LlmTestDeps, LlmTestInput, LlmTestResult } from './llm-test.js';
+
+export { createLlmCompanion, createLlmSettings } from './llm.js';
+export type {
+  LlmCompanion,
+  LlmCompanionDeps,
+  LlmCompanionIntent,
+  LlmCompanionState,
+  LlmCompanionTransaction,
+  LlmSettings,
+  LlmSettingsSaveInput,
+  LlmSettingsSaveResult,
+  LlmSettingsTarget,
+  LlmSettingsView,
+} from './llm.js';

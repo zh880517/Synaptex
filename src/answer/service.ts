@@ -15,6 +15,7 @@ import type {
 import { distillAnswer, type AnswerSection } from './distill.js';
 import type { Answerer } from './types.js';
 import type { CitationVerifier } from './citation-verifier.js';
+import { drainWithTimeout } from '../settings/drain.js';
 import {
   DEFAULT_ANSWERABILITY_MIN_LEXICAL,
   DEFAULT_ANSWERABILITY_MIN_SCORE,
@@ -76,6 +77,10 @@ export class AnswerService implements AnswerRunner {
   private readonly answerabilityMinLexical: number;
   private readonly answerabilityMinScore: number;
   private readonly logSink: (message: string) => void;
+  /** 在途答案计数（`waitIdle` 用；热应用 dispose 前等在途请求）。 */
+  private inFlight = 0;
+  /** 每个在途请求的"完成信号"（永不 reject，避免 unhandledRejection）。 */
+  private readonly pending = new Set<Promise<void>>();
 
   constructor(options: AnswerServiceOptions) {
     this.gateway = options.gateway;
@@ -94,7 +99,49 @@ export class AnswerService implements AnswerRunner {
     this.logSink = options.log ?? ((message) => { process.stderr.write(`[answer] ${message}\n`); });
   }
 
+  /**
+   * 产品入口：登记在途请求后转给 `run()`，保证热应用 dispose 前能等到它们结束。
+   * 语义（返回值/降级/degraded）与 T1 完全一致。
+   */
   async answer(
+    query: string,
+    topK?: number,
+    modeOverride?: AnswerMode,
+    context?: SearchContext,
+  ): Promise<AnswerResult> {
+    let release = (): void => undefined;
+    const signal = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.inFlight += 1;
+    this.pending.add(signal);
+    try {
+      return await this.run(query, topK, modeOverride, context);
+    } finally {
+      this.inFlight -= 1;
+      this.pending.delete(signal);
+      release();
+    }
+  }
+
+  /**
+   * 等待所有在途答案结束（热应用 dispose 旧件之前调用）；超时**不取消**底层工作，
+   * 只返回 `drained:false`（由调用方记录日志）。
+   */
+  async waitIdle(timeoutMs = 5_000): Promise<{ drained: boolean; inFlight: number }> {
+    const result = await drainWithTimeout(async () => {
+      // 循环等待：等待期间可能又有新请求进来。
+      while (this.pending.size > 0) await Promise.all([...this.pending]);
+    }, {
+      timeoutMs,
+      onTimeout: (elapsedMs) => {
+        this.log(`waitIdle timeout after ${elapsedMs}ms inFlight=${this.inFlight}`);
+      },
+    });
+    return { drained: result.completed, inFlight: this.inFlight };
+  }
+
+  private async run(
     query: string,
     topK?: number,
     modeOverride?: AnswerMode,
