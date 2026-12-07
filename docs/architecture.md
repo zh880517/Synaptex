@@ -15,7 +15,7 @@ Synaptex 是一个**本地知识检索网关**：把知识库（当前为 OpenVi
 * **检索确定性优先**：候选召回与章节重排是本地算法；DSH 只用于 `/api/answer` 的答案合成与深查。
 * **默认单 KB、单项目、loopback**：多 KB、项目/global 范围、记忆工具联邦不在 M0；多 KB 在 M1.2 实现（§10），记忆工具联邦在 M1.3 实现且默认关闭（§11）。
 
-M0 已实现：章节索引、章节重排、存在性验证、最小答案（fast/deep/auto）、HTTP/MCP/CLI、内嵌 DSH、打包安装。Engram 图、unit rerank、strict citation verifier 已实现但默认关闭。
+M0 已实现：章节索引、章节重排、存在性验证、最小答案（fast/deep/auto）、HTTP/MCP/CLI、内嵌 DSH、打包安装。strict citation verifier 已实现但默认关闭。
 
 ## 2. 系统总览
 
@@ -66,7 +66,6 @@ flowchart LR
 | 来源 | `src/kb/openviking.ts` | `find` / `fs/ls` / `content/read` |
 | 答案 | `src/answer/` | fast/deep/auto、citation 校验、预算与降级 |
 | 内嵌 DSH | `src/dsh/boot.ts`、`src/answer/dsh-answerer.ts` | 最小核心 boot、Agent 创建、KB 工具注册 |
-| 实验 | `src/units/`、`src/graph/` | unit staging、提纯、Engram 图；默认不参与检索 |
 
 ## 3. 运行形态
 
@@ -81,9 +80,6 @@ flowchart LR
 | `synaptex start` | 启动本地 HTTP 服务 |
 | `synaptex mcp` | 以 stdio MCP server 运行 |
 | `synaptex check` | OpenViking / 索引 / Gateway 自检 |
-| `synaptex graph build` | 从 active units 构建实验图 |
-| `synaptex extract` | 从 section 生成 draft units（`rule` 或 `llm` 提纯） |
-| `synaptex units list\|activate\|reject` | 管理 staging units |
 | `synaptex dsh-check` | 启动/释放内嵌 DSH，检查关键服务 |
 
 ### 3.2 服务启动与关闭
@@ -113,7 +109,6 @@ flowchart LR
 ├─ config.json      # 配置
 ├─ index.db         # 章节索引 + 检索日志 + 反馈（派生数据，可重建）
 ├─ index.db.bak-*   # 旧库首次被新版本打开时、迁移写入前的自动备份（见 §14.3）
-├─ units.db         # 实验：units + unit_edges
 └─ dsh-home/        # 内嵌 DSH 的隔离 HOME
 ```
 
@@ -127,7 +122,6 @@ flowchart LR
 | `gateway.topK` | 5 | 返回 section 数 |
 | `gateway.candidateLimit` | 20 | OpenViking 候选文档数 |
 | `gateway.maxPerDoc` | 2 | 每篇文档最多 section 数 |
-| `gateway.unitWeight` / `graphWeight` | 0 / 0 | 实验信号，默认关闭 |
 | `gateway.globalWeight` / `globalQuota` | 0.9 / 2 | 多 source：global 源最终分数权重 / 最多保留条数 |
 | `gateway.sourceTimeoutMs` | 5000 | 多 source：单 source find 超时 |
 | `answer.mode` | `auto` | fast-first，低置信进 deep |
@@ -163,15 +157,6 @@ flowchart LR
 | `feedback` | `query_id`、被使用的 id、负反馈、时间 |
 
 索引只存**派生数据**：KB 是唯一事实源，`index.db` 可随时重建。写入按文档单事务；读路径只按 `uri` 取 sections。M1.2 起 schema 版本为 `PRAGMA user_version=2`，旧库打开时自动补 `source_id/project` 等列（见 §10.2）；M1.4 起迁移写入前自动生成 `<db>.bak-<UTC yyyyMMddHHmmss>` 文件级备份（见 §14.3）。
-
-### 4.2 `units.db`（实验）
-
-| 表 | 内容 |
-| :--- | :--- |
-| `units` | `id`、project/scope/type、`trigger_when`、anchors、摘要、detail、来源 `(source_uri, source_heading)`、`source_hash`、extractor、status（draft/active/rejected） |
-| `unit_edges` | `source_id`、`target_id`、`kind`（anchor/lexical/source）、`weight` |
-
-`units` 只存指向 KB 的指针与提纯摘要，不复制 KB 正文；`unit_edges` 是实验图，默认 `graphWeight=0`，不影响检索。
 
 ## 5. 核心流程
 
@@ -214,7 +199,7 @@ flowchart TD
     Miss -->|是| Rank
     Rc --> Rank["rankSections"]
     Rank --> Tok["tokenize：CJK bigram + Segmenter + ASCII"]
-    Tok --> Score["逐 section 打分<br/>docScore + 标题/正文覆盖 + 可选 boosts"]
+    Tok --> Score["逐 section 打分<br/>docScore + 标题/正文覆盖"]
     Score --> Ex{"是否记录/支持/覆盖 类问题？"}
     Ex -->|否| Sort["按 score 排序"]
     Ex -->|是| Gate{"某 section 覆盖问题主体 ≥ 0.8？"}
@@ -315,7 +300,6 @@ score = docWeight      * docScore
       + lexWeight      * lexical
       + headingBonus   * headingCoverage
       + bodyBonus      * bodyCoverage
-      + unitBoost + graphBoost   // 默认 0
 ```
 
 默认 `docWeight=0.45`、`lexWeight=0.55`、`headingBonus=0.15`、`bodyBonus=0.03`。排序后每篇文档最多保留 `maxPerDoc=2` 个 section，避免同一篇长文霸屏。
@@ -358,12 +342,10 @@ DSH 只允许输出一个 JSON 对象：
 | 超时 | 单工具 8s；deep 的 agent 创建/`whenIdle` 上限 15s；fast 仍用 `answer.timeoutMs` |
 | 降级链 | deep 失败 → fast；fast 失败 → 抽取式；最终标记 `degraded=true` |
 
-### 6.6 实验模块（默认关闭）
+### 6.6 默认关闭的选项
 
 | 模块 | 做法 | 实测结论 | 默认 |
 | :--- | :--- | :--- | :--- |
-| unit rerank | active unit 命中 query 时给 source section 加分 | 108 units 仅 +1 条 section，375 units 无增益、MRR 略降 | `unitWeight=0` |
-| Engram 图 | unit 为节点，anchor/lexical/source 边，2 跳扩散 | 词面图 docRecall 0.838 但 sectionRecall 0.595；embedding 图 0.851 / 0.595 | `graphWeight=0` |
 | strict citation | 低分丢 / 高分留 / 中间 LLM verifier | high 档 15/16 = 93.8%；中间档 42 点交 verifier | `citationCheck=heuristic` |
 
 ## 7. 对外接口
@@ -431,12 +413,10 @@ src/
 │  ├─ parse.ts            # JSON / citation 解析
 │  ├─ citation-verifier.ts# strict 模式
 │  └─ tool-state.ts       # 预算 + section 缓存
-├─ dsh/boot.ts            # DSH 最小核心 boot / dispose
-├─ units/                 # 实验：rule/llm 提纯、staging、signals
-└─ graph/                 # 实验：unit_edges、扩散 signals
+└─ dsh/boot.ts            # DSH 最小核心 boot / dispose
 ```
 
-代码导航已用 **CodeGraph 1.6.2** 建过索引（53 files / 1,075 nodes / 2,607 edges），`.codegraph/` 已加入 `.gitignore`。常用：
+代码导航已用 **CodeGraph 1.6.2** 建过索引（具体文件/节点数以 `codegraph status` 为准），`.codegraph/` 已加入 `.gitignore`。常用：
 
 ```powershell
 codegraph init .                          # 首次建索引
@@ -515,7 +495,7 @@ node eval/kb-qa/adapters/product-gateway.mjs --out eval/kb-qa/runs/product/<run>
 node eval/kb-qa/score.mjs --run <run>.jsonl --out <report>.md --json <report>.json
 ```
 
-结论与局限见 `eval/kb-qa/final-conclusion-2026-12-04.md`；评分口径见 `eval/kb-qa/README.md`。
+结论与局限见提交说明（历史评测结论保留在 git 历史）；评分口径见 `eval/kb-qa/README.md`。
 
 ## 10. M1.2 多 KB 与项目/global 范围（2026-12-05）
 
@@ -766,20 +746,19 @@ MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutd
 * **通用拒答为启发式**：answerability 只按 top1 lexical/score 判断；20 条新负样本 FP 10%，不是模型级“无答案”检测。
 * **citation 支持率**：默认 heuristic 约 82.8%（74 点回放）/ 84.6%（M1 30 条，修复后；修复前 88.9% 含 1 条 missing）；strict 实测 93.9%、missing 0，可回答题平均延迟约 4.6s。
 * **多跳答案质量仍不足**：M1.1b 后 10 条多跳 judge 覆盖 mean 0.57（目标 0.60），旧 80 judge 0.610→0.582；M1.1c 可选，不阻塞 M1.2。
-* **图/units 默认关闭**：没有足够证据证明增益；实验代码保留。
 * **本地服务无鉴权**：只监听 loopback，不要暴露公网。
 
 ## 13. 打包与安装
 
 * 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。
-* 包体积：`npm pack` 实测 **79 项 / 约 152KB 压缩 / 约 632KB 未压缩**（2026-12-07；改前 137 项 / 271KB，`dist/tests` 不再入包）。
+* 包体积：`npm pack` 实测 **61 项 / 约 137KB 压缩 / 约 538KB 未压缩**（2026-12-07；M1.4 收口时为 79 项 / 约 152KB / 约 632KB，实验模块移除后减少约 18 项）。
 * 安装形态：开发用 `npm ci` + `npm run build`；发布形态 `npm install -g <tgz 或内网 registry 包>`。安装/升级/回滚/发布步骤见 README 对应章节。
 * 安装冒烟（2026-12-07，本机 Node 26）：干净目录 `npm install <tgz>`（离线 `--offline` 因缓存无 rc 依赖失败、联网成功，490 packages）→ 包内 `dist/src/cli.js` 存在、`node_modules/.bin/synaptex` 链接成功、`--help` 打印用法（当前 exit 2）、`SYNAPTEX_HOME=<dir> init` exit 0、`SYNAPTEX_HOME=<真实索引导出> check` exit 0（真实 OpenViking：197 docs / 2252 sections、`degraded=false results=5`）。Node 24 本机未验证（CI 待首跑）。
 * **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查与门禁脚本见 §14.4。
 
 ## 14. M1.4 发布、可观测性与升级（2026-12-07）
 
-> 状态：发布面/CI/发布检查/升级门禁/迁移备份/可观测性/文档已交付；**publish、CI 首跑、Node 24 本机验证仍 blocked/partial**（详见 `docs/development-plan.md` §6.4）。本机门禁：`npm run build` exit 0、`npm test` 370/370（29 个测试文件）、`npm run release:check` exit 0、`eval/kb-qa/gate.mjs` 4/4 PASS（exit 0）。
+> 状态：发布面/CI/发布检查/升级门禁/迁移备份/可观测性/文档已交付；**publish、CI 首跑、Node 24 本机验证仍 blocked/partial**（详见 `docs/development-plan.md` §6.4）。本机门禁：`npm run build` exit 0、`npm test` 361/361（25 个测试文件）、`npm run release:check` exit 0、`eval/kb-qa/gate.mjs` 4/4 PASS（exit 0）。
 
 ### 14.1 `/api/stats`
 

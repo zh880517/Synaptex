@@ -2,12 +2,12 @@
 /**
  * 产品 gateway 评测适配器：启动真实 `synaptex start`，逐条打 /api/search。
  *
- * 用途：用产品代码（索引 + active units + OpenViking 候选 + 章节重排）跑 KB QA 80 条，
+ * 用途：用产品代码（索引 + OpenViking 候选 + 章节重排）跑 KB QA 80 条，
  * 输出 scorer v2 契约的 run JSONL；这是“产品实现”而不是评测原型。
  *
  * 用法（仓库根目录）：
  *   node eval/kb-qa/adapters/product-gateway.mjs \
- *     --home %TEMP%\synaptex-eval-units --out eval/kb-qa/runs/product-units/<date>.jsonl
+ *     --home <SYNAPTEX_HOME> --out eval/kb-qa/runs/product-gateway/<date>.jsonl
  */
 
 import { spawn } from 'node:child_process';

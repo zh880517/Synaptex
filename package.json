@@ -26,8 +26,6 @@
     "start": "node dist/src/cli.js start",
     "search": "node dist/src/cli.js search",
     "index": "node dist/src/cli.js index",
-    "extract": "node dist/src/cli.js extract",
-    "units": "node dist/src/cli.js units",
     "probe:cli": "node scripts/cli-probe.mjs",
     "release:check": "node scripts/release.mjs --check --skip-build",
     "prepublishOnly": "node scripts/release.mjs --check"

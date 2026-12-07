@@ -130,11 +130,6 @@ export function tokenCoverage(queryTokens: ReadonlySet<string>, targetTokens: Re
   return hit / queryTokens.size;
 }
 
-/** section 稳定键：unit 重排信号用它关联 source section。 */
-export function sectionKey(uri: string, heading: string): string {
-  return `${uri}\u0000${heading}`;
-}
-
 function round(value: number): number {
   return Math.round(value * SCORE_PRECISION) / SCORE_PRECISION;
 }
@@ -198,7 +193,6 @@ export function rankSections(
   config: GatewayConfig,
   topK?: number,
   sectionResolver?: (uri: string) => readonly KbSection[] | null,
-  boosts?: ReadonlyMap<string, number>,
 ): SearchHit[] {
   const queryTokens = tokenize(query);
   const sections: KbSection[] = [];
@@ -221,8 +215,7 @@ export function rankSections(
       const score = config.docWeight * docScore
         + config.lexWeight * lexical
         + config.headingBonus * headingCoverage
-        + config.bodyBonus * bodyCoverage
-        + (boosts?.get(sectionKey(uri, section.heading)) ?? 0);
+        + config.bodyBonus * bodyCoverage;
       // global source 的最终 score 乘 sourceWeight（0.9≈10% 影响）；缺省 1 保持旧分数。
       const weight = typeof doc.sourceWeight === 'number' && Number.isFinite(doc.sourceWeight)
         ? doc.sourceWeight

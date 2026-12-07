@@ -9,7 +9,6 @@
 * [架构说明](docs/architecture.md)：组件、数据模型、索引/检索/答案流程图、接口与限制。
 * [后续开发计划](docs/development-plan.md)：M1 答案质量、多 KB/范围、记忆工具联邦、发布。
 * [评测集与口径](eval/kb-qa/README.md)：80 条数据、baseline、评分命令。
-* [评测最终结论](eval/kb-qa/final-conclusion-2026-12-04.md)：为什么 M0 先做 no-graph。
 
 ## 要求
 
@@ -37,7 +36,7 @@ npm install -g @synaptex/cli           # 内网 registry
 npm install -g synaptex-cli-0.1.0.tgz  # 或离线 tgz（npm pack 产物）
 ```
 
-包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **79 项 / 约 152KB 压缩**）。安装后直接用 `synaptex` 命令；从源码跑则是 `node dist/src/cli.js`。
+包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **61 项 / 约 137KB 压缩**）。安装后直接用 `synaptex` 命令；从源码跑则是 `node dist/src/cli.js`。
 
 ### 初始化流程
 
@@ -101,7 +100,7 @@ node eval/kb-qa/gate.mjs --live-checklist
 发布面（`private: false` + `license: UNLICENSED` + `files` 白名单 + `LICENSE`/`NOTICE`）与门禁脚本已就绪；**脚本与 CI 都不会执行 `npm publish`**，真正发布需要内网 registry 地址与凭据、人工执行：
 
 1. 发布前检查：`npm run release:check`（= `scripts/release.mjs --check --skip-build`，本地演练）；正式发布用 `node scripts/release.mjs --check`（含 build），或直接在 `npm publish` 时由 `prepublishOnly` 自动跑同一检查。12 项：package.json / version / private / license / `files` 白名单、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态（dirty 仅 WARN，`--strict` 才 FAIL）、build。exit 0 = PASS；当前基线（2026-12-07）：`node scripts/release.mjs --check` exit 0（10 PASS / 2 WARN / 0 SKIP，WARN = Unreleased 未折段、git dirty）。
-2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（79 项、含 `dist/src/cli.js`、不含 `dist/tests`/`src`/`tests`/`eval`）。
+2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（61 项、含 `dist/src/cli.js`、不含 `dist/tests`/`src`/`tests`/`eval`）。
 3. 内网 registry 人工 `npm publish`（需凭据；可先用 `npm publish --dry-run` 看清单）。
 4. 发布后在新机器按本 README「安装」复验：`npm install -g` → `synaptex init` → `synaptex check` → `search`。
 
@@ -128,8 +127,6 @@ CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build
     "headingBonus": 0.15,
     "bodyBonus": 0.03,
     "existenceCoverage": 0.8,
-    "unitWeight": 0,
-    "graphWeight": 0,
     "globalWeight": 0.9,
     "globalQuota": 2,
     "sourceTimeoutMs": 5000
@@ -290,16 +287,16 @@ M1.3 新增（默认关闭）：
 
 M1.4 新增（发布与运维，2026-12-07）：
 
-* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **79 项 / 约 152KB 压缩**。
+* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **61 项 / 约 137KB 压缩**。
 * 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/test/probe/pack/干净目录安装冒烟，不跑 live `synaptex check`）。
 * 升级门禁 `eval/kb-qa/gate.mjs`：读 run/report 复算 4 项检索门槛（docRecall@5 / sectionRecall@5 / p95 / 负样本 FPR，k=5，degraded 只报告），另有 `--live-checklist` 人工清单与 `--self-test`。
 * 索引迁移前自动备份：旧库（`user_version<2` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
 * 可观测性：`GET /api/stats`（检索量 / p50 / p95 / degraded / 反馈，`?since=` 窗口）+ `/api/search`、`/api/answer` 单行 JSON 结构化日志（stderr，query ≤120 字符，不打印密钥）。
 * 安装 / 升级 / 回滚 / 发布文档（本 README 新增章节）。
 
-测试 **370** 项（29 个测试文件）。
+测试 **361** 项（25 个测试文件）。
 
-默认关闭（有实现，按需开启）：Engram 图扩散、unit rerank、strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
+默认关闭（有实现，按需开启）：strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
 
 已知限制：
 
@@ -309,7 +306,7 @@ M1.4 新增（发布与运维，2026-12-07）：
 * answerability 在 20 条新负样本上弃权 18（答案级 FP 10%），其中 kbq-0104/0106 仍会产生答案；阈值按 104 条（20 新负 + 74 旧正 + 10 新多跳）校准，换 KB/领域需重标。
 * 多跳题 LLM judge 覆盖 **0.57**（M1.1b，目标 0.60；旧 80 judge 0.610→0.582）；列入可选 M1.1c。
 * 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
-* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 79 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
+* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 61 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 测试
 

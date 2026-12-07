@@ -104,7 +104,7 @@ M1.3：
 
 M1.4 发布与运维（2026-12-07）：
 
-* 发布面：`package.json` 增加 `license: UNLICENSED`、`repository`/`homepage`/`bugs`、`private:false`、`files` 白名单（`dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`）；新增 `LICENSE`（内部专有许可）与 `NOTICE`（16 个直接运行依赖均 MIT，第三方按自身条款）；`npm pack` 实测 **79 项 / 约 152KB 压缩（约 632KB 未压缩）**（T1）。
+* 发布面：`package.json` 增加 `license: UNLICENSED`、`repository`/`homepage`/`bugs`、`private:false`、`files` 白名单（`dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`）；新增 `LICENSE`（内部专有许可）与 `NOTICE`（16 个直接运行依赖均 MIT，第三方按自身条款）；`npm pack` 实测 **61 项 / 约 137KB 压缩 / 约 538KB 未压缩**（实验模块移除后复测；T1 收口时为 79 项 / 约 152KB / 约 632KB）。
 * 发布检查脚本 `scripts/release.mjs`（零依赖）：`--check` 12 项（package.json/version/private/license/files、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态、build）、`--dry-run` 只打印发布步骤；`--strict` 把 dirty 升 FAIL；脚本**绝不执行 `npm publish`**。`package.json` 新增 `release:check`（`--check --skip-build`）与 `prepublishOnly`（`--check`，含 build）（T3）。
 * GitHub Actions CI `.github/workflows/ci.yml`：Node 24.x 矩阵，`npm ci` → build → test → `cli-probe --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录安装冒烟（断言 `dist/src/cli.js`、`--help` 用法输出、`init` exit 0；不跑 live `synaptex check`）；`permissions: contents: read`，无 secrets/publish（T2）。
 * 升级门禁 `eval/kb-qa/gate.mjs`（零依赖）：读 recorded run / `score.mjs` 报告复算 4 项检索门槛（docRecall@5 ≥ max(0.79, baseline−0.02)、sectionRecall@5 ≥0.60、p95 ≤1200ms、负样本 FPR ≤10%，k=5；degraded 只报告、指标缺失 FAIL），支持 `--report`/`--run`/`--baseline`/`--live-checklist`/`--self-test`；2026-12-07 真实报告 4/4 PASS（exit 0），`--self-test` 28/28（T4）。
@@ -116,10 +116,10 @@ M1.4 发布与运维（2026-12-07）：
 
 M1.4：
 
-* `package.json#files` 由 `["dist","profiles","web","README.md","CHANGELOG.md"]` 扩为白名单并排除 `dist/tests`：包清单 137 → **79** 项、压缩 271KB → 约 152KB（编译测试 JS/map 不再入包）。
+* `package.json#files` 由 `["dist","profiles","web","README.md","CHANGELOG.md"]` 扩为白名单并排除 `dist/tests`：包清单 137 → **61** 项、压缩 271KB → 约 137KB（T1 收口时为 79 项 / 约 152KB；实验模块移除后复测；编译测试 JS/map 不再入包）。
 * `package.json#private` 由 `true` 改为 `false`，允许发内网 registry（本地仍只 dry-run；发布须人工）。
 * `package.json#scripts` 新增 `release:check`、`prepublishOnly`；`npm run build`/`npm test`/版本号未改。
-* `npm test` 370/370（29 个测试文件；M1.4 新增 19 例：`index-backup` 7 + `http-stats` 12；其中 http-stats 12 例含审查修复轮补充的 byScopes 归一化用例）。
+* `npm test` 361/361（25 个测试文件；M1.4 新增 19 例：`index-backup` 7 + `http-stats` 12；其中 http-stats 12 例含审查修复轮补充的 byScopes 归一化用例。实验模块移除后 -4 个测试文件 / -9 例，原 370/370（29 个测试文件））。
 
 ### Known limits
 
@@ -134,6 +134,17 @@ M1.4：
 * 迁移备份为文件级快照（与 db 同目录等大）：磁盘不足时启动 fail fast；迁移反复失败会累积多个备份需人工清理；并发打开同一 v1 旧库时 WAL checkpoint busy 会拒绝启动（宁可不启动也不产出坏备份）。回滚为人工步骤（停服务→复制 bak→删 `-wal`/`-shm`→check/检索），未实现自动回滚代码。
 * `/api/stats` 的 `created_at` 无索引：`?since=`/分位数在大日志上为全表扫描；日志长期只增不减的清理策略在 M1.4 范围外。结构化日志只覆盖 HTTP 入口，CLI `search`/`answer` 未加 JSON 行；query 按 UTF-16 code unit 截断 120 字符。
 * gate 只判检索门槛：答案质量、citation 支持率、迁移计数是 `--live-checklist` 人工项，脚本无法阻止绕过（仍可手动 publish）。
+
+### Removed
+
+Engram 实验移除（2026-12-07，`b3b1b01` 之后）：
+
+* 删除 `src/graph/`（Engram 图构建/信号/存储）与 `src/units/`（unit staging、rule/LLM 提纯、unit rerank 信号）；检索不再有 unit/graph 加成分支（`src/gateway.ts` 去掉 `unitBoosts`/`graphBoosts`/`mergeBoosts`，`src/kb/section.ts` 去掉 `rankSections` 的 `boosts` 参数与 `sectionKey`）。
+* 删除 CLI `synaptex graph build`、`synaptex extract`、`synaptex units list|activate|reject` 与 `package.json` 的 `extract`/`units` scripts；`buildGateway(...)` 不再接收 units/graph，`start`/`search`/`answer`/`mcp`/`check` 不再打开/打印 units/graph。
+* 删除配置 `gateway.unitWeight` / `gateway.graphWeight`（`src/config.ts`、`src/types.ts`）与其注释。
+* 删除测试 `tests/graph.test.ts`、`tests/units.test.ts`、`tests/llm-extractor.test.ts`、`tests/unit-signals.test.ts`；删除评测适配器 `eval/kb-qa/adapters/graph-embedding.mjs`、`product-graph-*` / `product-units-*` 报告与 `eval/kb-qa/final-conclusion-2026-12-04.md`；`eval/kb-qa/systems.json` 去掉 `gateway-full`/`gateway-no-tools`/`engram-only` 与 `unit` resultKind。
+* 文档同步清理 Engram/units 引用；历史设计文档（`docs/engram-memory-design.md`、`docs/dev/*.snapshot.md`）仅保留在 git 历史，`0.1.0` 已发版段不重写。
+* 门禁：`npm test` 370/370（29 个测试文件）→ **361/361（25 个测试文件）**；`npm pack` 79 项 / 约 152KB → **61 项 / 约 137KB 压缩**。
 
 ## 0.1.0 (2026-12-05)
 

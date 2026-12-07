@@ -8,8 +8,8 @@
  *   3) 用文档分 + 查询/标题/正文的词面覆盖做 section 级重排；
  *   4) 每篇文档最多取 2 个 section，输出 top-k section 指针（granularity=section）。
  *
- * 这是为了先回答“章节级指针 + 轻量融合能否超过 baseline docRecall”，
- * 不是最终 Engram 图实现；full/no-tools/engram-only 会在后续版本接入。
+ * 这是为了先回答“章节级指针 + 轻量融合能否超过 baseline docRecall”。
+ * no-graph 基线（Engram 实验已移除）。
  *
  * 用法（仓库根目录）：
  *   node eval/kb-qa/adapters/gateway.mjs --mode no-graph \

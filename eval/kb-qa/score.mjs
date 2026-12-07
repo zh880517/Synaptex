@@ -11,7 +11,7 @@
  *      （heading 忽略）；section 按 uri+heading 精确匹配，kb 结果缺非空 heading 不算
  *      命中并告警。docRecall@k 对所有粒度都可算（baseline doc vs gateway section 的
  *      公平对比口径），sectionRecall@k 只对 section 粒度 run 有意义。
- *   2) precision@k 只统计 KB 指针：命中 KB 指针 / 返回 KB 指针，unit/tool 不进分母。
+ *   2) precision@k 只统计 KB 指针：命中 KB 指针 / 返回 KB 指针，非 kb 结果不进分母。
  *   3) 负样本排除 degraded：只有非 degraded 负样本参与 FP 率；degraded 计入
  *      negativeUnscored，不算正确弃权。
  *   4) acceptable 不再按满额 recall：区分 expected-only / acceptable-inclusive /
@@ -68,7 +68,7 @@ const DEFINITIONS = {
     'weighted recall：每个 query 取命中的 expected/acceptable 标签的最大权重（expected 固定 1.0，acceptable 取标注 0.5/0.6/0.8，缺失默认 0.5），上限 1.0；无命中记 0。acceptable 只提供部分分，不再按满额 recall 计。',
   mrr: '第一个 expected 命中结果的倒数排名均值；无 expected 命中时取第一个 acceptable（兜底）；都未命中记 0；负样本/无标签不计。',
   precision:
-    'precision@k = 命中 KB 指针数 / 返回 KB 指针数（仅 kind=kb；unit/tool 不计入分母；负样本不参与，由 negativeFpRate 考察）；无 KB 指针返回时该 query 记不适用（—）。',
+    'precision@k = 命中 KB 指针数 / 返回 KB 指针数（仅 kind=kb；非 kb 结果不计入分母；负样本不参与，由 negativeFpRate 考察）；无 KB 指针返回时该 query 记不适用（—）。',
   negativeFp:
     '仅统计 degraded=false 的负样本：results 非空=FP，空=正确弃权；degraded 的负样本计入 negativeUnscored、不进分母，不算正确弃权。FP 率 = FP / 非 degraded 负样本数。',
   efficiency:

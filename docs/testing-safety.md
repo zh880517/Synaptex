@@ -74,8 +74,7 @@ try {
 
 ### 2. 迁移既有测试
 
-7 个测试文件（`answer` / `graph` / `index` / `index-sources` / `prompt` / `sources` / `units`）的
-`mkdtempSync(...)` 改为 `makeTempDir(...)`，`rmSync(...)` 改为 `cleanupTempDir(...)`；测试语义不变。
+当时 7 个测试文件的 `mkdtempSync(...)` 改为 `makeTempDir(...)`，`rmSync(...)` 改为 `cleanupTempDir(...)`；测试语义不变。
 
 ### 3. 安全 CLI 探针：`scripts/cli-probe.mjs`
 

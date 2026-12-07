@@ -284,25 +284,6 @@ export class IndexStore implements SectionStore {
     }));
   }
 
-  /** 全量 section 列表（KB 提纯 staging 用）。 */
-  listSections(limit?: number): KbSection[] {
-    const sql = 'SELECT uri, heading, level, text FROM sections ORDER BY uri, ord';
-    const rows = (limit === undefined
-      ? this.db.prepare(sql).all()
-      : this.db.prepare(`${sql} LIMIT ?`).all(Math.max(0, Math.floor(limit)))) as Array<{
-        uri: string;
-        heading: string;
-        level: number;
-        text: string;
-      }>;
-    return rows.map((row) => ({
-      uri: row.uri,
-      heading: row.heading,
-      level: Number(row.level),
-      text: row.text,
-    }));
-  }
-
   getDocument(uri: string): DocumentRecord | null {
     const row = this.db.prepare(
       'SELECT content_hash, content, mod_time, size, source_id, project FROM documents WHERE uri = ?',

@@ -74,10 +74,6 @@ export interface GatewayConfig {
   bodyBonus: number;
   existenceCoverage: number;
   minLexical: number;
-  /** active unit 对 source section 的重排加权；缺省 0.15。 */
-  unitWeight?: number;
-  /** active unit 图扩散对 source section 的加权；缺省 0.15。 */
-  graphWeight?: number;
   /** global source 最终分数权重；缺省 0.9。 */
   globalWeight?: number;
   /** global source 最多保留条数；缺省 2。 */

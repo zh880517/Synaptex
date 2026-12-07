@@ -23,10 +23,6 @@ const DEFAULT_GATEWAY: GatewayConfig = {
   bodyBonus: 0.03,
   existenceCoverage: 0.8,
   minLexical: 0,
-  // 实测 unit rerank 未显示稳定增益（见 eval 报告），默认关闭；需要时显式调大。
-  unitWeight: 0,
-  // 实测图扩散在 80 条上拖低 sectionRecall/MRR，默认关闭；graph build 后可显式开启实验。
-  graphWeight: 0,
   // global source 最终分数权重（0.9 ≈ 10% 影响）；只在多 source 检索生效。
   globalWeight: 0.9,
   // global source 最多保留条数；project source 不限。

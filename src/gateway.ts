@@ -1,7 +1,5 @@
 import { distillAnswer, type AnswerSection } from './answer/distill.js';
-import { computeUnitBoosts, type UnitSignalSource } from './units/signals.js';
 import { parseSections, rankSections } from './kb/section.js';
-import type { GraphSignalSource } from './graph/signals.js';
 import type {
   GatewayConfig,
   GatewayRunner,
@@ -37,8 +35,6 @@ export interface GatewayOptions {
   defaultProject?: string;
   config: GatewayConfig;
   sections?: SectionStore;
-  units?: UnitSignalSource;
-  graph?: GraphSignalSource;
 }
 
 const DEFAULT_CANDIDATE_LIMIT = 20;
@@ -64,8 +60,6 @@ export class Gateway implements GatewayRunner {
   private readonly defaultProject: string | undefined;
   private readonly config: GatewayConfig;
   private readonly sections: SectionStore | undefined;
-  private readonly units: UnitSignalSource | undefined;
-  private readonly graph: GraphSignalSource | undefined;
 
   constructor(options: GatewayOptions) {
     if (!options || !options.config) throw new Error('Gateway 需要 config');
@@ -83,8 +77,6 @@ export class Gateway implements GatewayRunner {
     this.defaultProject = options.defaultProject;
     this.config = options.config;
     this.sections = options.sections;
-    this.units = options.units;
-    this.graph = options.graph;
   }
 
   async search(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse> {
@@ -164,18 +156,12 @@ export class Gateway implements GatewayRunner {
       // 5) 多 source 先 over-fetch（global quota 过滤后还要够 topK），再限额取前 topK。
       const requestedTopK = positiveInt(topK ?? this.config.topK, positiveInt(this.config.topK, 5));
       const rankLimit = single ? requestedTopK : Math.min(OVERFETCH_CAP, requestedTopK * OVERFETCH_MULTIPLIER);
-      const unitBoosts = this.units
-        ? computeUnitBoosts(trimmed, this.units.listActive(), this.config.unitWeight ?? 0)
-        : undefined;
-      const graphBoosts = this.graph ? this.graph.computeBoosts(trimmed) : undefined;
-      const boosts = mergeBoosts(unitBoosts, graphBoosts);
       const ranked = rankSections(
         trimmed,
         docs,
         this.config,
         rankLimit,
         this.sections ? (uri) => this.sections!.getSections(uri) : undefined,
-        boosts,
       );
       const results = single
         ? legacyHits(ranked)
@@ -352,19 +338,6 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   });
-}
-
-function mergeBoosts(
-  first: ReadonlyMap<string, number> | undefined,
-  second: ReadonlyMap<string, number> | undefined,
-): ReadonlyMap<string, number> | undefined {
-  if (!first && !second) return undefined;
-  const merged = new Map<string, number>();
-  for (const map of [first, second]) {
-    if (!map) continue;
-    for (const [key, value] of map) merged.set(key, (merged.get(key) ?? 0) + value);
-  }
-  return merged;
 }
 
 function buildAnswer(

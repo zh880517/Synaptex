@@ -11,14 +11,13 @@
 * `fragments/flow.jsonl` / `config.jsonl` / `show-infra.jsonl`：新增 60 条的来源分片（合并后保留，便于追溯）。
 * `kb-manifest.jsonl`：KB 快照清单（205 entries / 197 files / 8 dirs），由 `scripts/kb-manifest.mjs` 生成。
 * `dataset.json`：数据集版本、KB 快照 hash、类型配额、评分口径。
-* `systems.json`：五套对比系统 + 运行输出契约 + 评分命令。
+* `systems.json`：两套对比系统 + 运行输出契约 + 评分命令。
 * `adapters/openviking-baseline.mjs`：baseline-kb 适配器（OpenViking find，文档级 top-k）。
 * `adapters/gateway.mjs`：评测用 no-graph 原型（top-20 + section 重排 + 存在性 gate）。
 * `adapters/product-gateway.mjs`：启动真实 `synaptex start` 的产品级检索评测适配器。
 * `adapters/llm-answer.mjs`：top-K section + LLM 最小答案实验。
 * `adapters/product-answer.mjs`：调真实产品 `/api/answer` 的评测适配器。
 * `adapters/baseline-answer.mjs`：KB 直接 top-5 文档 + LLM 的对照基线（无网关）。
-* `adapters/graph-embedding.mjs`：active units → `text-embedding-3-small` → semantic kNN 图 → 扩散重排实验。
 * `answer-score.mjs` / `judge-answers.mjs`：最小答案的 token 覆盖率与 LLM 语义评审；`answer-score.mjs` 支持 `--queries` 切换扩展集，summary 含 modeCounts / avgLatencyMs / degradedRows；`judge-answers.mjs --details` 输出逐参考点 `coveredIds`（不改变默认输出）。
 * `scripts/answer-visible.mjs`：输入证据可见性（只读 `index.db` 的 sections 表，不联网），按 section 前 N 字计算参考点 2-gram 覆盖率。
 * `score.mjs`：评分脚本（doc/section 双粒度、recall/MRR/precision/negative FP/延迟）。
@@ -55,9 +54,8 @@
 
 运行：`runs/gateway-no-graph/2026-12-04-5de72c4-v6.jsonl`
 报告：`reports/gateway-no-graph-v6-2026-12-04.md` / `.json`
-最终结论：`final-conclusion-2026-12-04.md`
 
-做法：OpenViking `find` 取 top-20（`read_content=true`）→ 按 `##/###` 切 section → 文档分 + 标题/正文词面覆盖重排 → 每篇文档最多 2 个 section → top-5 section 指针；对“KB 是否记录 X”类存在性问题增加 answerability gate（某 section 覆盖问题主体 ≥0.8，否则弃权）。没有 Engram 图、没有记忆工具联邦。
+做法：OpenViking `find` 取 top-20（`read_content=true`）→ 按 `##/###` 切 section → 文档分 + 标题/正文词面覆盖重排 → 每篇文档最多 2 个 section → top-5 section 指针；对“KB 是否记录 X”类存在性问题增加 answerability gate（某 section 覆盖问题主体 ≥0.8，否则弃权）。no-graph 基线（图扩散实验已移除），无记忆工具联邦。
 
 | 指标 | gateway-no-graph v6 | baseline | 门槛 |
 | :--- | ---: | ---: | ---: |
@@ -75,29 +73,18 @@
 
 **结论**：
 
-* 仅“多取候选 + 章节重排 + 存在性验证”就把 docRecall 从 0.662 提到 0.811，sectionRecall 0.622，负样本 FP 0；**本次 pilot 没有证明 Engram 图必要**。
-* 收益主要来自“候选 + 章节重排 + answerability”，不是图扩散；按“先证明再实现”，M0 应先做 no-graph 版，Engram 图留作后续研究项。
+* 仅“多取候选 + 章节重排 + 存在性验证”就把 docRecall 从 0.662 提到 0.811，sectionRecall 0.622，负样本 FP 0（no-graph 基线；图扩散实验已移除）。
+* 收益主要来自“候选 + 章节重排 + answerability”，不是图扩散。
 * existence gate 目前只覆盖“KB 是否记录/支持…”形式；通用无答案拒答仍未实现，0% FP 不能外推。
 * 记忆工具联邦未进本轮；先做稳 KB 单源。
 
 ## 产品 gateway 验证（2026-12-04）
 
-`adapters/product-gateway.mjs` 启动真实 `synaptex start`（产品代码：索引 + active units + OpenViking 候选 + 章节重排），逐条打 `/api/search`；用于确认产品实现与评测原型一致，并验证 unit rerank。
+`adapters/product-gateway.mjs` 启动真实 `synaptex start`（产品代码：索引 + OpenViking 候选 + 章节重排），逐条打 `/api/search`；用于确认产品实现与评测原型一致。
 
 | 配置 | docRecall@5 | sectionRecall@5 | MRR | p95 |
 | :--- | ---: | ---: | ---: | ---: |
-| product-base（无 units） | 0.811 | 0.622 | 0.566 | 955ms |
-| 108 units，unitWeight=0.03 | 0.824 | 0.635 | 0.573 | 712ms |
-| 375 units，unitWeight=0.02/0.03/0.05 | 0.811 | 0.622 | 0.559/0.561/0.550 | — |
-
-* 108 units 的增益只来自 1 条 query（kbq-0056），噪声级；375 units 无 recall 增益且 MRR 略降。
-* **结论：unit rerank 当前无稳定收益，产品默认 `gateway.unitWeight=0`（关闭）**；unit 保留在 staging 做质量实验。
-
-## Engram 图验证（2026-12-04）
-
-* 词面图：375 units / 3846 edges；graphWeight=0.02 时 docRecall 0.838，但 sectionRecall 0.595、MRR 0.551。
-* embedding 图：`text-embedding-3-small` 建 semantic kNN 边，graphWeight=0.02 时 docRecall 0.851，但 sectionRecall 0.595、MRR 0.537。
-* 两者都未超过 base（0.811/0.622/0.566）；结论：**图扩散无检索增益，默认 `graphWeight=0`**。
+| product-base | 0.811 | 0.622 | 0.566 | 955ms |
 
 ## 最小答案验证（2026-12-04）
 
