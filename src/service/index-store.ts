@@ -1,6 +1,9 @@
 /**
  * `<dataDir>/index.db` 的唯一路径与打开逻辑（原 `src/cli.ts` 私有 helper）。
  * 显式接收 dir，便于服务组装与测试注入临时目录；不读 env、不落盘。
+ *
+ * T4 起服务层用 `createIndexHandle()`：启动时**不建库**（无库仍 `索引: 未构建`），
+ * 只有 `POST /api/index/rebuild` 真正重建时才 `ensure()`；热应用不改 index.db。
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -15,4 +18,49 @@ export function openIndex(dir: string): IndexStore | undefined {
   const file = indexPath(dir);
   if (!existsSync(file)) return undefined;
   return new IndexStore(file);
+}
+
+/**
+ * `<dataDir>/index.db` 的懒打开句柄：启动时可能不存在（**不创建文件**），重建时才 `ensure()`。
+ * `current()` 会识别「文件后来出现」（另一个进程建了库 / 本进程重建），不缓存「不存在」。
+ */
+export interface IndexStoreHandle {
+  readonly dir: string;
+  readonly file: string;
+  /** 当前已打开的 store；文件不存在 → undefined（**不创建**）。 */
+  current(): IndexStore | undefined;
+  /** 打开或创建（幂等、同步）；失败原样抛。 */
+  ensure(): IndexStore;
+  /** 关闭并复位（可重复调用；close 时用）。 */
+  close(): void;
+}
+
+/** 创建懒打开句柄；同一 handle 只持有一个打开的 `IndexStore`（重复 `current()` 不重开）。 */
+export function createIndexHandle(dir: string): IndexStoreHandle {
+  const resolved = path.resolve(dir);
+  const file = indexPath(resolved);
+  let store: IndexStore | undefined;
+
+  const open = (): IndexStore => {
+    if (store === undefined) store = new IndexStore(file);
+    return store;
+  };
+
+  return {
+    dir: resolved,
+    file,
+    current() {
+      if (store !== undefined) return store;
+      if (!existsSync(file)) return undefined;
+      return open();
+    },
+    ensure() {
+      return open();
+    },
+    close() {
+      const current = store;
+      store = undefined;
+      current?.close();
+    },
+  };
 }

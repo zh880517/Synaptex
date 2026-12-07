@@ -234,6 +234,9 @@ flowchart TD
 * 变更确认用 `sha256`；内容没变但 mtime 变了也不会重复写。
 * 单篇失败只记录、不中断整批；删除是“本次清单里不存在的 uri”，sections 级联删除。
 * 首次全量约 1~2 分钟（197 docs / 2252 sections）；二次增量通常 <1s。
+* 多 source 的**同一实现**同时服务 CLI `index` 与管理页「重建索引」：`rebuildIndexForSources()`
+  （`src/index/build.ts:237-336`）逐 source 串行调 `buildIndex`、累加 totals、只有全成功才 prune
+  （`deleteSourcesNotIn`）；CLI 只保留旧文案与退出码，见 §16.5。
 
 ### 5.2 检索
 
@@ -527,11 +530,11 @@ codegraph explore "answer service fallback"
 
 派生与校验：
 
-* `resolveSources(config)`：`sources` 非空 → 校验后使用；未提供/`[]` → 由 `openviking` 派生单 `default` source（`scope:'project'`、`enabled:true`），旧配置行为不变（`src/config.ts:93-111`）。
-* `validateSources`：id 唯一；`(baseUrl,kbUri)` 唯一（baseUrl 去尾斜杠后比较）；id/baseUrl/kbUri/project 非空；scope 枚举；`enabled` 缺省 `true`、非布尔抛错（`src/config.ts:114-140`）。
-* `resolveDefaultProject`：显式 `defaultProject` → 旧 `openviking.project`（仅当匹配 enabled project source）→ 首个 enabled project source；显式值不匹配任何 enabled project source 抛错；只有 global source 时返回 `undefined` + warning（`src/config.ts:153-181`）。`loadConfig` 在加载期执行它做 fail fast（`src/config.ts:234-248`）。
-* 非法 shape（`sources` 非数组、`defaultProject` 非字符串）在 merge 前抛错（`src/config.ts:238-243`）；`enabled:null` 等元素级非法值由 `validateSources` 抛错（`src/config.ts:128-129`）。
-* `synaptex init` 仍只写 `openviking`（`src/config.ts:259-270`）；用户添加 `sources` 后旧字段作为兼容/缺省。
+* `resolveSources(config)`：`sources` 非空 → 校验后使用；未提供/`[]` → 由 `openviking` 派生单 `default` source（`scope:'project'`、`enabled:true`），旧配置行为不变（`src/config.ts:132-150`）。
+* `validateSources`：id 唯一；`(baseUrl,kbUri)` 唯一（baseUrl 去尾斜杠后比较）；id/baseUrl/kbUri/project 非空；scope 枚举；`enabled` 缺省 `true`、非布尔抛错；**baseUrl 禁止 userinfo 凭据**（T4 闭合 F-6，见 §16.2）（`src/config.ts:153-183`）。
+* `resolveDefaultProject`：显式 `defaultProject` → 旧 `openviking.project`（仅当匹配 enabled project source）→ 首个 enabled project source；显式值不匹配任何 enabled project source 抛错；只有 global source 时返回 `undefined` + warning（`src/config.ts:366-395`）。`loadConfig` 在加载期执行它做 fail fast（`src/config.ts:790-794`）。
+* 非法 shape（`sources` 非数组、`defaultProject` 非字符串）在 merge 前抛错（`src/config.ts:771-777`）；`enabled:null` 等元素级非法值由 `validateSources` 抛错（`src/config.ts:167-169`）。
+* `synaptex init` 仍只写 `openviking`（`src/config.ts:817-827`）；用户添加 `sources` 后旧字段作为兼容/缺省。
 
 Gateway 构造时 `client` 与 `sources` 严格二选一：都给、都不给、`sources: []` 均抛错（`src/gateway.ts:70-88`）；运行期 `KbSource` 结构见 `src/types.ts:28-34`。
 
@@ -545,7 +548,7 @@ Gateway 构造时 `client` 与 `sources` 严格二选一：都给、都不给、
 * 写路径：`upsertDocument(..., sourceId='default', project='')`（`src/index/store.ts:319-350`）；`touchOwnership(uri, sourceId, project)` 只改归属、不重读正文（`src/index/store.ts:356-361`）；`buildIndex` 的 skip 分支在归属不一致时用它接管（`src/index/build.ts:74-90, 113-122`）。
 * 读/删路径：`listDocumentUris(sourceId?)`（`src/index/store.ts:363-370`）；`deleteMissing(present, sourceId?)` 只清本 source（`:373-385`）；`deleteSourcesNotIn(ids)` 全部 source 成功后才 prune，空列表 no-op 防误清空（`:388-400`）；`countsBySource()` 按 `source_id` 分组（`:409-424`）。
 * `buildIndex`：options 增加 `sourceId/project`，结果 `documents/sections` 改为本 source 计数（`src/index/build.ts:6-28, 104-108`）；`deleteMissing` 按 source（`:105`）。
-* CLI `index`：遍历 enabled source，每 source 独立 client（`src/cli.ts:258-340`；`buildClientForSource` 见 `:70-73`）；全部成功才 `deleteSourcesNotIn`（`:331-335`）；任一失败 exit 1 且不 prune（`:327-330`）；无 enabled source exit 1（`:263-266`）。单 source 成功输出与 M1.1 逐字一致，多 source 逐 source 打印（`:270-277, 311-325`）。
+* CLI `index`：**逐 source 构建循环自 T4 起在 `rebuildIndexForSources`**（`src/index/build.ts:237-336`，CLI 与服务端 `POST /api/index/rebuild` 共用）；`src/cli.ts:91-163` 只保留前置检查（无 enabled source exit 1）、旧文案与退出码；全部成功才 `deleteSourcesNotIn`、任一失败 exit 1 且不 prune（`src/index/build.ts:305-323`）。单 source 成功输出与 M1.1 逐字一致，多 source 逐 source 打印（golden 见 `tests/sources-settings-cli.test.ts`）。
 
 ### 10.3 Gateway：多 source 扇出
 
@@ -918,3 +921,96 @@ userinfo，截断 300）。
 | R1 | `openai-completions` 对真实网关的兼容性未验证（旧静态 profile 用 `openai-responses`） | 手工验收第一步即"保存 → 测试连接 → 发一次真实 answer"；若网关只认 `max_tokens`，渲染器加 `compat.maxTokensField` 即可（不改 UI） |
 | R3 | 注入 env 的 key 对 DSH 插件/MCP 子进程可见 | 记录在案；`clearKey`/`close()` 精确撤销；Phase 2 走 DSH 凭据库 |
 | R4 | `beforePersist` 与 config 落盘之间若有并发首次 answer，旧 runtime 会按新 profile 启动 | profile 写在 `beforePersist` 最后一步，窗口最小；下次 apply/重启自愈 |
+
+## 16. M2 T4 OpenViking 源配置（2026-12-07）
+
+把「单源/多源存储 → 字段级校验 → 测试连接 → 热应用 → 按 source 重建索引」接成一条链。HTTP 路由归 T5（§16.5 是契约表），本段描述服务层实现。
+
+### 16.1 模块与职责
+
+| 文件 | 职责 | 禁止 |
+| :--- | :--- | :--- |
+| `src/settings/sources-validate.ts` | 纯校验/归一化：`checkBaseUrl`（可解析 + http(s) + 无 userinfo）、`normalizeSourceEntry`、`validateSourceList`（逐条 collect-all 后交 `validateSources` 终判）、`projectChoices` | 复制唯一性规则（id/endpoint 重复只有 `config.ts` 一份实现） |
+| `src/settings/sources.ts` | 门面 `view/save/test/rebuild` + `requiresIndexRebuild` + 重建互斥（`EBUSY`）+ `SourcesRebuildError` | 自己写 config.json（只经 T2 `settings.apply`）、自己拉 OpenViking 文档（只经 `rebuildIndexForSources`） |
+| `src/kb/openviking.ts` | `createOpenVikingClient(source)`（**唯一** client 构造点）+ `probeOpenVikingSource`（`/health` + `fs/ls`，总超时、可读错误、脱敏） | 探针里写盘/读 env |
+| `src/index/build.ts` | `isMultiSourceRun` + `rebuildIndexForSources`（**唯一**逐 source 构建/聚合/prune 实现） | CLI 或 HTTP 各写一份循环 |
+| `src/service/index-store.ts` | `IndexStoreHandle`（`current`/`ensure`/`close`）：启动不建库，重建才 `ensure()` | 启动期创建 index.db |
+| `src/service/service.ts` | 接线：`sections` getter、`ServiceHandle.sources/index`、快照按 store 身份失效 | 第二个装配路径 |
+
+### 16.2 存储形态与单↔多切换
+
+| mode | PUT 写入 | 磁盘结果 | 为什么 |
+| :--- | :--- | :--- | :--- |
+| `single` | `openviking.{baseUrl,kbUri,project}` + `sources:null` + `defaultProject:null` | 只有 `openviking.*`；`sources`/`defaultProject` 键被 `mergeDocument` 删除 | 残留 `defaultProject` 与新派生源 project 不匹配会让 `parseConfig` 直接抛错（保存后配置非法） |
+| `multi` | `sources[]` 整段替换 + 可选 `defaultProject`（`null`/省略 = 删键） | `sources[]` + 可选 `defaultProject`；**`openviking` 原值保留** | `mergeConfig` 每次都用缺省值物化 `openviking`，删键只会造成「文件没有、视图有」的漂移；它同时是 multi→single 的回退目标 |
+
+* 视图 `mode` 判定 = `Array.isArray(config.sources) && length > 0`；CLI 的 `multi` 判定 = `sources.length > 1`（含 disabled）。**这是两个概念**：单元素 `sources[]` 存储上是 multi、CLI 输出上仍是单源文案（§16.5 R7）。
+* 校验三层：① 服务预检（字段级 collect-all，`EINVALID`）→ ② `parseConfig` 终判（id/endpoint 唯一、scope 枚举、`defaultProject` 匹配、userinfo）→ ③ 装配兜底（`assembleComponents` 抛错被 hot-apply 包成 `EBUILD`，**不落盘**）。
+* **F-6 闭合**：`validateSources` 内新增 `assertUrlHasNoCredentials(baseUrl, 'sources[i].baseUrl')`（`src/config.ts:160-163`），因此 `loadConfig`（启动）与写路径都拒绝多源 URL 里的 userinfo；错误消息只给半脱敏 `协议//***@host`。这是升级期唯一可能的破坏性收紧（旧配置带凭据会在启动/保存时报错）。
+
+### 16.3 热应用与索引可见性
+
+保存路径复用 T2 事务（不存在第二套热应用）：
+
+```
+preflight（sources-validate）→ patch
+  → settings.apply(patch, {reason:'sources'})
+      → build = assembleComponents(next)   // 用新 sources 重建 Gateway（唯一装配点）
+      → beforeSwap：读前复核 → 备份 → 原子写 → 读回校验
+      → swap → dispose 旧件（失败回滚保留旧 gateway）
+  → requiresIndexRebuild = !noop && indexShapeChanged(prev, next)
+```
+
+* `requiresIndexRebuild` 真值表（`indexShapeChanged`）：新增/删除/id 变更/`baseUrl`/`kbUri`/`project` 变更/`enabled false→true` → `true`；`enabled true→false`、`scope`、`defaultProject`、`noop` → `false`（行保留，只是不再被查询）。
+* **保存不碰 index.db**：`buildGateway` 只构造 client、不联网；连通性由显式「测试连接」负责。
+* 索引可见性（`ServiceHandle.index` 是懒打开句柄）：
+
+| 场景 | 检索 | 章节富化（`SectionStore`） | `/api/index/status` |
+| :--- | :--- | :--- | :--- |
+| 启动时已有 index.db | 正常 | 正常 | 正常 |
+| 启动时无库，本次重建**新建**库 | 正常（走在线） | ❌ 需下一次热应用/重启（`sectionsBound=false`） | ✅ 立即 `built:true`（快照失效键含 store 身份） |
+| 启动时已有库，本次重建更新内容 | 正常 | ✅ 立即读到新内容（同一 store 实例） |
+
+* `deps.sections` 是 **getter**：每次 `assembleComponents` 求值「当前已打开的库」，所以下一次热应用就能把新建的库带进句柄。不复用 live 代理：`buildAnswerService` 用 `if (!sections)` 判定 answer 是否开启、`Gateway.fillMissingContent` 用 `if (!this.sections)` 判定是否补读，永远为真的代理会同时改掉这两个既有行为。
+
+### 16.4 重建语义
+
+* **增量**：`buildIndex` 本身是增量（`modTime+size` 预筛 → `sha256` 复核 → `upsertDocument` → `deleteMissing`）。「全量重建」本期无独立开关（重复调用等价）；强制重读属 Phase 2。
+* **prune 条件**（唯一破坏性操作）：
+
+| 条件 | prune | 效果 |
+| :--- | :--- | :--- |
+| 全部 source 成功 且 无文档失败 且 `prune!==false` | `done` | `deleteSourcesNotIn(全部已配置 id)`（含 disabled） |
+| 任一 source 顶层失败 或 `totals.failed>0` | `skipped-failures` | 不清理（CLI 同时 exit 1） |
+| 局部重建（`only:[id]` → `prune:false`） | `skipped-requested` | 不做全局清理 |
+
+* **失败不做事务级回滚**：每个文档一个事务，失败后库里是**部分更新**状态，重跑即自愈；重建的破坏面被限制在 prune 一步，而 prune 只在全成功时执行 —— 这就是「失败不 prune」的全部含义。
+* **并发**：进程内互斥（第二个 `rebuild` 立刻 `EBUSY`，不排队）；跨进程（服务 + CLI `index` 同时跑）由 SQLite `busy_timeout=5000` 兜底，错误映射成可读 `EINDEX`（提示`不要并行运行 synaptex index`）。
+* **同步执行**：一次请求跑完整个重建（Phase 1 接受；页面建议超时 ≥120s），`onProgress` 只用于服务日志，回调异常被吞掉不中断整批。
+* **测试连接**：`GET /health` → `GET /api/v1/fs/ls?uri=<kbUri>&recursive=false&simple=false&limit=1`，两步共用总超时（缺省 5s）；返回 `{ok,latencyMs,baseUrl(=origin),kbUri,kbReachable,health?,error?}`。**不提供 documents 计数**：`fs/ls` 是分页的，单页无法给诚实总数，文档数一律取 `countsBySource()`（不编造数字）。
+
+### 16.5 T5 契约表（路由由 T5 实现，T4 只定形状）
+
+| # | 方法与路径 | 请求 | 成功 | 错误 |
+| :- | :--- | :--- | :--- | :--- |
+| 1 | `GET /api/settings/sources` | — | 200 `SourcesView` = `{mode, openviking, sources, defaultProject?, index:{built,total,bySource}, digest, warnings}` | 500 `EAPPLY`（服务未装配） |
+| 2 | `PUT /api/settings/sources` | `SourcesSaveInput` = `{mode, openviking?, sources?, defaultProject?, expectedDigest?}` | 200 `SourcesSaveResult` = `{applied,noop,changed,diff,digest,disposeTimedOut,requiresIndexRebuild,view}` | 400 `EINVALID`+fields；409 `ECONFLICT`；500 `EBUILD`/`EAPPLY`/`EWRITE`/`EBACKUP` |
+| 3 | `POST /api/settings/sources/test` | `{source:{baseUrl,kbUri}}` 或 `{sourceId}`，`timeoutMs?` | 200 `SourcesTestResult`；**连接失败也是 200** + `ok:false` | 400 `EINVALID`（字段非法/二选一/`sourceId` 不存在） |
+| 4 | `POST /api/index/rebuild` | `{sourceId?}` | 200 `SourcesRebuildResult`；**per-source 失败仍 200** + `ok:false` + `errors[]` | 400 `EINVALID`（`sourceId` 未知/未启用、无 enabled source）；409 `{code:'EBUSY'}`；500 `{code:'EINDEX'}` |
+
+* `view.digest` ↔ `PUT.expectedDigest` 乐观锁：409 时提示「配置已被其它页面/进程修改，请刷新」。
+* `PUT` 是**整段语义**：`sources[]` 全量提交；`defaultProject:null`/省略 = 删除该键。
+* `view.openviking.baseUrl`/`view.sources[].baseUrl` 已脱敏（出现 `***` 说明宿主注入了非法配置，保存会 400 并提示重填，不要原样回传）。
+* `created && !sectionsVisible` → 提示「索引已写入，章节富化将在下次保存配置或重启后生效」。
+* 本任务**不新增** `/api/settings/overview`、`/api/sessions`、`/api/shutdown`（T5 其它行）。
+
+### 16.6 已知限制
+
+| # | 限制 | 影响/处置 |
+| :-- | :--- | :--- |
+| L1 | 启动时无库、重建新建库后，章节富化要等下一次热应用/重启 | 返回体 `created`/`sectionsVisible` 如实标注；不引入 live 代理（会改 answer 开关与补读行为） |
+| L2 | 视图 `mode`（`sources.length>0`）与 CLI `multi`（`>1`）是两个判定 | 单元素 `sources[]` 在 CLI 输出上仍单源；文档并列表述，不合并 |
+| L3 | 不支持强制全量重建/单文档重建/重建历史 | Phase 2 高级操作 |
+| L4 | 重建期间不要并行跑 `synaptex index` | `SQLITE_BUSY` 映射成可读 `EINDEX` |
+| L5 | 改 `id` 会让旧行变孤儿（`index.bySource[].configured=false`） | `requiresIndexRebuild:true`；一次成功重建即 prune |
+| L6 | 索引远端鉴权（source 级 headers/apiKeyEnv）不支持 | 本期至少禁止 URL userinfo（F-6），够用即可 |

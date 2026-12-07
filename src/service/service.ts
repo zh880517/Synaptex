@@ -29,6 +29,8 @@ import { createSettingsService } from '../settings/service.js';
 import { createSlot } from '../settings/hot-apply.js';
 import type { HotApplyComponents } from '../settings/hot-apply.js';
 import type { SettingsService } from '../settings/service.js';
+import { createSourcesSettings } from '../settings/sources.js';
+import type { SourcesSettings } from '../settings/sources.js';
 import type { AppConfig, GatewayRunner } from '../types.js';
 import {
   assembleComponents,
@@ -40,7 +42,8 @@ import {
 import { formatServiceUrl, isLoopbackHost } from './endpoint.js';
 import { ServiceStartError } from './errors.js';
 import { logFederationBanner } from './federated.js';
-import { openIndex } from './index-store.js';
+import { createIndexHandle } from './index-store.js';
+import type { IndexStoreHandle } from './index-store.js';
 import type { IndexStore } from '../index/store.js';
 import { acquireInstanceLock } from './instance-lock.js';
 import type { InstanceLock } from './instance-lock.js';
@@ -91,6 +94,10 @@ export interface ServiceHandle {
   readonly settings: SettingsService<ServiceHandles>;
   /** LLM 设置门面（T5 的 `/api/settings/llm*` 直接用，见交付报告的契约表）。 */
   readonly llm: LlmSettings;
+  /** OpenViking 源设置门面（T5 的 `/api/settings/sources*` + `/api/index/rebuild` 直接用）。 */
+  readonly sources: SourcesSettings;
+  /** `<dataDir>/index.db` 的懒打开句柄（**只读视图**用；重建经 `sources.rebuild()`）。 */
+  readonly index: IndexStoreHandle;
   /** HTTP → answer/DSH → index → memoryTools → 锁；幂等（缓存同一 Promise），不抛。 */
   close(): Promise<void>;
 }
@@ -236,10 +243,11 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   });
 
   let server: Server | undefined;
-  let index: IndexStore | undefined;
+  let index: IndexStoreHandle | undefined;
   let slot: HotApplyComponents<ServiceHandles> | undefined;
   let settings: SettingsService<ServiceHandles> | undefined;
   let llmSettings: LlmSettings | undefined;
+  let sourcesSettings: SourcesSettings | undefined;
   /** close() 时撤销 env 里的密钥注入。 */
   let clearInjectedKey: (() => void) | undefined;
 
@@ -308,7 +316,8 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   const close = (): Promise<void> => (closing ??= doClose());
 
   try {
-    index = openIndex(dir);
+    // 懒打开句柄：启动时**不建库**（无库仍打印「索引: 未构建」）；重建时才 ensure()。
+    index = createIndexHandle(dir);
 
     // 密钥：DPAPI 优先注入 env（`buildAnswerService` 仍按 apiKeyEnv 读 env，唯一读取点不变）。
     const secret = options.secretStore ?? createDpapiSecretStore({ dataDir: dir, log: info });
@@ -319,7 +328,10 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     const companion = createLlmCompanion({ secret, keys, dataDir: dir, log: info, error });
     const deps: AssembleComponentsDeps = {
       dataDir: dir,
-      sections: index,
+      // getter：每次装配按「当前已打开的库」求值（重建新建库后下一次热应用即可看到章节）。
+      get sections() {
+        return index?.current();
+      },
       error,
       profileDir: profile.paths.dir,
       info,
@@ -327,8 +339,11 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       ...(options.createAnswer === undefined ? {} : { createAnswer: options.createAnswer }),
       ...(options.createMemoryTools === undefined ? {} : { createMemoryTools: options.createMemoryTools }),
     };
-
-    // 启动与热应用共用同一条构造路径（E9：不存在第二套装配）。
+    /**
+     * 启动与热应用共用同一条构造路径（E9：不存在第二套装配）。
+     * 保留 `assembleComponents(config, deps)` / `build: (next) => assembleComponents(next, deps)`
+     * 两处字面调用形状（`tests/server-startup.test.ts` 的静态接线锁）。
+     */
     const initial = assembleComponents(config, deps);
     slot = createSlot<ServiceHandles>(initial);
     const components = slot;
@@ -349,15 +364,27 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       companion,
       log: info,
     });
+    sourcesSettings = createSourcesSettings({
+      settings,
+      index,
+      sectionsActive: () => components.current().sectionsBound,
+      log: info,
+      error,
+    });
 
-    // 快照按"当前句柄"做身份缓存：稳态下每个请求零分配（联邦包只随配置变化重建一次）。
+    // 快照按「当前句柄 + 当前 index store」做身份缓存：稳态下每个请求零分配。
+    // store 身份参与缓存键，是因为重建可能**新建** index.db —— 不加就会让 /api/index/status
+    // 继续显示「未构建」，而检索日志/统计写进旧库句柄（Q6/§4.7）。
     let snapshotHandles: ServiceHandles | undefined;
+    let snapshotStore: IndexStore | undefined;
     let snapshotOptions: HttpServerOptions | undefined;
     const snapshot = (): HttpServerOptions => {
       const handles = components.current();
-      if (snapshotOptions === undefined || snapshotHandles !== handles) {
+      const store = index?.current();
+      if (snapshotOptions === undefined || snapshotHandles !== handles || snapshotStore !== store) {
         snapshotHandles = handles;
-        snapshotOptions = toHttpOptions(handles, index, options.log);
+        snapshotStore = store;
+        snapshotOptions = toHttpOptions(handles, store, options.log);
       }
       return snapshotOptions;
     };
@@ -366,14 +393,15 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     const bound = await listen(server, host, port);
     await lock.update({ host: bound.host, port: bound.port, url: bound.url });
 
+    const counts = index.current()?.counts();
     info(`Synaptex 已启动: ${bound.url}`);
     info(
       `OpenViking: ${config.openviking.baseUrl} (kbUri=${config.openviking.kbUri}, project=${config.openviking.project})`,
     );
     info(
-      index
-        ? `索引: ${index.counts().documents} docs / ${index.counts().sections} sections`
-        : '索引: 未构建（实时查 OpenViking）',
+      counts === undefined
+        ? '索引: 未构建（实时查 OpenViking）'
+        : `索引: ${counts.documents} docs / ${counts.sections} sections`,
     );
     const answerOn = components.current().answer !== undefined;
     info(`LLM answer: ${answerOn ? `on (DSH/${config.llm?.model ?? 'unknown'})` : 'off（/api/answer 需要 LLM key）'}`);
@@ -389,6 +417,8 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       server,
       settings,
       llm: llmSettings,
+      sources: sourcesSettings,
+      index,
       close,
     };
     return handle;

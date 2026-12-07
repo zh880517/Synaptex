@@ -19,10 +19,26 @@ export interface OpenVikingClientOptions {
 const FIND_PATH = '/api/v1/search/find';
 const LS_PATH = '/api/v1/fs/ls';
 const CONTENT_PATH = '/api/v1/content/read';
+const HEALTH_PATH = '/health';
 const DEFAULT_TIMEOUT_MS = 20_000;
 const ERROR_BODY_LIMIT = 200;
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 50;
+/** 测试连接缺省超时：远小于索引读的 20s（用户点「测试连接」等不了半分钟）。 */
+export const PROBE_DEFAULT_TIMEOUT_MS = 5_000;
+/** 测试连接错误的可读长度上限（避免把整段网关 HTML 回显给页面）。 */
+export const PROBE_ERROR_MAX = 200;
+/** 连接类 errno：映射成「无法连接 <origin>（code）」，其余按网络错误原文（已脱敏）。 */
+const CONNECT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+]);
 /** KB 目录里的虚拟聚合节点，不是真实文档。 */
 const VIRTUAL_NODE = /\/(?:\.abstract|\.overview)\.md$/i;
 
@@ -153,4 +169,190 @@ function parseFindResponse(payload: Record<string, any> | null, requireContent: 
     docs.push(content === undefined ? { uri: item.uri, score } : { uri: item.uri, score, content });
   }
   return docs;
+}
+
+/**
+ * 按 source 构造 client（T4 起是**唯一实现**；`service/assemble.buildClientForSource` 转发到这里，
+ * 索引构建与 Gateway 装配不再各自 `new OpenVikingClient`）。
+ */
+export function createOpenVikingClient(
+  source: { baseUrl: string; kbUri: string },
+  options: Omit<OpenVikingClientOptions, 'baseUrl' | 'kbUri'> = {},
+): OpenVikingClient {
+  return new OpenVikingClient({ baseUrl: source.baseUrl, kbUri: source.kbUri, ...options });
+}
+
+export interface OpenVikingProbeInput {
+  baseUrl: string;
+  kbUri: string;
+  /** 两步请求共用的总超时；缺省 `PROBE_DEFAULT_TIMEOUT_MS`。 */
+  timeoutMs?: number;
+  /** 测试注入；缺省全局 fetch。 */
+  fetchImpl?: typeof fetch;
+  /** 测试注入时钟；缺省 `Date.now`。 */
+  now?: () => number;
+}
+
+/**
+ * 「测试连接」结果（spec §5.1）：**只读探测**，不落到配置、不写索引。
+ * `documents` 故意不提供：`fs/ls` 是分页的，单页无法给诚实总数；文档数由 `index.bySource`
+ * 的真实计数给出（不编造数字，E7）。
+ */
+export interface OpenVikingProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  /** 被测地址的 `协议//host[:port]`（**永不**含 userinfo/path）。 */
+  origin: string;
+  /** `/health` 响应里的 `status` 字段（若有）。 */
+  health?: string;
+  /** `fs/ls` 是否成功（`ok` 的必要条件）。 */
+  kbReachable: boolean;
+  /** 可读失败原因（≤`PROBE_ERROR_MAX` 字符，已脱敏）。 */
+  error?: string;
+}
+
+/**
+ * 测试连接：`GET {base}/health` → `GET {base}/api/v1/fs/ls?uri=<kbUri>&limit=1`。
+ * 两步共用总超时；任何一步失败都返回 `ok:false` + 可读 `error`（不抛）。
+ * 本函数**不做任何 fs 操作**（不落盘），不读环境变量。
+ */
+export async function probeOpenVikingSource(input: OpenVikingProbeInput): Promise<OpenVikingProbeResult> {
+  const fetchImpl = input.fetchImpl ?? globalThis.fetch;
+  const now = input.now ?? (() => Date.now());
+  const timeoutMs = probeTimeout(input.timeoutMs);
+  const base = String(input.baseUrl ?? '').trim().replace(/\/+$/, '');
+  const origin = probeOrigin(base);
+  const started = now();
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`OpenViking probe timeout after ${timeoutMs}ms`));
+  }, timeoutMs);
+  timer.unref();
+
+  const fail = (error: string, extra: { health?: string; kbReachable?: boolean } = {}): OpenVikingProbeResult => ({
+    ok: false,
+    latencyMs: Math.max(0, now() - started),
+    origin,
+    ...(extra.health === undefined ? {} : { health: extra.health }),
+    kbReachable: extra.kbReachable === true,
+    error: sanitizeProbeText(error),
+  });
+
+  try {
+    // ① 服务健康：非 2xx 直接判失败（地址写错 / 服务没起）。
+    let health: string | undefined;
+    try {
+      const response = await fetchImpl(`${base}${HEALTH_PATH}`, { method: 'GET', signal: controller.signal });
+      const text = await response.text().catch(() => '');
+      if (!response.ok) return fail(`健康检查失败：HTTP ${response.status}（${origin}${HEALTH_PATH}）`);
+      health = parseHealthStatus(text);
+    } catch (error) {
+      return fail(describeProbeError(error, origin, timeoutMs));
+    }
+
+    // ② KB 可读性：列出 1 条（不递归），确认 kbUri 真的存在且是目录。
+    const query = new URLSearchParams({
+      uri: String(input.kbUri ?? '').trim(),
+      recursive: 'false',
+      simple: 'false',
+      limit: '1',
+    });
+    try {
+      const response = await fetchImpl(`${base}${LS_PATH}?${query.toString()}`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      const text = await response.text().catch(() => '');
+      const withHealth = health === undefined ? {} : { health };
+      if (!response.ok) {
+        const hint = response.status === 404 ? '：请检查 kbUri 是否存在' : '';
+        return fail(`知识库不可读：HTTP ${response.status}${hint}（uri=${query.get('uri') ?? ''}）`, withHealth);
+      }
+      let payload: unknown;
+      try {
+        payload = JSON.parse(text) as unknown;
+      } catch {
+        return fail('知识库不可读：响应不是合法 JSON', withHealth);
+      }
+      const rows = (payload as { result?: unknown } | null | undefined)?.result;
+      if (!Array.isArray(rows)) {
+        return fail('知识库不可读：响应形状不合法（缺少 result 数组）', withHealth);
+      }
+    } catch (error) {
+      return fail(describeProbeError(error, origin, timeoutMs), health === undefined ? {} : { health });
+    }
+
+    return {
+      ok: true,
+      latencyMs: Math.max(0, now() - started),
+      origin,
+      ...(health === undefined ? {} : { health }),
+      kbReachable: true,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function probeTimeout(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return PROBE_DEFAULT_TIMEOUT_MS;
+  return Math.max(100, Math.min(60_000, Math.floor(value)));
+}
+
+/** `协议//host[:port]`；解析失败时给固定占位（绝不回显原值，可能含凭据）。 */
+function probeOrigin(baseUrl: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return '(无法解析的地址)';
+  }
+}
+
+function parseHealthStatus(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as { status?: unknown } | null;
+    return typeof parsed?.status === 'string' ? parsed.status : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 脱敏 + 截断：`//user:pass@host` → `//***@host`；空白压缩；≤`PROBE_ERROR_MAX`。 */
+function sanitizeProbeText(text: string): string {
+  const flattened = text.replace(/\s+/g, ' ').trim().replace(/\/\/[^/\s@]+@/g, '//***@');
+  if (flattened.length <= PROBE_ERROR_MAX) return flattened;
+  return `${flattened.slice(0, PROBE_ERROR_MAX - 1)}…`;
+}
+
+/** 沿 `cause`/`errors` 找 errno（undici 把 ECONNREFUSED 藏在 `TypeError.fetch failed` 的 cause 里）。 */
+function errorCodeOf(error: unknown): string | undefined {
+  const seen = new Set<unknown>();
+  const walk = (node: unknown, depth: number): string | undefined => {
+    if (node === null || node === undefined || depth > 4 || seen.has(node)) return undefined;
+    seen.add(node);
+    const code = (node as NodeJS.ErrnoException).code;
+    if (typeof code === 'string' && code !== '') return code;
+    const nested = (node as { errors?: unknown }).errors;
+    if (Array.isArray(nested)) {
+      for (const inner of nested) {
+        const hit = walk(inner, depth + 1);
+        if (hit !== undefined) return hit;
+      }
+    }
+    return walk((node as { cause?: unknown }).cause, depth + 1);
+  };
+  return walk(error, 0);
+}
+
+function describeProbeError(error: unknown, origin: string, timeoutMs: number): string {
+  const name = error instanceof Error ? error.name : '';
+  const message = error instanceof Error ? error.message : String(error);
+  if (name === 'AbortError' || name === 'TimeoutError' || /abort|timeout/i.test(message)) {
+    return `超时：OpenViking 未在 ${timeoutMs}ms 内响应（${origin}）`;
+  }
+  const code = errorCodeOf(error);
+  if (code !== undefined && CONNECT_ERROR_CODES.has(code)) return `无法连接 ${origin}（${code}）`;
+  return `请求失败：${message}`;
 }

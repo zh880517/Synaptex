@@ -158,6 +158,9 @@ export function validateSources(input: readonly KbSourceConfig[]): KbSourceConfi
     if (typeof raw !== 'object' || raw === null) throw new ConfigValidationError(`配置 ${label} 非法：应为对象`, label);
     const id = requireString(raw.id, `${label}.id`);
     const baseUrl = requireString(raw.baseUrl, `${label}.baseUrl`);
+    // F-6（T4 闭合）：多源 baseUrl 与 openviking.baseUrl/llm.baseUrl 同一口径，禁止 userinfo 凭据；
+    // 放在唯一校验入口内，`loadConfig`（启动）与 settings 写路径都 fail fast。错误消息只给半脱敏 URL。
+    assertUrlHasNoCredentials(baseUrl, `${label}.baseUrl`);
     const kbUri = requireString(raw.kbUri, `${label}.kbUri`);
     const project = requireString(raw.project, `${label}.project`);
     const scope = raw.scope;
@@ -513,15 +516,32 @@ function optionalScopeMap(value: unknown, label: string): Record<string, string>
  * 错误消息只给半脱敏 URL（`协议//***@host/path`），绝不回显用户名/密码原文；
  * 非法 URL（格式错误）不在此拦截，由运行期适配器给出已脱敏的稳定错误。
  */
+/**
+ * S7/S-1：拒绝 URL userinfo 凭据。
+ *
+ * 解析失败时**也必须**拦截：`http://alice:s3cr3t@` 这类不合法的 URL 若放行，凭据会原样
+ * 进入 config.json / 视图 / diff（审查 T4-F1 已复现）。因此先用正则兜底判定 userinfo，
+ * 再走 URL 解析的精确错误文案。错误消息只给半脱敏 URL，不回显凭据。
+ */
 function assertUrlHasNoCredentials(value: string, label: string): void {
-  let parsed: URL;
+  const looksLikeUserinfo = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]*@/i.test(value);
+  let parsed: URL | undefined;
   try {
     parsed = new URL(value);
   } catch {
-    return;
+    parsed = undefined;
   }
-  if (parsed.username === '' && parsed.password === '') return;
-  const redacted = `${parsed.protocol}//***@${parsed.host}${parsed.pathname}`;
+  if (parsed !== undefined) {
+    if (parsed.username === '' && parsed.password === '') return;
+    const redacted = `${parsed.protocol}//***@${parsed.host}${parsed.pathname}`;
+    throw new ConfigValidationError(
+      `配置 ${label} 不能包含 URL 凭据（userinfo），请改用 apiKeyEnv/环境变量鉴权：${redacted}`,
+      label,
+    );
+  }
+  if (!looksLikeUserinfo) return;
+  // 解析失败但形态上确有 userinfo：只给 host 部分的半脱敏提示。
+  const redacted = value.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]*@/i, '$1***@');
   throw new ConfigValidationError(
     `配置 ${label} 不能包含 URL 凭据（userinfo），请改用 apiKeyEnv/环境变量鉴权：${redacted}`,
     label,

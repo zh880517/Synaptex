@@ -35,7 +35,8 @@ export function redactUrlUserinfo(value: string): string {
   try {
     parsed = new URL(value);
   } catch {
-    return value;
+    // 解析失败也必须脱敏（审查 T4-F1）：`http://alice:s3cr3t@` 这类畸形 URL 会把凭据原样带出。
+    return value.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]*@/i, '$1***@');
   }
   if (parsed.username === '' && parsed.password === '') return value;
   parsed.username = '***';

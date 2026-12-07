@@ -15,7 +15,7 @@ import { CitationVerifier } from '../answer/citation-verifier.js';
 import { DshAnswerer } from '../answer/dsh-answerer.js';
 import type { FederationTool } from '../federation.js';
 import { Gateway } from '../gateway.js';
-import { OpenVikingClient } from '../kb/openviking.js';
+import { createOpenVikingClient } from '../kb/openviking.js';
 import { resolveDshLlmOptions } from '../settings/llm-profile.js';
 import type { ServiceComponents } from '../settings/types.js';
 import { createMemoryTools } from '../sources/index.js';
@@ -24,14 +24,14 @@ import type {
   AppConfig,
   GatewayRunner,
   KbSource,
-  KbSourceConfig,
   SectionStore,
 } from '../types.js';
 
-/** 按 source 构造独立 client：多 source 索引各自连自己的 baseUrl/kbUri。 */
-export function buildClientForSource(source: KbSourceConfig): OpenVikingClient {
-  return new OpenVikingClient({ baseUrl: source.baseUrl, kbUri: source.kbUri });
-}
+/**
+ * 按 source 构造独立 client：多 source 索引各自连自己的 baseUrl/kbUri。
+ * T4 起**转发**到 `kb/openviking.ts` 的 `createOpenVikingClient`（唯一实现，不再自己 `new`）。
+ */
+export { createOpenVikingClient as buildClientForSource };
 
 export interface GatewayScope {
   sources: KbSource[];
@@ -76,7 +76,7 @@ export function resolveGatewayScope(
       id: source.id,
       project: source.project,
       scope: source.scope,
-      client: buildClientForSource(source),
+      client: createOpenVikingClient(source),
       // 显式传 enabled：Gateway 缺省把漏传视为启用，disabled source 会被误调用。
       enabled: source.enabled,
     })),
@@ -203,6 +203,11 @@ export interface ServiceHandles extends ServiceComponents<DisposableAnswer> {
   };
   memoryTools: readonly FederationTool[];
   defaultProject?: string;
+  /**
+   * 本次构建时是否拿到了 `SectionStore`（决定「重建新建了 index.db 后章节富化是否已生效」）。
+   * 诚实字段：`false` 时 answer 关闭、`Gateway.fillMissingContent` 不补读（行为与 M1.1 一致）。
+   */
+  sectionsBound: boolean;
 }
 
 export interface AssembleComponentsDeps {
@@ -229,6 +234,9 @@ export function assembleComponents(
   config: AppConfig,
   deps: AssembleComponentsDeps,
 ): ServiceHandles {
+  // 注意：这里保持逐处读 `deps.sections`（service 层传入的是 getter，求值 = 「当前已打开的库」）。
+  // 不抽成局部变量：`tests/server-startup.test.ts` 的静态接线锁要求 `buildAnswerService(config, deps.sections, ...)`
+  // 这一字面形状；且两次读取之间没有 await，抛错/换库都不可能发生在中间，语义等价。
   const scope = resolveGatewayScope(config, deps.error);
   const input: AssembleInput = {
     config,
@@ -256,5 +264,6 @@ export function assembleComponents(
     ...(answer === undefined ? {} : { answer }),
     memoryTools,
     ...(scope.defaultProject === undefined ? {} : { defaultProject: scope.defaultProject }),
+    sectionsBound: deps.sections !== undefined,
   };
 }

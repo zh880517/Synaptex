@@ -153,3 +153,34 @@ export type {
   LlmSettingsTarget,
   LlmSettingsView,
 } from './llm.js';
+
+// ---- T4: OpenViking 源配置（校验 / 视图 / 保存 / 测试连接 / 按 source 重建） ----
+
+export {
+  checkBaseUrl,
+  endpointKey,
+  normalizeSourceEntry,
+  projectChoices,
+  requireTextField,
+  validateSourceList,
+} from './sources-validate.js';
+export type { Checked, SourceInput } from './sources-validate.js';
+
+export { SourcesRebuildError, createSourcesSettings } from './sources.js';
+export type {
+  SourcesIndexEntry,
+  SourcesIndexTarget,
+  SourcesMode,
+  SourcesOpenViking,
+  SourcesRebuildErrorCode,
+  SourcesRebuildOptions,
+  SourcesRebuildResult,
+  SourcesSaveInput,
+  SourcesSaveResult,
+  SourcesSettings,
+  SourcesSettingsDeps,
+  SourcesSettingsTarget,
+  SourcesTestInput,
+  SourcesTestResult,
+  SourcesView,
+} from './sources.js';

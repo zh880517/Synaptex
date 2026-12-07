@@ -6,7 +6,6 @@ import { prepareDshRuntime } from './settings/llm-profile.js';
 import type { PreparedDshRuntime } from './settings/llm-profile.js';
 import {
   buildAnswerService,
-  buildClientForSource,
   buildFederatedSearchGateway,
   buildGateway,
   indexPath,
@@ -17,8 +16,7 @@ import {
   waitForShutdownSignals,
 } from './service/index.js';
 import type { ServiceHandle } from './service/index.js';
-import { buildIndex } from './index/build.js';
-import type { BuildIndexResult } from './index/build.js';
+import { isMultiSourceRun, rebuildIndexForSources } from './index/build.js';
 import { IndexStore } from './index/store.js';
 import { closeMemoryTools, createMemoryTools } from './sources/index.js';
 import type {
@@ -100,7 +98,7 @@ async function commandIndex(): Promise<number> {
     return 1;
   }
   const store = new IndexStore(indexPath(dataDir()));
-  const multi = sources.length > 1;
+  const multi = isMultiSourceRun(sources);
   console.log(`索引文件: ${indexPath(dataDir())}`);
   if (!multi) {
     // 旧单 KB 配置：输出与 M1.1 保持一致。
@@ -110,63 +108,59 @@ async function commandIndex(): Promise<number> {
       `sources: ${enabled.map((source) => `${source.id}(${source.kbUri}, project=${source.project}, scope=${source.scope})`).join(' | ')}`,
     );
   }
-  const totals = { total: 0, indexed: 0, skipped: 0, removed: 0, failed: 0 };
-  const sourceFailures: string[] = [];
   try {
-    for (const source of enabled) {
-      const prefix = multi ? `[${source.id}] ` : '';
-      if (multi) {
-        console.log(`${prefix}开始: ${source.baseUrl} kbUri=${source.kbUri} project=${source.project} scope=${source.scope}`);
-      }
-      let result: BuildIndexResult;
-      try {
-        result = await buildIndex(buildClientForSource(source), store, {
-          sourceId: source.id,
-          project: source.project,
-          concurrency: 4,
-          onProgress: ({ done, total, uri, skipped, failed }) => {
-            if (done % 20 === 0 || done === total) {
-              const status = failed ? 'FAILED' : skipped ? 'skip' : 'indexed';
-              console.log(`${prefix}[${done}/${total}] ${status} ${uri}`);
-            }
-          },
-        });
-      } catch (error) {
-        // 单 source 保持旧行为（顶层 fatal 输出）；多 source 记录后继续其余 source。
-        if (!multi) throw error;
-        sourceFailures.push(`${source.id}: ${errorMessage(error)}`);
-        console.error(`${prefix}失败: ${errorMessage(error)}`);
-        continue;
-      }
-      totals.total += result.total;
-      totals.indexed += result.indexed;
-      totals.skipped += result.skipped;
-      totals.removed += result.removed;
-      totals.failed += result.failed.length;
-      // 单 source 的聚合行在循环后统一打印（与 M1.1 逐字一致），多 source 逐 source 打印。
-      if (multi) {
-        console.log(
-          `${prefix}索引完成: total=${result.total} indexed=${result.indexed} skipped=${result.skipped} removed=${result.removed} failed=${result.failed.length} documents=${result.documents} sections=${result.sections}`,
-        );
-      }
-      for (const failure of result.failed.slice(0, 10)) {
-        console.log(`${prefix}失败: ${failure.uri}: ${failure.error}`);
-      }
-    }
+    // 逐 source 构建 + 聚合 + 条件 prune 的唯一实现（与 POST /api/index/rebuild 共用）。
+    // 本函数只保留前置检查、旧文案与退出码，格式字符串不得改动（输出逐字不变的 golden 锁定）。
+    const result = await rebuildIndexForSources({
+      sources,
+      store,
+      concurrency: 4,
+      onSourceStart: (source) => {
+        if (multi) {
+          console.log(`${`[${source.id}] `}开始: ${source.baseUrl} kbUri=${source.kbUri} project=${source.project} scope=${source.scope}`);
+        }
+      },
+      onProgress: ({ sourceId, done, total, uri, skipped, failed }) => {
+        if (done % 20 === 0 || done === total) {
+          const prefix = multi ? `[${sourceId}] ` : '';
+          const status = failed ? 'FAILED' : skipped ? 'skip' : 'indexed';
+          console.log(`${prefix}[${done}/${total}] ${status} ${uri}`);
+        }
+      },
+      onSourceDone: (outcome) => {
+        const prefix = multi ? `[${outcome.id}] ` : '';
+        // 单 source 的聚合行在循环后统一打印（与 M1.1 逐字一致），多 source 逐 source 打印。
+        if (multi) {
+          console.log(
+            `${prefix}索引完成: total=${outcome.total} indexed=${outcome.indexed} skipped=${outcome.skipped} removed=${outcome.removed} failed=${outcome.failed.length} documents=${outcome.documents} sections=${outcome.sections}`,
+          );
+        }
+        for (const failure of outcome.failed.slice(0, 10)) {
+          console.log(`${prefix}失败: ${failure.uri}: ${failure.error}`);
+        }
+      },
+      onSourceFailed: (source, error) => {
+        console.error(`[${source.id}] 失败: ${errorMessage(error)}`);
+      },
+    });
     if (!multi) {
-      // 旧单 KB 输出：聚合行与原 `索引完成` 逐字一致（单 source 时各值相同）。
+      // 旧单 KB 输出：聚合行与原 `索引完成` 逐字一致（documents/sections 沿用全库计数）。
       console.log(
-        `索引完成: total=${totals.total} indexed=${totals.indexed} skipped=${totals.skipped} removed=${totals.removed} failed=${totals.failed} documents=${store.counts().documents} sections=${store.counts().sections}`,
+        `索引完成: total=${result.totals.total} indexed=${result.totals.indexed} skipped=${result.totals.skipped} removed=${result.totals.removed} failed=${result.totals.failed} documents=${store.counts().documents} sections=${store.counts().sections}`,
       );
     }
-    if (sourceFailures.length > 0 || totals.failed > 0) {
-      console.error('有 source 索引失败，跳过清理未配置 source');
+    if (!result.ok) {
+      // prune 失败与 source 构建失败是两回事：只在 prune 失败时改口径（审查 T4-F2）。
+      if (result.pruneError !== undefined) {
+        for (const line of result.errors) console.error(line);
+        console.error('清理未配置 source 失败，索引重建未完成');
+      } else {
+        console.error('有 source 索引失败，跳过清理未配置 source');
+      }
       return 1;
     }
-    // 全部 source 成功后才 prune 未配置 source 的旧文档。
-    const removedSources = store.deleteSourcesNotIn(sources.map((source) => source.id));
-    if (multi || removedSources > 0) {
-      console.log(`清理未配置 source: 删除 ${removedSources} 文档`);
+    if (multi || result.prunedDocuments > 0) {
+      console.log(`清理未配置 source: 删除 ${result.prunedDocuments} 文档`);
     }
     return 0;
   } finally {
