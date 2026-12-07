@@ -1,0 +1,122 @@
+# Synaptex CI（M1.4-T2，对齐 docs/development-plan.md §6.1 / §6.2 task 2 / §6.3）
+#
+# 门禁链路：npm ci → npm run build → release check（清单/元数据断言）→ npm test
+#           → npm pack --dry-run → 安装冒烟。
+# 范围说明：
+#   - 单测全程用 fake/mock，不连真实 OpenViking/KB；`synaptex check` 需要 live
+#     OpenViking/KB，**不在 CI 跑**（避免外网/内网服务依赖），真实 KB 冒烟走发布前人工门禁。
+#   - 不引用 secrets、不执行 npm publish、不写用户目录；安装冒烟只写 $RUNNER_TEMP。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# CI 只需要读仓库内容（不写 PR/issue/包）。
+permissions:
+  contents: read
+
+# 同一 ref 的旧运行自动取消：PR 连续 push 不排队、不消耗并发额度。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: ci (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # package.json engines 为 ">=24.9.0 <25"：只矩阵 Node 24.x（发布目标 LTS）。
+        node-version: ['24.x']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Build (tsc)
+        run: npm run build
+
+      - name: Release checks (metadata + pack manifest)
+        # S-2：只跑 `npm pack --dry-run` 不校验清单，误改 package.json#files（如删掉
+        # `!dist/tests`）或 npm 对 negative pattern 的行为变化不会被 PR 拦截。这里复用
+        # scripts/release.mjs 的真实清单断言（含 dist/tests、src/tests/eval/scripts/docs/
+        # .github 等禁止前缀与点文件），把发布面锁进 CI。
+        # 上一步已 build，故 --skip-build 只跳过「再构建一次」（dist/ 已存在，清单可判）；
+        # CI checkout 工作区干净 → git 项 PASS；若未来在 dirty 工作区跑也只 WARN 不阻断。
+        run: node scripts/release.mjs --check --skip-build
+
+      - name: Test (node --test)
+        run: npm test
+
+      - name: CLI probe path-guard self-test
+        # 不触网、不写用户目录：--self-test 只做路径守卫判定，不创建/不删除任何目录
+        # （scripts/cli-probe.mjs；见 AGENTS.md 门禁命令）。
+        run: node scripts/cli-probe.mjs --self-test
+
+      - name: Package manifest (npm pack --dry-run)
+        run: npm pack --dry-run
+
+      - name: Install smoke (packed tarball in clean dir → CLI)
+        # 模拟新机器安装：npm pack 出 tgz → 干净目录 npm install → 直接跑 CLI。
+        # tgz 与安装目录都放 $RUNNER_TEMP，不污染工作区、不写用户目录。
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          pack_dir="$RUNNER_TEMP/pack"
+          smoke_dir="$RUNNER_TEMP/install-smoke"
+          rm -rf "$pack_dir" "$smoke_dir"
+          mkdir -p "$pack_dir" "$smoke_dir"
+
+          # 1) 打包（tgz 输出到 $RUNNER_TEMP）。
+          tgz_name="$(npm pack --pack-destination "$pack_dir" | tail -n 1)"
+          tgz_path="$pack_dir/$tgz_name"
+          echo "packed tarball: $tgz_path"
+          test -f "$tgz_path"
+
+          # 2) 干净目录安装（等价新机器 `npm i -g <tgz>` 的安装段）。
+          (
+            cd "$smoke_dir"
+            npm init -y > /dev/null
+            npm install --no-audit --no-fund "$tgz_path"
+          )
+
+          cli_js="$smoke_dir/node_modules/@synaptex/cli/dist/src/cli.js"
+          bin_shim="$smoke_dir/node_modules/.bin/synaptex"
+          test -f "$cli_js"      # files:["dist",...] 确实带上构建产物
+          test -e "$bin_shim"    # package.json#bin synaptex -> dist/src/cli.js 链接成功
+
+          # 3) 用法契约：当前 CLI 没有独立 `--help` 子命令（src/cli.ts main() 的 default 分支），
+          #    USAGE 打到 stderr、退出码 2（未知命令）。因此断言：
+          #    - 输出含用法（稳定契约；将来补 --help 时依然成立）；
+          #    - 退出码只能是 0（将来支持 --help）或 2（当前实现），绝不允许 1（崩溃）。
+          set +e
+          help_out="$(node "$cli_js" --help 2>&1)"
+          help_code=$?
+          set -e
+          printf '%s\n' "$help_out"
+          grep -q '用法: synaptex' <<< "$help_out"
+          case "$help_code" in
+            0|2) ;;
+            *) echo "::error::--help 退出码异常: $help_code（1=CLI 崩溃）" >&2; exit 1 ;;
+          esac
+
+          # 4) exit 0 冒烟：`init` 只写 SYNAPTEX_HOME（这里指到 $RUNNER_TEMP），不触网。
+          #    注意：`synaptex check` 需要 live OpenViking/KB，故不在 CI 跑；
+          #    真实 KB 的 `synaptex check` 冒烟是发布前人工门禁（plan §6.3）。
+          smoke_home="$smoke_dir/home"
+          mkdir -p "$smoke_home"
+          SYNAPTEX_HOME="$smoke_home" node "$cli_js" init

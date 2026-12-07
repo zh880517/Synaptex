@@ -22,6 +22,7 @@
 * `answer-score.mjs` / `judge-answers.mjs`：最小答案的 token 覆盖率与 LLM 语义评审；`answer-score.mjs` 支持 `--queries` 切换扩展集，summary 含 modeCounts / avgLatencyMs / degradedRows；`judge-answers.mjs --details` 输出逐参考点 `coveredIds`（不改变默认输出）。
 * `scripts/answer-visible.mjs`：输入证据可见性（只读 `index.db` 的 sections 表，不联网），按 section 前 N 字计算参考点 2-gram 覆盖率。
 * `score.mjs`：评分脚本（doc/section 双粒度、recall/MRR/precision/negative FP/延迟）。
+* `gate.mjs`：升级门禁脚本（读 recorded run / `score.mjs` 的 JSON 报告复算门槛；见「M1.4 升级门禁 gate.mjs」）。
 * `runs/`：各系统运行结果。
 * `reports/`：评分报告（markdown + JSON）。
 
@@ -395,6 +396,58 @@ node eval/kb-qa/adapters/federation-latency.mjs --live --count 10 `
 * **跨 peer 串味**：`scopeMap` 只收窄目标根，OpenViking 默认 peer scope=all 时仍可能召回 peer 记忆；条目级过滤未做。
 * **MCP 人读文本漂移**：解析失败/条数不一致会让该源降级（不返回半成品）；HTTP 适配器为首选。
 * mock 只隔离“联邦自身开销”，不覆盖真实 embedding/限流/冷启与 MCP transport 抖动；live 不进门禁。
+
+## M1.4 升级门禁 gate.mjs（2026-12-07）
+
+`gate.mjs` 读 recorded run / `score.mjs` 的 JSON 报告复算 4 项检索门槛，用于 **DSH 升级、KB 大版本、schema 迁移、发布前** 的人工门禁；脚本不联网、不启动产品进程，**不进 `npm test` / CI 必过集**（CI 只跑 `npm test`），FAIL 时退出码非 0 供发布脚本/人工拦截。
+
+```powershell
+# 1) 直接读 score.mjs 的 JSON 报告
+node eval/kb-qa/gate.mjs `
+  --report eval/kb-qa/reports/m1.2-full80-2026-12-06.json `
+  --baseline eval/kb-qa/reports/product-base-2026-12-04.json
+
+# 2) 只给 run.jsonl：内部 spawn score.mjs 现算（临时文件只落 <repo>/.tmp/gate-xxx/，用后清理）
+node eval/kb-qa/gate.mjs --run eval/kb-qa/runs/product-gateway/m1.2-full80-2026-12-06.jsonl
+
+# 3) 打印人工回归清单（不联网，exit 0）
+node eval/kb-qa/gate.mjs --live-checklist
+
+# 4) 门槛逻辑自检（内置合成 pass/fail 报告，不依赖网络/文件）
+node eval/kb-qa/gate.mjs --self-test
+```
+
+参数：
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--report <report.json>` | `score.mjs` 产出的 JSON 报告（与 `--run` 二选一） |
+| `--run <run.jsonl>` | 运行结果 JSONL；内部 `node eval/kb-qa/score.mjs --run ... --json <tmp> --out <tmp>`，临时文件只落 `<repo>/.tmp/gate-xxx/`；**run 文件缺失/不可读时 score.mjs 失败 → exit 1（按「评分失败」计，不是 2）** |
+| `--baseline <report.json>` | 对照报告；省略时若 `eval/kb-qa/reports/product-base-2026-12-04.json` 存在则用它，否则只按绝对门槛 |
+| `--live-checklist` | 打印 DSH 升级 / KB 大版本 / schema 迁移清单 |
+| `--self-test` | 内置合成报告自检门槛逻辑与退出码 |
+| `-h, --help` | 帮助 |
+
+门槛（k=5；与 plan §6.3、M1.2 live 门禁表一致；下文「通过门槛」是 M0 首次验证口径，baseline 0.662，不要混用）：
+
+| 指标 | 门槛 | 说明 |
+| :--- | :---: | :--- |
+| `docRecall@5`（expected-only） | ≥ max(0.79, baseline−0.02) | baseline 默认 `reports/product-base-2026-12-04.json`（docRecall 0.8108 → 门槛 0.7908） |
+| `sectionRecall@5`（expected-only） | ≥ 0.60 | 只对 section 粒度 run；doc 粒度缺该指标按 FAIL |
+| 延迟 p95 | ≤ 1200ms | |
+| `negativeFpRate` | ≤ 10% | 只统计非 degraded 负样本 |
+| `degraded` | 只报告 | 不单独判，仅打 `INFO` 行 |
+
+* 输出逐项 `PASS/FAIL 指标=值（门槛，差值）`，差值 = 超出门槛的余量（正=通过，负=不足）；指标缺失直接 FAIL 并说明原因；报告 k≠5 也 FAIL（门槛固定 @5）。
+* 退出码（与 `gate.mjs` 实际行为一致）：`0` 全 PASS；`1` 任一 FAIL / 指标缺失 / 评分失败（含 `--run` 指定的 run 文件缺失或不可读——内部 spawn `score.mjs` 失败归入「评分失败」）；`2` 参数错误 / **`--report` 或 `--baseline` 输入报告**缺失、不可读或不是合法 JSON。任一 FAIL 时 exit 非 0，便于发布脚本拦截。
+* 实测（2026-12-07）：`--report reports/m1.2-full80-2026-12-06.json --baseline reports/product-base-2026-12-04.json` → 4/4 PASS、exit 0（docRecall 0.8514 vs 0.7908；sectionRecall 0.7027 vs 0.60；p95 625ms vs 1200ms；FPR 0% vs 10%）；`--run` 同一 run 现算结果一致；`--self-test` 全部断言组 PASS。退出码实测：`--report` 文件不存在 → exit 2；`--run` 文件不存在 → exit 1（score.mjs 失败）；无动作参数 → exit 2；`--help` / `--live-checklist` → exit 0。
+* 与 CI 的关系：CI（`.github/workflows/ci.yml`）只跑单测与打包，**不跑 gate**（gate 依赖 recorded live run，不可在 CI 里联网复现）；gate 是 release/升级时的手动门禁，建议在发布 checklist 里留下命令与输出。
+
+报告路径约定：
+
+* 输入报告沿用 `eval/kb-qa/reports/<date>-<tag>.json`（`score.mjs --json` 产出；逐 query 明细在对应 `eval/kb-qa/runs/<system>/<date>-<commit>.jsonl`）。
+* gate 本身不写报告文件：只输出 stdout/stderr；需要留证时重定向到 `<repo>/.tmp/team/**` 或发布记录，不要写进 `reports/` 冒充评分报告。
+* `--run` 的中间产物只在 `<repo>/.tmp/gate-xxx/`，进程结束自动清理。
 
 ## 通过门槛（scorer v2 口径）
 

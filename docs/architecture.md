@@ -112,9 +112,12 @@ flowchart LR
 <dataDir>/
 ├─ config.json      # 配置
 ├─ index.db         # 章节索引 + 检索日志 + 反馈（派生数据，可重建）
+├─ index.db.bak-*   # 旧库首次被新版本打开时、迁移写入前的自动备份（见 §14.3）
 ├─ units.db         # 实验：units + unit_edges
 └─ dsh-home/        # 内嵌 DSH 的隔离 HOME
 ```
+
+迁移前备份：旧库（`user_version < 2` 且已有用户表）首次被当前版本打开时，会在迁移写入前生成同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`；已 v2 的库与全新空库不备份。命名、失败策略与回滚步骤见 §14.3。
 
 关键默认值：
 
@@ -159,7 +162,7 @@ flowchart LR
 | `retrieval_log` | 查询、结果 JSON、延迟、`degraded`、`project`、`scopes_json`、时间 |
 | `feedback` | `query_id`、被使用的 id、负反馈、时间 |
 
-索引只存**派生数据**：KB 是唯一事实源，`index.db` 可随时重建。写入按文档单事务；读路径只按 `uri` 取 sections。M1.2 起 schema 版本为 `PRAGMA user_version=2`，旧库打开时自动补 `source_id/project` 等列（见 §10.2）。
+索引只存**派生数据**：KB 是唯一事实源，`index.db` 可随时重建。写入按文档单事务；读路径只按 `uri` 取 sections。M1.2 起 schema 版本为 `PRAGMA user_version=2`，旧库打开时自动补 `source_id/project` 等列（见 §10.2）；M1.4 起迁移写入前自动生成 `<db>.bak-<UTC yyyyMMddHHmmss>` 文件级备份（见 §14.3）。
 
 ### 4.2 `units.db`（实验）
 
@@ -372,6 +375,7 @@ DSH 只允许输出一个 JSON 对象：
 | `GET /health` | — | `status / project / kbUri / serverTime` |
 | `GET /api/config` | — | 非敏感配置；显式多 source 时附脱敏 `sources` |
 | `GET /api/index/status` | — | `built / documents / sections`；实际多 source 时附 `sources` |
+| `GET /api/stats` | `?since=`（Unix ms 或 ISO 8601，可选） | `{ since, retrieval: { count, degraded, p50, p95, byProject, byScopes }, feedback: { count, negative, withQuery } }`；只读，无索引返回稳定零值（M1.4，§14.1） |
 | `POST /api/search` | `{ query, topK?, project?, scopes?, federation? }` | section 指针 + `queryId` + 抽取式 `answer`；多 source 时另含 `sources/partial` 与命中归属；联邦开启时另含 `toolRefs`（≥1 条）/`federation`（M1.3，§11.7） |
 | `GET /api/section` | `?uri=&heading=` | 单个 section 正文 |
 | `POST /api/answer` | `{ query, topK?, mode?, project?, scopes? }` | `answer.points` + citations + `mode/degraded`；弃权时 `abstain` + 空 points；**不接联邦**（§11.1） |
@@ -387,6 +391,15 @@ DSH 只允许输出一个 JSON 对象：
 | `synaptex_expand` | `uri`、`heading` | 该 section 全文（≤6000 字）；不展开 toolRef |
 
 所有工具只读；stdout 只承载 MCP JSON-RPC，日志走 stderr。
+
+### 7.3 结构化访问日志（M1.4）
+
+每次**成功**的 HTTP `/api/search`、`/api/answer` 各向 stderr 输出一条单行 JSON（`console.error`）：不写 stdout、不改响应体、错误路径不输出；日志通道异常被捕获、绝不影响响应。字段稳定且顺序固定（完整口径见 §14.2）：
+
+* `search`：`event / query / queryChars / project / scopes / degraded / partial / latencyMs / resultCount / toolRefs`
+* `answer`：`event / query / queryChars / project / scopes / mode / degraded / latencyMs / resultCount / answerChars / citations / abstain`
+
+`query` 截断到 120 字符（`queryChars` 记原始长度），不打印请求头/密钥；`createHttpServer({ log: null })` 可关闭，`log` 可注入自定义通道。
 
 ## 8. 模块地图
 
@@ -528,10 +541,13 @@ Gateway 构造时 `client` 与 `sources` 严格二选一：都给、都不给、
 
 ### 10.2 索引（index.db v2）
 
-* 列：`documents.source_id`（默认 `'default'`）与 `documents.project`（默认 `''`）（`src/index/store.ts:49-50`）；`retrieval_log.project`/`scopes_json`（`src/index/store.ts:68-69`）。
-* 迁移：打开库时在单事务内用 `PRAGMA table_info` 幂等补列 + `CREATE INDEX IF NOT EXISTS idx_documents_source` + `PRAGMA user_version=2`（`src/index/store.ts:88-99`；`SCHEMA_VERSION=2` 见 `:6-7`）；迁移失败先关句柄再抛（`src/index/store.ts:80-84`）。
-* 写路径：`upsertDocument(..., sourceId='default', project='')`（`src/index/store.ts:161-192`）；`touchOwnership(uri, sourceId, project)` 只改归属、不重读正文（`src/index/store.ts:198-203`）；`buildIndex` 的 skip 分支在归属不一致时用它接管（`src/index/build.ts:74-90, 113-122`）。
-* 读/删路径：`listDocumentUris(sourceId?)`（`src/index/store.ts:205-212`）；`deleteMissing(present, sourceId?)` 只清本 source（`:215-227`）；`deleteSourcesNotIn(ids)` 全部 source 成功后才 prune，空列表 no-op 防误清空（`:230-242`）；`countsBySource()` 按 `source_id` 分组（`:251-266`）。
+> 行号口径：2026-12-07 工作区（M1.4-T5a 在 `IndexStore` 构造函数中插入迁移前备份逻辑，`store.ts` 行号整体后移；备份见 §14.3）。
+
+* 列：`documents.source_id`（默认 `'default'`）与 `documents.project`（默认 `''`）（建表 `src/index/store.ts:168-169`、补列 `:250-251`）；`retrieval_log.project`/`scopes_json`（`src/index/store.ts:187-188, 252-253`）。
+* 迁移：打开库时在单事务内用 `PRAGMA table_info` 幂等补列 + `CREATE INDEX IF NOT EXISTS idx_documents_source` + `PRAGMA user_version=2`（`src/index/store.ts:246-257`；`SCHEMA_VERSION=2` 见 `:7`；`user_version` 写入见 `:255`）；迁移失败先关句柄再抛（`src/index/store.ts:199-206`）。
+* 迁移前备份：旧库（`user_version<2` 且已有用户表）在迁移写入前先 WAL checkpoint 再复制 `<db>.bak-<UTC yyyyMMddHHmmss>`（`src/index/store.ts:213-243`，详见 §14.3；`tests/index-backup.test.ts` 7 例）。
+* 写路径：`upsertDocument(..., sourceId='default', project='')`（`src/index/store.ts:319-350`）；`touchOwnership(uri, sourceId, project)` 只改归属、不重读正文（`src/index/store.ts:356-361`）；`buildIndex` 的 skip 分支在归属不一致时用它接管（`src/index/build.ts:74-90, 113-122`）。
+* 读/删路径：`listDocumentUris(sourceId?)`（`src/index/store.ts:363-370`）；`deleteMissing(present, sourceId?)` 只清本 source（`:373-385`）；`deleteSourcesNotIn(ids)` 全部 source 成功后才 prune，空列表 no-op 防误清空（`:388-400`）；`countsBySource()` 按 `source_id` 分组（`:409-424`）。
 * `buildIndex`：options 增加 `sourceId/project`，结果 `documents/sections` 改为本 source 计数（`src/index/build.ts:6-28, 104-108`）；`deleteMissing` 按 source（`:105`）。
 * CLI `index`：遍历 enabled source，每 source 独立 client（`src/cli.ts:258-340`；`buildClientForSource` 见 `:70-73`）；全部成功才 `deleteSourcesNotIn`（`:331-335`）；任一失败 exit 1 且不 prune（`:327-330`）；无 enabled source exit 1（`:263-266`）。单 source 成功输出与 M1.1 逐字一致，多 source 逐 source 打印（`:270-277, 311-325`）。
 
@@ -553,10 +569,10 @@ Gateway 构造时 `client` 与 `sources` 严格二选一：都给、都不给、
 
 HTTP（`src/http.ts`）：
 
-* `/api/search`、`/api/answer` body 增加可选 `project`（非空字符串）与 `scopes`（`project|global` 子集，去重）；非法类型/空数组 400（`:129-152, 160-183`）。
-* 请求 context 透传给 Gateway/AnswerService，并写入 `retrieval_log.project/scopes_json`（`:320-344, 346-371`；`src/index/store.ts:269-284`）。
-* `/api/config` 仅在显式 `config.sources.length > 1` 时追加脱敏 `sources: [{id, project, scope, kbUri}]`（不含 baseUrl/enabled）（`:254-280`）。
-* `/api/index/status` 仅在 `countsBySource()` 返回 >1 个 source 时追加 `sources: [{id, documents, sections}]`；单 source 保持旧 JSON（`:297-318`）。
+* `/api/search`、`/api/answer` body 增加可选 `project`（非空字符串）与 `scopes`（`project|global` 子集，去重）；非法类型/空数组 400（`:218-241, 291-315`）。
+* 请求 context 透传给 Gateway/AnswerService，并写入 `retrieval_log.project/scopes_json`（`:500-514, 542-554`；`src/index/store.ts:520-536`）。
+* `/api/config` 仅在显式 `config.sources.length > 1` 时追加脱敏 `sources: [{id, project, scope, kbUri}]`（不含 baseUrl/enabled）（`:409-435`）。
+* `/api/index/status` 仅在 `countsBySource()` 返回 >1 个 source 时追加 `sources: [{id, documents, sections}]`；单 source 保持旧 JSON（`:452-473`）。
 
 MCP（`src/mcp.ts`）：
 
@@ -755,6 +771,63 @@ MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutd
 
 ## 13. 打包与安装
 
-* 包内只发布 `dist / profiles / web / README / CHANGELOG`；`npm pack` 约 92KB（未压缩）。
-* 干净目录 `npm install <tgz>` 后可用 Node 24 跑 `init / check`；`profiles/synaptex` 随包发布。
-* 当前 `package.json` 仍是 `private: true`，尚未发布到 registry；发布流程见开发计划 M1.4。
+* 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。
+* 包体积：`npm pack` 实测 **79 项 / 约 152KB 压缩 / 约 632KB 未压缩**（2026-12-07；改前 137 项 / 271KB，`dist/tests` 不再入包）。
+* 安装形态：开发用 `npm ci` + `npm run build`；发布形态 `npm install -g <tgz 或内网 registry 包>`。安装/升级/回滚/发布步骤见 README 对应章节。
+* 安装冒烟（2026-12-07，本机 Node 26）：干净目录 `npm install <tgz>`（离线 `--offline` 因缓存无 rc 依赖失败、联网成功，490 packages）→ 包内 `dist/src/cli.js` 存在、`node_modules/.bin/synaptex` 链接成功、`--help` 打印用法（当前 exit 2）、`SYNAPTEX_HOME=<dir> init` exit 0、`SYNAPTEX_HOME=<真实索引导出> check` exit 0（真实 OpenViking：197 docs / 2252 sections、`degraded=false results=5`）。Node 24 本机未验证（CI 待首跑）。
+* **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查与门禁脚本见 §14.4。
+
+## 14. M1.4 发布、可观测性与升级（2026-12-07）
+
+> 状态：发布面/CI/发布检查/升级门禁/迁移备份/可观测性/文档已交付；**publish、CI 首跑、Node 24 本机验证仍 blocked/partial**（详见 `docs/development-plan.md` §6.4）。本机门禁：`npm run build` exit 0、`npm test` 370/370（29 个测试文件）、`npm run release:check` exit 0、`eval/kb-qa/gate.mjs` 4/4 PASS（exit 0）。
+
+### 14.1 `/api/stats`
+
+`GET /api/stats[?since=]`（`GET`/`HEAD`；其余 405），只读汇总本地 `index.db` 的检索日志与反馈。实现：`src/http.ts:475-491` 路由、`src/index/store.ts:436-495`（`retrievalStats`）/`:501-518`（`feedbackCounts`）。
+
+| 字段 | 口径 |
+| :--- | :--- |
+| `since` | 请求窗口（Unix ms）；未给为 `null`（全量）。`?since=` 支持纯数字 Unix ms 与 ISO 8601（`Date.parse`），过滤 `retrieval_log.created_at` / `feedback.created_at`，**含边界**；负数/小数/空串/非法 ISO → 400。 |
+| `retrieval.count` | 时间窗内 `retrieval_log` 行数。 |
+| `retrieval.degraded` | 窗口内 `degraded=1` 行数。 |
+| `retrieval.p50` / `p95` | 按 `latency_ms` 升序的**最近秩**（nearest-rank，`rank=ceil(p/100*n)`，1 起）；`n=0` → `null`；单位毫秒。 |
+| `retrieval.byProject` | 按 `project` 分组计数；`project IS NULL`（旧日志无 context）单独成组 `project: null`。排序：count 降序 → project 字典序升序 → NULL 最后。 |
+| `retrieval.byScopes` | 按 `scopes_json` 解码后的**组合**分组（`["project","global"]` 是一组）；NULL/非法 JSON/非 `project|global` 归 `scopes: null`。排序：count 降序 → JSON 升序 → NULL 最后。 |
+| `feedback.count` / `negative` / `withQuery` | 窗口内反馈条数 / `negative=1` 条数 / `query_id IS NOT NULL` 条数（能关联检索日志的反馈）。 |
+
+要点：`retrievalStats` 的 4 类 SELECT 与 `feedbackCounts` 各自包在只读事务里（同一 WAL 快照，数字互不撕裂）；不写库、无 schema 变更；无索引或旧 `HttpIndex` 未实现统计方法时返回稳定零值（**200**，不 503）。`retrieval_log`/`feedback` 无 `created_at` 索引：`?since`/分位数在大日志上是全表扫描（本地单用户工具，暂不新增索引）。
+
+### 14.2 结构化访问日志
+
+每次**成功**的 `/api/search`、`/api/answer` 向 stderr 输出一条单行 JSON（`console.error(JSON.stringify(entry))`）；不写 stdout、不改响应体、错误路径不输出；`emitHttpLog` 捕获异常，日志失败不影响请求。`createHttpServer({ log: null })` 关闭，`log` 可注入自定义通道（测试用）。
+
+| `event: "search"` 字段 | 含义 |
+| :--- | :--- |
+| `query` / `queryChars` | 截断 ≤120 字符的 query / 原始字符数 |
+| `project` / `scopes` | 请求 context 快照；未提供为 `null` |
+| `degraded` / `partial` | 网关响应三态标志 |
+| `latencyMs` | 网关响应 `latencyMs`（非 HTTP 墙钟） |
+| `resultCount` / `toolRefs` | 结果条数 / 联邦 `toolRefs` 条数（关闭态 0，字段恒定存在） |
+
+`event: "answer"` 行：`event / query / queryChars / project / scopes / mode`（`fast|deep|auto|null`）`/ degraded / latencyMs / resultCount / answerChars`（答案 digest 字符数）`/ citations`（citations 条数）`/ abstain`（弃权原因，无则 `null`）。安全口径：不打印请求头/密钥；query 截断按 UTF-16 code unit（emoji 可能被切半，仅影响日志可读性）。只覆盖 HTTP 入口，CLI `search`/`answer` 仍直接输出 JSON 到 stdout。
+
+### 14.3 索引迁移前自动备份
+
+实现：`src/index/store.ts:213-243`（`needsMigrationBackup` / `backupBeforeMigration`）、`:29-48`（`backupDatabaseFile`）、`:9-14`（`formatBackupTimestamp`）；测试 `tests/index-backup.test.ts` 7 例；`.gitignore` 忽略 `*.db.bak-*`。
+
+* **时机**：`IndexStore` 构造顺序为 open → `busy_timeout` → **判断是否需要备份 → 备份** → `journal_mode=WAL` → `CREATE IF NOT EXISTS` → `migrate()`。备份发生在任何建表/ALTER/迁移写入之前，只读过 PRAGMA 与 WAL checkpoint，因此备份是**旧库迁移前状态**（测试断言与打开前 db 文件逐字节一致）。
+* **是否备份**：`user_version < 2` **且** 已有用户表（排除 `sqlite_%` 内部表）。已 v2 的库不备份；全新空库（打开时无表）不备份。
+* **命名**：同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`（如 `index.db.bak-20261207112359`；UTC，定宽，字典序=时间序）；同秒冲突用 `COPYFILE_EXCL` 触发 EEXIST 后追加 `-2`、`-3`…（上限 100，绝不覆盖既有备份）。
+* **WAL 处理**：WAL 库先 `PRAGMA wal_checkpoint(TRUNCATE)` 把已提交页写回主文件并清空 WAL，再只复制主文件 → 备份是自洽单文件（不复制易失的 `-wal`/`-shm`）。checkpoint `busy != 0` 时**不复制、直接抛错**（宁可不启动也不产出缺数据备份）。
+* **失败策略**：备份失败（复制异常 / 命名 100 次冲突 / checkpoint busy）→ 构造抛错，不执行任何迁移写入；迁移事务失败 → 关句柄、**保留备份**，错误消息追加“（迁移前备份保留在 <path>）”。
+* **回滚**：人工步骤（README「回滚」）：停服务 → 把备份复制回 `index.db` → 删除 `index.db-wal`/`-shm` → `synaptex check`/检索验证。不做自动回滚代码；迁移反复失败会每次生成新备份（不覆盖），需人工清理。
+
+### 14.4 发布检查 / CI / 升级门禁脚本职责
+
+| 脚本 | 职责 | 边界 |
+| :--- | :--- | :--- |
+| `scripts/release.mjs`（`npm run release:check` / `prepublishOnly`） | 发布前 12 项检查：package.json 合法 JSON、version semver、`private !== true`、`license` 字段、`files` 白名单 7 项、`LICENSE`/`NOTICE` 存在、CHANGELOG 可发布性（规则 A 已发版段 / B Unreleased 有变更；语义需人工确认）、`npm pack --dry-run --json` 清单（必需项 + 禁止 `src/tests/eval/.tmp/.teamagents/node_modules/dist/tests`）、git 状态（dirty WARN，`--strict` FAIL）、build（`--skip-build` 跳过）。`--dry-run` 只打印发布步骤。exit 0 全 PASS / 1 FAIL / 2 参数错误 | **不执行 publish**、不联网（npm 子进程 cache 固定 `<repo>/.tmp/npm-cache`）、递归防护 `SYNAPTEX_RELEASE_ACTIVE`。spawn 的 npm 子进程带该变量；嵌套调用跳过 build/pack |
+| `.github/workflows/ci.yml` | Node 24.x：`npm ci` → `npm run build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录 `npm install <tgz>` 安装冒烟（断言 `dist/src/cli.js`、`node_modules/.bin/synaptex`、`--help` 用法输出且 exit ∈{0,2}、`init` exit 0） | 不引用 secrets、不 publish、不写用户目录（写路径仅 `$RUNNER_TEMP` 与 `SYNAPTEX_HOME=$RUNNER_TEMP/...`）；**不跑 live `synaptex check`**（需 OpenViking/KB，走发布前人工门禁） |
+| `eval/kb-qa/gate.mjs` | 升级门禁：读 `--report`（`score.mjs` JSON）或 `--run`（内部 spawn `score.mjs` 现算）复算 4 项检索门槛（k=5）：docRecall@5 ≥ max(0.79, baseline−0.02)、sectionRecall@5 ≥0.60、p95 ≤1200ms、负样本 FPR ≤10%；degraded 只报告、指标缺失按 FAIL。`--baseline` 缺省取 `eval/kb-qa/reports/product-base-2026-12-04.json`；`--live-checklist` 打印 10 步人工回归清单（bump → build/test → dsh-check → 80 条检索 → 答案/citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run → publish）；`--self-test` 28/28。exit 0 全 PASS / 1 FAIL/评分失败 / 2 参数或输入错误 | 不联网、不启动产品进程、不进 `npm test`/CI 必过集；只判检索门槛，答案质量/citation/迁移计数是人工项；`--run` 临时文件只落 `<repo>/.tmp/gate-*/` 并清理 |
+
+环境要求：Node `>=24.9.0 <25`（发布目标）；开发机 Node 26 可构建/测试，但 npm 会输出 `EBADENGINE` warning。安装冒烟依赖公共 registry（`@deepseek-ai/dsh-* 0.2.2-rc.5` rc 依赖），隔离环境需镜像/内网 registry。

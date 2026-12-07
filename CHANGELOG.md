@@ -100,6 +100,41 @@ M1.3：
 * 安全（整体审查 S-1/S-2/S-3 已修，2026-12-07）：`memoryTools[].url` 含 userinfo 凭据（如 `http://user:pass@host`）现在**配置期直接拒绝**（错误只给半脱敏 URL，不回显凭据），请改用 `apiKeyEnv`/`headers`/stdio `env`；运行期 HTTP/MCP 连接与 HTTP 状态错误统一脱敏，`federation.errors` 不含凭据或完整 URL；MCP `scopeMap` 查找改为只认自有键（原型键防御）；CLI 自建 wrapper 路径补 3 例 `spawn` 端到端测试，启动横幅仍不单测。
 * 安全口径未完全统一（M1.2 既有）：`openviking.baseUrl`/`sources[].baseUrl` 仍允许 userinfo，其 fetch 错误原文可能进入 `SearchResponse.error`；M1.4 统一处理（本次只覆盖 `memoryTools[]`）。
 
+### Added
+
+M1.4 发布与运维（2026-12-07）：
+
+* 发布面：`package.json` 增加 `license: UNLICENSED`、`repository`/`homepage`/`bugs`、`private:false`、`files` 白名单（`dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`）；新增 `LICENSE`（内部专有许可）与 `NOTICE`（16 个直接运行依赖均 MIT，第三方按自身条款）；`npm pack` 实测 **79 项 / 约 152KB 压缩（约 632KB 未压缩）**（T1）。
+* 发布检查脚本 `scripts/release.mjs`（零依赖）：`--check` 12 项（package.json/version/private/license/files、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态、build）、`--dry-run` 只打印发布步骤；`--strict` 把 dirty 升 FAIL；脚本**绝不执行 `npm publish`**。`package.json` 新增 `release:check`（`--check --skip-build`）与 `prepublishOnly`（`--check`，含 build）（T3）。
+* GitHub Actions CI `.github/workflows/ci.yml`：Node 24.x 矩阵，`npm ci` → build → test → `cli-probe --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录安装冒烟（断言 `dist/src/cli.js`、`--help` 用法输出、`init` exit 0；不跑 live `synaptex check`）；`permissions: contents: read`，无 secrets/publish（T2）。
+* 升级门禁 `eval/kb-qa/gate.mjs`（零依赖）：读 recorded run / `score.mjs` 报告复算 4 项检索门槛（docRecall@5 ≥ max(0.79, baseline−0.02)、sectionRecall@5 ≥0.60、p95 ≤1200ms、负样本 FPR ≤10%，k=5；degraded 只报告、指标缺失 FAIL），支持 `--report`/`--run`/`--baseline`/`--live-checklist`/`--self-test`；2026-12-07 真实报告 4/4 PASS（exit 0），`--self-test` 28/28（T4）。
+* 索引迁移前自动备份（`src/index/store.ts`）：旧库（`user_version<2` 且已有用户表）在 schema 迁移写入前，先 WAL checkpoint 再复制为同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`（同秒冲突 `-2`、`-3`…，上限 100）；备份失败 fail fast、不迁移；迁移失败保留备份并在错误消息给出路径；已 v2 库/全新空库不备份。新增 `tests/index-backup.test.ts` 7 例（含 WAL 未 checkpoint 崩溃恢复、备份失败不写 schema、同秒序号）（T5a）。
+* 可观测性（`src/http.ts`、`src/index/store.ts`）：`GET /api/stats[?since=]` 只读汇总检索量 / degraded / p50 / p95（最近秩）/ byProject / byScopes 与反馈 count/negative/withQuery，`since` 支持 Unix ms 与 ISO 8601、含边界，无索引返回稳定零值；`/api/search`、`/api/answer` 成功请求各输出一条单行 JSON 结构化日志到 stderr（`event/query/queryChars/project/scopes/degraded/partial/latencyMs/resultCount/toolRefs`；answer 另含 `mode/answerChars/citations/abstain`），query 截断 120 字符、不打印密钥，`log:null` 可关闭。新增 `tests/http-stats.test.ts` 11 例；schema 零变更、旧端点 JSON 逐字不变（T5b）。
+* 文档：README 新增「安装 / 升级 / 回滚 / 发布」，`docs/architecture.md` 新增 §14（`/api/stats`、结构化日志、迁移备份、发布/门禁脚本职责）并修正过期打包描述，`docs/development-plan.md` 新增 §6.4 M1.4 完成情况（T6）。
+
+### Changed
+
+M1.4：
+
+* `package.json#files` 由 `["dist","profiles","web","README.md","CHANGELOG.md"]` 扩为白名单并排除 `dist/tests`：包清单 137 → **79** 项、压缩 271KB → 约 152KB（编译测试 JS/map 不再入包）。
+* `package.json#private` 由 `true` 改为 `false`，允许发内网 registry（本地仍只 dry-run；发布须人工）。
+* `package.json#scripts` 新增 `release:check`、`prepublishOnly`；`npm run build`/`npm test`/版本号未改。
+* `npm test` 370/370（29 个测试文件；M1.4 新增 19 例：`index-backup` 7 + `http-stats` 12；其中 http-stats 12 例含审查修复轮补充的 byScopes 归一化用例）。
+
+### Known limits
+
+M1.4：
+
+* **publish 未执行（blocked/人工）**：仓库无内网 registry 地址与凭据，`npm publish` 必须人工在具备凭据的环境执行；release 脚本与 CI 都明确不 publish。
+* **CI 未在 GitHub Actions 真跑（partial）**：workflow 仅通过本地 YAML/结构校验（43/43）与安装冒烟语义模拟（9/9）；Node 24/ubuntu 的 `npm ci`、单测、安装冒烟待 push 后首跑；「PR 必过」还需仓库 branch protection 设置。
+* **Node 24 未本机验证（partial）**：开发机 Node v26.13.1；engines 声明 `>=24.9.0 <25`，Node 24 的 answer 与安装冒烟由 CI 覆盖（未跑）。
+* 当前 CLI 无独立 `--help` 子命令：`--help` 打印用法到 stderr 且 **exit 2**（CI 断言容忍 0|2，不允许 1）；若要求 exit 0 需另开任务改 CLI。
+* 版本仍 `0.1.0` 未 bump，CHANGELOG 仍有未折段 Unreleased：release check 报 2 个 WARN（Unreleased 未折段、git dirty）；正式发布前应 bump 版本并整理 CHANGELOG。
+* `npm install <tgz>` 安装冒烟依赖公共 registry 拉 `@deepseek-ai/dsh-* 0.2.2-rc.5` 等 rc 包（本机离线 `--offline` 失败 ENOTCACHED、联网成功）；内网隔离环境需镜像/内网 registry。
+* 迁移备份为文件级快照（与 db 同目录等大）：磁盘不足时启动 fail fast；迁移反复失败会累积多个备份需人工清理；并发打开同一 v1 旧库时 WAL checkpoint busy 会拒绝启动（宁可不启动也不产出坏备份）。回滚为人工步骤（停服务→复制 bak→删 `-wal`/`-shm`→check/检索），未实现自动回滚代码。
+* `/api/stats` 的 `created_at` 无索引：`?since=`/分位数在大日志上为全表扫描；日志长期只增不减的清理策略在 M1.4 范围外。结构化日志只覆盖 HTTP 入口，CLI `search`/`answer` 未加 JSON 行；query 按 UTF-16 code unit 截断 120 字符。
+* gate 只判检索门槛：答案质量、citation 支持率、迁移计数是 `--live-checklist` 人工项，脚本无法阻止绕过（仍可手动 publish）。
+
 ## 0.1.0 (2026-12-05)
 
 首个正式 M0 版本。

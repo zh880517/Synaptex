@@ -13,28 +13,99 @@
 
 ## 要求
 
-* Node `>=24.9.0 <25`；开发机 Node 26 可构建/测试，但 `/api/answer` 建议用 Node 24。
+* Node `>=24.9.0 <25`（`package.json#engines`，发布目标是 Node 24 LTS）；开发机 Node 26 可构建/测试，但 `/api/answer` 与发布冒烟以 Node 24 为准。
 * OpenViking 可用（默认 `http://127.0.0.1:1933`），KB 默认 `viking://resources/mlbb/battle`。
 * `/api/answer` 需要 LLM key（默认环境变量 `LITLLM_API_KEY`）；纯检索不需要 DSH/LLM。
 
-## 快速开始
+## 安装
+
+### 从源码（开发）
 
 ```powershell
-npm install
-npm run build
-
-node dist/src/cli.js init          # 创建数据目录/config.json
-node dist/src/cli.js index         # 从 OpenViking 建/刷新章节索引
-node dist/src/cli.js check         # OpenViking + 索引 + Gateway 自检
-node dist/src/cli.js search 技能施法主链路
-node dist/src/cli.js search 技能施法主链路 --project mltrunk --scopes project,global
-node dist/src/cli.js search 技能施法主链路 --federation   # 需先配置 memoryTools（见下）
-node dist/src/cli.js answer 技能施法主链路 --mode fast --project mltrunk
-node dist/src/cli.js start         # http://127.0.0.1:4318
-node dist/src/cli.js mcp           # stdio MCP：search / answer / expand
+npm ci              # 按 package-lock.json 安装（开发机 Node 26 也可）
+npm run build       # tsc → dist/
 ```
 
-数据目录：`$SYNAPTEX_HOME` > `%APPDATA%\Synaptex` > `~/.synaptex`。`index.db` 是派生索引，可随时用 `synaptex index` 重建；索引缺失时检索会实时查 OpenViking。
+`npm ci` 需要访问公共 registry（DSH 依赖为 `0.2.2-rc.5` rc 包）；日常开发与 CI 统一用 `npm ci`，不要用 `npm install` 改写 lockfile。
+
+### 发布包（npm 全局安装）
+
+发布形态是 `@synaptex/cli`（`bin: synaptex`）。内网 registry 发布后：
+
+```powershell
+npm install -g @synaptex/cli           # 内网 registry
+npm install -g synaptex-cli-0.1.0.tgz  # 或离线 tgz（npm pack 产物）
+```
+
+包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **79 项 / 约 152KB 压缩**）。安装后直接用 `synaptex` 命令；从源码跑则是 `node dist/src/cli.js`。
+
+### 初始化流程
+
+```powershell
+synaptex init     # 创建数据目录/config.json（已存在不改）
+synaptex index    # 从 OpenViking 建/刷新章节索引（需 OpenViking 可用）
+synaptex check    # OpenViking + 索引 + Gateway 自检
+synaptex start    # http://127.0.0.1:4318
+```
+
+初始化后可先检索验证，再按需 `answer` / `mcp`：
+
+```powershell
+synaptex search 技能施法主链路
+synaptex search 技能施法主链路 --project mltrunk --scopes project,global
+synaptex search 技能施法主链路 --federation   # 需先配置 memoryTools（见下）
+synaptex answer 技能施法主链路 --mode fast --project mltrunk
+synaptex mcp                                  # stdio MCP：search / answer / expand
+```
+
+### 数据目录
+
+优先级：`$SYNAPTEX_HOME` > `%APPDATA%\Synaptex`（Windows）> `~/.synaptex`。要固定到指定目录时显式设置 `SYNAPTEX_HOME`（例：`$env:SYNAPTEX_HOME = "D:\synaptex-data"`）——升级/回滚前备份的就是这个目录。`config.json` 是配置（需备份），`index.db` 是派生索引（可随时用 `synaptex index` 重建；索引缺失时检索会实时查 OpenViking），`dsh-home/` 是内嵌 DSH 的隔离 HOME。
+
+### 许可证与第三方声明
+
+`package.json#license` 为 `UNLICENSED`：内部专有软件，仅限授权内部使用，不授予再分发/子许可/发布/销售权利，详见 [LICENSE](LICENSE)。第三方组件各自按自身条款授权、不受本许可影响，见 [NOTICE](NOTICE)（16 个直接运行依赖均为 MIT；完整依赖图与版本以 `package-lock.json` 为准）。
+
+## 升级
+
+`index.db` 跨版本向前迁移（当前 schema v2）。升级步骤：
+
+1. 停服务（`synaptex start` / `mcp` 进程 Ctrl+C；SIGINT/SIGTERM 会关闭 DB/DSH）。
+2. 备份数据目录（整目录复制到仓库外备份位置；至少 `config.json` + `index.db`）。
+3. 安装新版本：`npm install -g <新 tgz>` 或 `npm install -g @synaptex/cli@<version>`。
+4. 首次打开旧库时**自动迁移**：迁移写入前在同目录生成 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒冲突追加 `-2`、`-3`…）；备份失败则启动失败、**不迁移**（不会写入半迁移库）；迁移失败时备份保留、错误消息含备份路径。已 v2 的库与全新空库不生成备份。
+5. `synaptex index`（可选，刷新索引）→ `synaptex check`；`synaptex start` 后用 `GET /api/stats` 看检索量/延迟/degraded/反馈是否正常。
+6. 跑升级门禁与人工清单；任一失败按「回滚」处理。
+
+```powershell
+node eval/kb-qa/gate.mjs --report eval/kb-qa/reports/m1.2-full80-2026-12-06.json --baseline eval/kb-qa/reports/product-base-2026-12-04.json
+node eval/kb-qa/gate.mjs --live-checklist
+```
+
+`gate.mjs` 判 4 项检索门槛（docRecall@5 / sectionRecall@5 / p95 / 负样本 FPR，k=5；degraded 只报告，指标缺失按 FAIL），全 PASS（exit 0）才继续；`--live-checklist` 打印 DSH 升级 / KB 大版本 / schema 迁移 / 发布前的人工清单（bump → build/test → dsh-check → 80 条检索 → 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run → publish）。门禁只覆盖检索，答案质量 / citation / 迁移计数需人工记录证据。
+
+## 回滚
+
+**数据回滚**（迁移后检索异常、计数不对时）：
+
+1. 停服务。
+2. 把迁移前备份复制回 `index.db`：`Copy-Item <dataDir>\index.db.bak-<UTC> <dataDir>\index.db -Force`。
+3. 删除 `index.db-wal` / `index.db-shm`（备份是 checkpoint 后的自洽单文件；残留 WAL 会让 SQLite 读到不一致页）。
+4. `synaptex check` + 小样本 `synaptex search` 验证；需要时 `synaptex index` 重建派生索引。
+5. 保留备份文件供复查，确认无误后再清理。迁移反复失败会累积多个备份（同秒 `-2`…），需人工清理。
+
+**版本回滚**：`npm install -g <旧版本号或旧 tgz>`。旧版本不认识新库 schema（v2 列），因此版本回滚要**同时做数据回滚**；`config.json` 新旧版本通常兼容，但改字段前请先备份。
+
+## 发布
+
+发布面（`private: false` + `license: UNLICENSED` + `files` 白名单 + `LICENSE`/`NOTICE`）与门禁脚本已就绪；**脚本与 CI 都不会执行 `npm publish`**，真正发布需要内网 registry 地址与凭据、人工执行：
+
+1. 发布前检查：`npm run release:check`（= `scripts/release.mjs --check --skip-build`，本地演练）；正式发布用 `node scripts/release.mjs --check`（含 build），或直接在 `npm publish` 时由 `prepublishOnly` 自动跑同一检查。12 项：package.json / version / private / license / `files` 白名单、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态（dirty 仅 WARN，`--strict` 才 FAIL）、build。exit 0 = PASS；当前基线（2026-12-07）：`node scripts/release.mjs --check` exit 0（10 PASS / 2 WARN / 0 SKIP，WARN = Unreleased 未折段、git dirty）。
+2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（79 项、含 `dist/src/cli.js`、不含 `dist/tests`/`src`/`tests`/`eval`）。
+3. 内网 registry 人工 `npm publish`（需凭据；可先用 `npm publish --dry-run` 看清单）。
+4. 发布后在新机器按本 README「安装」复验：`npm install -g` → `synaptex init` → `synaptex check` → `search`。
+
+CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/cli.js` 存在、`--help` 用法输出、`init` exit 0）。CI **不跑** `synaptex check`（需要 live OpenViking/KB）；真实 KB 冒烟属发布前人工门禁。当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、Node 24 未本机验证（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 配置
 
@@ -180,6 +251,9 @@ HTTP：
 | `GET /api/section?uri=&heading=` | 单个 section 正文 |
 | `POST /api/answer` | `{query, topK?, mode?, project?, scopes?}` → 1~5 条关键点 + citations |
 | `POST /api/feedback` | `{queryId?, usedIds?, negative?}` |
+| `GET /api/stats?since=` | 只读汇总检索量 / p50 / p95 / degraded / 反馈计数；`since` 可选（Unix ms 或 ISO 8601，含边界），无索引返回稳定零值 |
+
+`/api/search`、`/api/answer` 成功请求各向 stderr 输出一条单行 JSON 结构化日志（`event/query/queryChars/project/scopes/degraded/latencyMs/resultCount`，answer 另含 `mode/answerChars/citations/abstain`；query 截断到 120 字符，不打印请求头/密钥），可用 `createHttpServer({log:null})` 关闭。字段与口径见架构文档 §14。
 
 `project` 为非空字符串；`scopes` 为 `["project","global"]` 子集（去重，空数组 400）。多 source 时响应追加 `sources`/`partial` 与命中归属 `source/project/scope`；单 source 输出与旧版一致。`federation` 为可选布尔（非布尔 400）：缺省跟 `config.federation.enabled`，显式 true/false 只影响本次请求；关闭态响应不出现 `toolRefs`/`federation` 键。
 
@@ -214,7 +288,16 @@ M1.3 新增（默认关闭）：
 * `memoryTools[].url` 含 userinfo 凭据（如 `http://user:pass@host`）会在配置期被拒绝（错误只给半脱敏 URL）；运行期 HTTP/MCP 错误统一脱敏，`federation.errors` 不含凭据或完整 URL。
 * mock 延迟门禁（2026-12-07）：p95 增量 **216.7ms ≤ 300ms**、`resultsIdentical=true`、超时用例 10/10 记录；真实 OpenViking live 手工观测两轮（p95 636→802ms、`degraded` 0→1），真实抖动明显、不设自动门禁。
 
-测试 **351** 项（27 个测试文件）。
+M1.4 新增（发布与运维，2026-12-07）：
+
+* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **79 项 / 约 152KB 压缩**。
+* 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/test/probe/pack/干净目录安装冒烟，不跑 live `synaptex check`）。
+* 升级门禁 `eval/kb-qa/gate.mjs`：读 run/report 复算 4 项检索门槛（docRecall@5 / sectionRecall@5 / p95 / 负样本 FPR，k=5，degraded 只报告），另有 `--live-checklist` 人工清单与 `--self-test`。
+* 索引迁移前自动备份：旧库（`user_version<2` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
+* 可观测性：`GET /api/stats`（检索量 / p50 / p95 / degraded / 反馈，`?since=` 窗口）+ `/api/search`、`/api/answer` 单行 JSON 结构化日志（stderr，query ≤120 字符，不打印密钥）。
+* 安装 / 升级 / 回滚 / 发布文档（本 README 新增章节）。
+
+测试 **370** 项（29 个测试文件）。
 
 默认关闭（有实现，按需开启）：Engram 图扩散、unit rerank、strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
 
@@ -226,7 +309,7 @@ M1.3 新增（默认关闭）：
 * answerability 在 20 条新负样本上弃权 18（答案级 FP 10%），其中 kbq-0104/0106 仍会产生答案；阈值按 104 条（20 新负 + 74 旧正 + 10 新多跳）校准，换 KB/领域需重标。
 * 多跳题 LLM judge 覆盖 **0.57**（M1.1b，目标 0.60；旧 80 judge 0.610→0.582）；列入可选 M1.1c。
 * 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
-* `package.json` 仍 `private: true`，尚未发布 registry。
+* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 79 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 测试
 

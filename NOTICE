@@ -1,0 +1,41 @@
+Synaptex — Third-Party Notices
+
+Synaptex is proprietary software distributed under the terms in the LICENSE
+file (license identifier: UNLICENSED; internal use only). The proprietary
+license of Synaptex does not alter, limit or replace the licenses of
+third-party software that Synaptex depends on or is distributed with. Each
+third-party component remains licensed under its own terms.
+
+Direct runtime dependencies (all MIT licensed, as recorded in each installed
+package's metadata):
+
+* @deepseek-ai/cordis 4.1.0
+* @deepseek-ai/cordis-plugin-group 1.1.0
+* @deepseek-ai/cordis-plugin-include 1.1.0
+* @deepseek-ai/cordis-plugin-loader 1.1.0
+* @deepseek-ai/dsh-agent 0.2.2-rc.5
+* @deepseek-ai/dsh-app-boot 0.2.2-rc.5
+* @deepseek-ai/dsh-base 0.2.2-rc.5
+* @deepseek-ai/dsh-cmdline 0.2.2-rc.5
+* @deepseek-ai/dsh-home-paths 0.2.2-rc.5
+* @deepseek-ai/dsh-http-proxy 0.2.2-rc.5
+* @deepseek-ai/dsh-launch-environment 0.2.2-rc.5
+* @deepseek-ai/dsh-llm 0.2.2-rc.5
+* @deepseek-ai/dsh-mcp-client 0.2.2-rc.5
+* @deepseek-ai/dsh-tools 0.2.2-rc.5
+* @modelcontextprotocol/sdk 1.32.2
+* zod 3.25.76
+
+The exact dependency graph and pinned versions are recorded in
+package-lock.json. Each installed package under node_modules/ ships its own
+LICENSE file and/or package.json "license" field, which are authoritative for
+that component. License families observed in the installed dependency tree
+(non-exhaustive) include MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
+0BSD, BlueOak-1.0.0, Unlicense, Python-2.0, (MIT OR CC0-1.0), and
+Apache-2.0 AND LGPL-3.0-or-later; some platform-specific packages are
+optional and may not be installed on every machine.
+
+Full third-party license texts are not reproduced here. Refer to the LICENSE
+file distributed with each third-party package (or its package.json "license"
+field) and to package-lock.json for the authoritative list of components,
+versions and license terms.

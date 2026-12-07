@@ -1,6 +1,6 @@
 # Synaptex 后续开发计划
 
-> 状态：M0 已完成（2026-12-05）；本计划覆盖 M1
+> 状态：M0 已完成（2026-12-05）；M1.1 完成（有偏差）、M1.1b 部分达成、M1.2 部分完成、M1.3 完成、M1.4 部分完成（发布 blocked，2026-12-07）；本计划覆盖 M1
 > 基线：[architecture.md](architecture.md)、`eval/kb-qa/final-conclusion-2026-12-04.md`
 > 原则：先补质量与可信度，再扩范围与来源，最后发布；每个里程碑必须有可复跑的验收。
 
@@ -37,6 +37,16 @@ flowchart LR
 ```
 
 执行顺序：**M1.1 → M1.2 → M1.3 → M1.4**。M1.1 先解决所有接口共用的可信度问题；M1.2 会改 gateway/index 数据模型，放在 M1.3 之前；发布会把前三步的验收固化成门禁。
+
+**里程碑状态（2026-12-07）：**
+
+| 里程碑 | 状态 | 说明 |
+| :--- | :--- | :--- |
+| M1.1 | 完成（有偏差） | citation heuristic 82.8% 未达 90%、deep 成功率未测、否定词一致性未实现（§3.4） |
+| M1.1b | 部分达成 | 多跳 judge 0.57 < 0.60；30 条 p95 8214ms 触发回退条件 #2，Lead 豁免（§3.5） |
+| M1.2 | 部分完成 | 代码/接口/单测完成，live 80 条回归四项门禁 PASS（2026-12-06）；第二真实 KB 与跨项目 `must_not` blocked（§4.4） |
+| M1.3 | 完成 | 6 任务全完成；独立审查 3 条 should-fix 已修；live 延迟不设自动门禁（§5.5） |
+| M1.4 | 部分完成 / 发布 blocked | 6 任务交付：发布面/CI/发布检查/升级门禁/迁移备份/可观测性/文档；publish、CI 首跑、Node 24 本机验证未完成（§6.4） |
 
 ## 3. M1.1 答案质量与引用可信度
 
@@ -310,6 +320,49 @@ MemoryToolSource
 * CI 绿色；release dry-run 通过。
 * DSH 升级流程有清单：bump → dsh-check → 80 条回归 → citation 抽检 → 发布。
 * 数据迁移前自动备份，失败可回滚。
+
+### 6.4 M1.4 完成情况（2026-12-07）
+
+状态：**6 个任务全部交付（T2 为 partial）；文档收口完成；发布（publish）、CI 首跑、Node 24 本机验证仍 blocked/partial**。基线 HEAD `4bfb7a8` + 未提交 M1.4 改动；版本仍 `0.1.0` 未 bump。本机门禁（2026-12-07）：`npm run build` exit 0；`npm test` **370/370**（29 个测试文件）；`node scripts/release.mjs --check`（含 build）exit 0（10 PASS / 2 WARN / 0 SKIP）、`npm run release:check`（`--skip-build` 本地演练）exit 0（9 PASS / 2 WARN / 1 SKIP）、`--dry-run --skip-build` exit 0；`node eval/kb-qa/gate.mjs --report eval/kb-qa/reports/m1.2-full80-2026-12-06.json --baseline eval/kb-qa/reports/product-base-2026-12-04.json` exit 0（4/4 PASS）。
+
+**任务状态：**
+
+| # | 任务 | 产出 | 状态 |
+| :--- | :--- | :--- | :--- |
+| 1 | 包元数据：`private:false`、license、repository、files 校验 | `package.json`、`LICENSE`、`NOTICE` | **完成**。`license:UNLICENSED`（内部专有）、`repository/homepage/bugs`、`files` 白名单（含 `!dist/tests`）；`npm pack` 137 → **79 项**、约 271KB → 约 152KB 压缩；LICENSE/NOTICE 入库；负面清单断言 39/39（T1 报告） |
+| 2 | GitHub Actions：Node 24 matrix + test + pack + install smoke | `.github/workflows/ci.yml` | **partial**。workflow 已落盘（Node 24.x；`npm ci`/build/test/`cli-probe --self-test`/`npm pack --dry-run`/`$RUNNER_TEMP` 安装冒烟；`contents: read`，无 secrets/publish）；本地 YAML+结构校验 43/43、安装冒烟语义模拟 9/9；**Actions 未真跑**、「PR 必过」需 branch protection 设置 |
+| 3 | 发布脚本：`prepublishOnly` 构建、版本/CHANGELOG 检查 | `scripts/release.mjs`、`package.json` scripts | **完成**。`--check` 12 项（package.json/semver/private/license/files、LICENSE/NOTICE、CHANGELOG 规则 A/B、pack 清单、git、build），`--dry-run` 只打印步骤；本仓库 `--check --skip-build` exit 0，`--strict` dirty exit 1，8 组负例 fixture 全部 exit 1/2；脚本**不 publish**、不写用户目录 |
+| 4 | 升级门禁脚本：读 recorded run 复算分数；live 回归清单 | `eval/kb-qa/gate.mjs`、`eval/kb-qa/README.md` | **完成**。4 项门槛（docRecall@5 ≥ max(0.79, baseline−0.02)、sectionRecall@5 ≥0.60、p95 ≤1200ms、负样本 FPR ≤10%，k=5；degraded 只报告、指标缺失 FAIL）+ `--run`/`--live-checklist`/`--self-test`（28/28）；2026-12-07 真实报告 4/4 PASS exit 0（0.8514 / 0.7027 / 625ms / 0%） |
+| 5 | `/api/stats` + 结构化日志 | `src/http.ts`、`src/index/store.ts`、`tests/http-stats.test.ts` | **完成**。`GET /api/stats[?since=]`（检索量/degraded/p50/p95/byProject/byScopes + 反馈 count/negative/withQuery；`since` 支持 Unix ms 与 ISO 8601、含边界；无索引稳定零值）；`/api/search`/`/api/answer` 单行 JSON 日志（stderr，query ≤120 字符、不含密钥）；+11 例；schema 零变更、旧端点 JSON 逐字不变 |
+| 6 | 安装/升级/回滚文档 | README、CHANGELOG、architecture、本计划 | **完成**。README「安装 / 升级 / 回滚 / 发布」四节；architecture §14（`/api/stats`、结构化日志、迁移备份、发布/门禁脚本职责）；CHANGELOG M1.4 段；本 §6.4 |
+
+**§6.3 验收逐条对照：**
+
+| 验收条目 | 结果 | 证据 / 说明 |
+| :--- | :--- | :--- |
+| `npm pack` + 干净目录安装 + `synaptex check` 通过 | **PASS（本机 Node 26 实测，2026-12-07）** | `.tmp/install-pack/synaptex-cli-0.1.0.tgz`（79 项 / 150,192 B，文档收口前）；`.tmp/install-smoke` 干净目录：`npm install --offline` 失败（ENOTCACHED，缓存无 rc 依赖）→ 普通 `npm install <tgz>` exit 0（490 packages，2m，公共 registry）；`node_modules/@synaptex/cli/dist/src/cli.js` 存在；`--help` exit 2 + 用法输出到 stderr；`SYNAPTEX_HOME=<repo>/.tmp/install-smoke-home init` exit 0（仅写该目录 `config.json`）；`SYNAPTEX_HOME=<repo>/.tmp/eval-base node <installed cli> check` **exit 0**（真实 OpenViking：health ok、197 docs/2252 sections、Gateway `degraded=false results=5 latency=552ms`）。证据 `.tmp/team/reports/m1.4-t6.md` |
+| Node 24 下 `answer` 通过 | **未验证（partial）** | 开发机 Node v26.13.1；Node 24 由 CI 矩阵覆盖（未真跑）；`/api/answer` 依赖 LLM key，属人工冒烟 |
+| CI 绿色 | **未验证（partial/blocked）** | workflow 本地静态+语义校验通过；Actions 首跑需 push；branch protection 需仓库设置 |
+| release dry-run 通过 | **PASS** | `node scripts/release.mjs --check`（含 build）exit 0（10 PASS / 2 WARN / 0 SKIP）；`npm run release:check` exit 0（9 PASS / 2 WARN / 1 SKIP）；`--dry-run --skip-build` exit 0（打印 7 步、不 publish）。WARN = Unreleased 未折段、git dirty；SKIP = `--skip-build` |
+| DSH 升级流程有清单 | **PASS** | `node eval/kb-qa/gate.mjs --live-checklist`（10 步：确认版本 → bump → build/test → dsh-check → 80 条检索 → 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run → publish）；检索门槛由 `gate.mjs` 自动判 |
+| 数据迁移前自动备份，失败可回滚 | **PASS（自动备份）/ 回滚为人工步骤** | `src/index/store.ts`：旧库（`user_version<2` 且已有表）在迁移写入前 WAL checkpoint 后复制 `<db>.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`…，上限 100）；备份失败不迁移、迁移失败保留备份；7 例测试（含 WAL 未 checkpoint 崩溃恢复、失败不写 schema、同秒序号）。回滚步骤写入 README（停服务 → 复制 bak → 删 `-wal`/`-shm` → check/检索）；未做自动回滚代码（任务边界） |
+
+**已知限制 / 残余风险：**
+
+* **publish 未执行（blocked/人工）**：仓库无内网 registry 地址与凭据；release 脚本与 CI 都明确不 publish，`npm publish` 必须人工在具备凭据的环境执行。版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前应 bump 版本并整理 CHANGELOG（release check 已 WARN）。
+* **CI 未在 GitHub Actions 真跑（partial）**：Node 24/ubuntu 的 `npm ci`、`npm test`、安装冒烟只做过本地静态/语义校验；「PR 必过」需 branch protection 设置。「CI 绿色」在首跑前不能宣称达成。
+* **Node 24 未本机验证（partial）**：开发机 Node 26，`/api/answer`、安装冒烟均在 Node 26 上跑；Node 24 差异待 CI 首跑。安装时 npm 会输出 `EBADENGINE` warning（当前 Node 26 ≠ engines 范围）。
+* **安装冒烟依赖公共 registry**：`npm install <tgz>` 需拉 `@deepseek-ai/dsh-* 0.2.2-rc.5` 等 rc 依赖（本机离线失败、联网成功）；内网隔离环境需镜像/内网 registry。CI 的 `npm ci` 同依赖。
+* **CLI `--help` 契约**：当前无独立 `--help` 子命令，exit 2（用法在 stderr）；CI 断言容忍 0|2、不允许 1。若要求 exit 0 需另开任务改 `src/cli.ts`。
+* **迁移备份是文件级快照**：与 db 同目录等大，磁盘不足时启动 fail fast；迁移反复失败会累积多个备份；并发打开同一 v1 旧库时 WAL checkpoint busy 会拒绝启动（宁可不启动也不产出坏备份）。
+* **`/api/stats` 无 `created_at` 索引**：`?since=`/分位数在大日志上为全表扫描；`retrieval_log`/`feedback` 只增不减的清理策略不在 M1.4。结构化日志只覆盖 HTTP 入口，CLI `search`/`answer` 未加 JSON 行。
+* **安全口径未完全统一（M1.3 遗留）**：`openviking.baseUrl`/`sources[].baseUrl` 仍允许 userinfo，其 fetch 错误原文可能进入 `SearchResponse.error`（M1.3 只覆盖 `memoryTools[]`）。
+* **gate 只判检索门槛**：答案质量、citation 支持率、迁移计数是 `--live-checklist` 人工项，脚本无法阻止绕过（仍可手动 publish）。
+* **测试/探针安全**：CI 在 GitHub runner 上执行 `cli-probe --self-test`（本地曾被会话 guard 启发式拦截，属环境策略差异）。
+
+**审查修复（2026-12-07，M1.4 整体审查 PASS_WITH_MINOR：0 must-fix / 2 should-fix / 13 nit）：** S-1 release 检查顺序（build 先于 pack，干净 checkout 不再误报 pack 缺 dist）、S-2 CI 补 manifest 断言（`release.mjs --check --skip-build`）已修；高价值 nit 一并处理：byScopes 顺序/去重归一化、release CHANGELOG 规则收紧、pack 禁止面扩展（src/tests/eval/docs/.github/scripts 等）、gate 退出码 README 校正。修复后 `npm test` **370/370**（M1.4 新增 19 例），`release.mjs --check` 10 PASS/2 WARN/0 FAIL，gate `--self-test` 28/28、真实报告 4/4 PASS。
+
+**结论**：M1.4 的发布面（元数据/License/CI/发布检查脚本）、升级门禁、迁移备份、可观测性与安装/升级/回滚/发布文档已交付，并通过本机门禁（build 0、370/370、release check exit 0、gate 4/4 PASS、安装冒烟 + 真实 OpenViking `check` exit 0）；**实际 publish、CI 首跑、Node 24 本机验证仍 blocked/partial**，因此 M1.4 整体记 **部分完成（发布 blocked）**。下一步：Lead 决定 bump 版本并折 CHANGELOG → push 触发 CI 首跑 → 内网 registry 人工 publish → 新机器按 README 安装并 `synaptex check` 复验。
 
 ## 7. 实验 backlog（不阻塞 M1）
 

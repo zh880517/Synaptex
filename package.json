@@ -1,8 +1,17 @@
 {
   "name": "@synaptex/cli",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
+  "license": "UNLICENSED",
   "description": "Synaptex knowledge retrieval gateway (M0: chapter-level search over KB)",
+  "homepage": "https://github.com/zh880517/Synaptex#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zh880517/Synaptex.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zh880517/Synaptex/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=24.9.0 <25"
@@ -19,14 +28,19 @@
     "index": "node dist/src/cli.js index",
     "extract": "node dist/src/cli.js extract",
     "units": "node dist/src/cli.js units",
-    "probe:cli": "node scripts/cli-probe.mjs"
+    "probe:cli": "node scripts/cli-probe.mjs",
+    "release:check": "node scripts/release.mjs --check --skip-build",
+    "prepublishOnly": "node scripts/release.mjs --check"
   },
   "files": [
     "dist",
+    "!dist/tests",
     "profiles",
     "web",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "dependencies": {
     "@deepseek-ai/cordis": "~4.1.0",

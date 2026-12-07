@@ -3,8 +3,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { resolveDefaultProject, resolveMemoryTools } from './config.js';
 import { FederatedGateway } from './federation.js';
 import type { FederationTool } from './federation.js';
+import type { FeedbackCounts, RetrievalStats } from './index/store.js';
 import { closeMemoryTools } from './sources/index.js';
 import type {
+  AnswerMode,
   AnswerRunner,
   AppConfig,
   GatewayRunner,
@@ -23,6 +25,73 @@ const MAX_TOP_K = 50;
 /** 检索可见范围枚举；HTTP 与 Gateway 共用同一字面量集合。 */
 const SOURCE_SCOPES: readonly SourceScope[] = ['project', 'global'];
 
+/** 结构化访问日志里的 query 截断上限：只用于可观测，绝不打印完整 query。 */
+const MAX_LOG_QUERY_CHARS = 120;
+
+/** 结构化访问日志中的 scopes：请求上下文快照；未提供为 null。 */
+type LoggedScopes = readonly SourceScope[] | null;
+
+/** 检索结构化日志（单行 JSON，缺省 stderr）。字段稳定，供日志采集按 event 解析。 */
+export interface HttpSearchLogEntry {
+  event: 'search';
+  query: string;
+  queryChars: number;
+  project: string | null;
+  scopes: LoggedScopes;
+  degraded: boolean;
+  partial: boolean;
+  latencyMs: number;
+  resultCount: number;
+  toolRefs: number;
+}
+
+/** 答案结构化日志（单行 JSON，缺省 stderr）。字段稳定，供日志采集按 event 解析。 */
+export interface HttpAnswerLogEntry {
+  event: 'answer';
+  query: string;
+  queryChars: number;
+  project: string | null;
+  scopes: LoggedScopes;
+  mode: AnswerMode | null;
+  degraded: boolean;
+  latencyMs: number;
+  resultCount: number;
+  answerChars: number;
+  citations: number;
+  abstain: string | null;
+}
+
+export type HttpLogEntry = HttpSearchLogEntry | HttpAnswerLogEntry;
+
+/** 缺省日志通道：一行 JSON 写 stderr（与既有 `[synaptex]` 错误日志共用 stderr，不混入 stdout）。 */
+function defaultHttpLog(entry: HttpLogEntry): void {
+  console.error(JSON.stringify(entry));
+}
+
+/** 截断 query 供日志使用；完整内容只在请求体/响应里，不落日志。 */
+function truncateLogQuery(query: string): string {
+  return query.length > MAX_LOG_QUERY_CHARS ? query.slice(0, MAX_LOG_QUERY_CHARS) : query;
+}
+
+/** 提交一条结构化访问日志；日志失败绝不影响请求（可观测性不能成为请求失败原因）。 */
+function emitHttpLog(options: HttpServerOptions, entry: HttpLogEntry): void {
+  if (options.log === null) return;
+  try {
+    (options.log ?? defaultHttpLog)(entry);
+  } catch {
+    /* ignore：日志通道异常不影响响应 */
+  }
+}
+
+/** /api/stats 的稳定零值形状（无索引 / 索引未实现统计方法时）。 */
+function emptyRetrievalStats(): RetrievalStats {
+  return { count: 0, degraded: 0, p50: null, p95: null, byProject: [], byScopes: [] };
+}
+
+function emptyFeedbackCounts(): FeedbackCounts {
+  return { count: 0, negative: 0, withQuery: 0 };
+}
+
 /** HTTP 层可选接的本地索引：状态、检索日志与反馈。 */
 export interface HttpIndex {
   counts(): { documents: number; sections: number };
@@ -37,6 +106,10 @@ export interface HttpIndex {
   ): number;
   logFeedback(queryId: number | null, usedIds: readonly string[], negative: boolean): void;
   getSections(uri: string): KbSection[] | null;
+  /** 只读统计（可选）：旧实现/测试假 index 可不提供，/api/stats 退化为零值。 */
+  retrievalStats?(options?: { sinceMs?: number }): RetrievalStats;
+  /** 只读反馈计数（可选）；语义同 retrievalStats 的 sinceMs 窗口。 */
+  feedbackCounts?(options?: { sinceMs?: number }): FeedbackCounts;
 }
 
 export interface HttpServerOptions {
@@ -51,6 +124,11 @@ export interface HttpServerOptions {
   memoryTools?: readonly FederationTool[];
   /** 联邦 tools 的有效 project 缺省；缺省由 config 派生（`resolveDefaultProject`）。 */
   defaultProject?: string;
+  /**
+   * 结构化访问日志通道：每次成功 /api/search、/api/answer 各输出一条稳定 JSON 行。
+   * 缺省 `console.error(JSON.stringify(entry))`（stderr）；传 `null` 关闭。
+   */
+  log?: ((entry: HttpLogEntry) => void) | null;
 }
 
 class HttpError extends Error {
@@ -172,6 +250,28 @@ function parseFederation(raw: unknown): boolean | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== 'boolean') throw new HttpError(400, 'federation must be a boolean');
   return raw;
+}
+
+/**
+ * 解析 /api/stats 的可选时间窗口：
+ * - 缺省 → undefined（全量）；
+ * - 纯数字字符串 → Unix 毫秒（含边界 created_at >= sinceMs）；
+ * - ISO 8601 时间戳（`yyyy-...` 开头）→ Date.parse 后转 Unix 毫秒；
+ * - 其余（负号、小数、无法解析、空串）→ 400，避免把坏参数静默当全量。
+ */
+function parseSinceMs(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  const text = raw.trim();
+  if (/^\d+$/.test(text)) {
+    const value = Number(text);
+    if (Number.isSafeInteger(value)) return value;
+    throw new HttpError(400, 'since must be a non-negative integer (Unix ms) or an ISO 8601 timestamp');
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
+    const value = Date.parse(text);
+    if (Number.isFinite(value) && value >= 0) return value;
+  }
+  throw new HttpError(400, 'since must be a non-negative integer (Unix ms) or an ISO 8601 timestamp');
 }
 
 /** 把解析结果组装成 SearchContext；三项都未提供时返回 undefined，保持旧调用形状。 */
@@ -372,6 +472,24 @@ async function handleRequest(
       return;
     }
 
+    if (pathname === '/api/stats') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendMethodNotAllowed(res, 'GET');
+        return;
+      }
+      const sinceMs = parseSinceMs(url.searchParams.get('since'));
+      const window = sinceMs === undefined ? {} : { sinceMs };
+      // 统计是只读的：无索引（或旧 fake index 未实现方法）时返回稳定零值，不写库。
+      const retrieval = index?.retrievalStats ? index.retrievalStats(window) : emptyRetrievalStats();
+      const feedback = index?.feedbackCounts ? index.feedbackCounts(window) : emptyFeedbackCounts();
+      sendJson(res, 200, {
+        since: sinceMs ?? null,
+        retrieval,
+        feedback,
+      });
+      return;
+    }
+
     if (pathname === '/api/search') {
       if (method !== 'POST') {
         sendMethodNotAllowed(res, 'POST');
@@ -394,6 +512,19 @@ async function handleRequest(
           console.error('[synaptex] retrieval log failed:', err);
         }
       }
+      // 结构化访问日志：一行 JSON（缺省 stderr）；query 截断，不含请求头/密钥。
+      emitHttpLog(options, {
+        event: 'search',
+        query: truncateLogQuery(query),
+        queryChars: query.length,
+        project: context?.project ?? null,
+        scopes: context?.scopes ? [...context.scopes] : null,
+        degraded: response.degraded === true,
+        partial: response.partial === true,
+        latencyMs: response.latencyMs,
+        resultCount: response.results.length,
+        toolRefs: response.toolRefs?.length ?? 0,
+      });
       sendJson(res, 200, response);
       return;
     }
@@ -421,6 +552,21 @@ async function handleRequest(
           console.error('[synaptex] answer log failed:', err);
         }
       }
+      // 答案结构化日志：同 search 的通道/截断口径；额外带 mode/答案规模/弃权原因。
+      emitHttpLog(options, {
+        event: 'answer',
+        query: truncateLogQuery(query),
+        queryChars: query.length,
+        project: context?.project ?? null,
+        scopes: context?.scopes ? [...context.scopes] : null,
+        mode: result.mode ?? mode ?? null,
+        degraded: result.degraded === true,
+        latencyMs: result.latencyMs,
+        resultCount: result.results.length,
+        answerChars: result.answer.chars,
+        citations: result.answer.citations.length,
+        abstain: result.abstain ?? null,
+      });
       sendJson(res, 200, result);
       return;
     }

@@ -167,6 +167,9 @@ dist/
 *.sqlite-*
 *.tgz
 
+# 索引迁移前自动备份（src/index/store.ts 生成 `<db>.bak-<UTC 时间戳>`，供人工回滚，不入库）
+*.db.bak-*
+
 # 测试/探针运行时临时目录（工作区内，勿入库）
 .tmp/
 
