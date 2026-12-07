@@ -102,11 +102,19 @@
 
 | 字段 | 说明 | 默认 |
 | :--- | :--- | :--- |
-| `baseUrl` | OpenAI 兼容端点 | 现有默认（`https://llm.moontontech.net/v1`） |
+| `baseUrl` | LLM 的 HTTP 接口地址（OpenAI 兼容端点） | 现有默认（`https://llm.moontontech.net/v1`） |
+| `api` | HTTP 协议：`chat-completions`（预留 responses） | `chat-completions` |
 | `model` | 模型名 | `deepseek-flash` |
-| `api` | 协议：`chat-completions`（预留 responses） | `chat-completions` |
+| **`reasoningEffort`** | **默认思考强度**：`auto`（跟随模型/服务端默认）或模型支持的档位（如 `off/low/medium/high`） | 待拍板；建议 `auto` |
 | `apiKeyEnv` | 读取密钥的环境变量名 | `LITLLM_API_KEY` |
 | API Key | 页面输入/更新/清除；**不回显**，只显示“已配置/未配置” | 空 |
+
+**思考强度（reasoningEffort）说明**
+
+* 这是所有 Synaptex 发起的 LLM 调用的**默认思考强度**：fast/deep 答案、以及可选的 citation verifier 都使用同一默认值；
+* 管理页按模型能力展示可选档位：优先通过 DSH `dsh-llm` 的模型元数据（`resolveModelInfo` 的 `reasoning.efforts`）读取；模型不暴露能力时退回固定枚举 `auto/off/low/medium/high`，并在页面提示“未被模型确认”；
+* 保存后写入 `config.llm.reasoningEffort`；发起请求时映射到 DSH `LlmCallControls.reasoningEffort`（或该 provider 的等价请求字段），未知/不支持的档位在保存或测试阶段被拒绝并给出模型支持列表；
+* 后续可扩展到“按 answer.mode 覆盖”（如 fast 用 off、deep 用 medium），本期先做单一默认值。
 
 **答案参数（可折叠高级项）**
 
@@ -156,9 +164,9 @@
 | :--- | :--- |
 | `GET /health` | 存活/版本（已有） |
 | `GET /api/stats` | 检索量/延迟/degraded/反馈（已有） |
-| `GET /api/settings/llm` | 返回 LLM 设置（key 只返回 `configured: true/false`） |
-| `PUT /api/settings/llm` | 保存连接/答案参数；body 可带新 key；原子写 config + secrets |
-| `POST /api/settings/llm/test` | 测试连接（不落盘、不打印 key） |
+| `GET /api/settings/llm` | 返回 LLM 设置（`baseUrl/api/model/reasoningEffort/apiKeyEnv`；key 只返回 `configured: true/false`；附模型支持的思考强度列表） |
+| `PUT /api/settings/llm` | 保存 HTTP 接口/模型/默认思考强度/答案参数；body 可带新 key；原子写 config + secrets |
+| `POST /api/settings/llm/test` | 测试连接与思考强度是否被模型接受（不落盘、不打印 key） |
 | `POST /api/settings/llm/key` | 更新/清除密钥（或并入 `PUT`） |
 | `GET /api/settings/openviking-memory` | 当前查询开关状态与配置路径 |
 | `POST /api/settings/openviking-memory` | `{queryAccess:"on"|"off"}`；采集键不动；备份+原子写 |
@@ -213,7 +221,7 @@
 
 1. 双击/自启后托盘出现，无控制台窗口；单击打开 `/settings`；
 2. 关闭页面服务仍运行；右键退出后进程与端口释放；
-3. 管理页配置 LLM 后可测试连接、保存、重启后仍生效；key 不回显、不落 `config.json` 明文；
+3. 管理页可配置 LLM 的 **HTTP 接口（baseUrl/api）**、**模型**、**默认思考强度（reasoningEffort）**与 answer 参数，并测试连接/模型能力；保存后生效、重启后仍在；key 不回显、不落 `config.json` 明文；不支持的思考强度被拒绝并给出可选档位；
 4. `/mcp` 可被 DSH 以 streamable-http 接入并调用 `synaptex_search`；
 5. 全程无需终端命令。
 
@@ -225,6 +233,8 @@
 
 1. 托盘宿主选型：A 原生 Windows 宿主（推荐）/ B Electron / C Node 托盘库；
 2. LLM key 存储：DPAPI 本地密钥（推荐）vs 仅环境变量；
+2b. 默认思考强度缺省值：`auto`（推荐）/ 固定 `medium` / 其他；
+2c. 思考强度是否按 answer.mode 分档（本期建议先单一默认值）；
 3. 配置应用方式：热应用 vs 统一“重启服务”；
 4. 默认端口与开机自启默认值；
 5. 会话页数据来源（Synaptex 自身检索/答案日志 vs DSH 会话历史）——后续设计。

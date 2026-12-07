@@ -358,7 +358,7 @@ DSH 只允许输出一个 JSON 对象：
 
 ### 7.1 HTTP
 
-> M2 目标新增：`/settings` 管理页、`/sessions` 会话页（占位）、`/mcp`（Streamable HTTP MCP）以及设置读写 API（LLM/检索/记忆后端），见 [web-console-design.md](web-console-design.md)；下表为当前已实现端点。
+> M2 目标新增：`/settings` 管理页、`/sessions` 会话页（占位）、`/mcp`（Streamable HTTP MCP）以及设置读写 API（LLM 含 HTTP 接口/模型/默认思考强度、检索、记忆后端），见 [web-console-design.md](web-console-design.md)；下表为当前已实现端点。
 
 | 方法 / 路径 | 请求 | 返回 |
 | :--- | :--- | :--- |

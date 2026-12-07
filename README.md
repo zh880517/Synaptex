@@ -2,7 +2,7 @@
 
 本地知识检索网关：把知识库（当前为 OpenViking resources）转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
-> **目标形态（M2，设计中）**：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页，LLM 设置也在管理页）+ HTTP `/mcp`，**不提供用户 CLI**；HTTP/MCP/控制台与内嵌 DSH 跑在**同一个 Node 进程**，DSH 经进程内接口调用、不启独立进程。设计见 [web-console-design.md](docs/web-console-design.md)。下方安装/CLI 为当前过渡版本，M2 将移除用户可见 CLI。
+> **目标形态（M2，设计中）**：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页，**LLM 设置也在管理页：HTTP 接口、模型、默认思考强度、密钥**）+ HTTP `/mcp`，**不提供用户 CLI**；HTTP/MCP/控制台与内嵌 DSH 跑在**同一个 Node 进程**，DSH 经进程内接口调用、不启独立进程。设计见 [web-console-design.md](docs/web-console-design.md)。下方安装/CLI 为当前过渡版本，M2 将移除用户可见 CLI。
 
 ## 文档
 

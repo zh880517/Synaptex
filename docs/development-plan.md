@@ -364,7 +364,7 @@ MemoryToolSource
 
 * 托盘宿主：任务栏右下角图标、单击打开管理页、右键菜单（管理页/会话页/复制地址/重启/退出）、单实例、可选开机自启、无控制台窗口；具体宿主实现（原生 Windows / Electron / Node 托盘库）待拍板（推荐原生宿主）。
 * 进程模型：**单 Node 服务进程**——HTTP/控制台、MCP、Gateway、AnswerService 与内嵌 DSH 同进程；DSH 通过 `src/dsh/boot.ts` 进程内启动、经接口调用，不 spawn 独立 DSH 进程；托盘宿主只守护该进程。
-* 管理页 `/settings`：服务状态、**LLM 设置**（baseUrl/model/api/apiKeyEnv/key、测试连接、保存/清除、答案参数）、检索与 sources、索引状态与重建、OpenViking 记忆查询开关（采集恒定）、日志/诊断/备份。
+* 管理页 `/settings`：服务状态、**LLM 设置**（HTTP 接口 `baseUrl`/`api`、模型 `model`、默认思考强度 `reasoningEffort`、`apiKeyEnv`/key、测试连接、保存/清除、答案参数）、检索与 sources、索引状态与重建、OpenViking 记忆查询开关（采集恒定）、日志/诊断/备份。
 * 会话页 `/sessions`：先占位与 API 契约，后续扩展。
 * HTTP MCP：`/mcp` Streamable HTTP，复用 `synaptex_search/answer/expand` 工具定义；DSH 通过 `dsh-mcp-client` 的 `streamable-http` 接入。
 * 无 CLI 化：产品入口只有托盘 + Web + `/mcp`；现有 CLI 子命令按设计 §7 迁移表逐步页面化/内部化。
@@ -372,7 +372,7 @@ MemoryToolSource
 **验收（Phase 1）**
 
 1. 启动后托盘图标常驻、无控制台窗口；单击打开 `/settings`；关闭页面服务仍在。
-2. 管理页可配置 LLM 并测试连接，保存后生效/重启后仍在；key 不回显、不落 `config.json` 明文。
+2. 管理页可配置 LLM 的 HTTP 接口、模型、默认思考强度并测试连接，保存后生效/重启后仍在；key 不回显、不落 `config.json` 明文；不支持的思考强度被拒绝并给出可选档位。
 3. `/mcp` 可被 DSH 以 streamable-http 接入并调用工具；现有 stdio 暂留为内部兼容。
 4. 全程无需终端命令；退出托盘后端口与进程释放。
 
