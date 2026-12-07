@@ -1,0 +1,691 @@
+{
+  "generatedAt": "2026-12-07T03:13:33.320Z",
+  "mode": "mock",
+  "live": false,
+  "command": "node eval/kb-qa/adapters/federation-latency.mjs --count 30 --mock-delay 200 --fail-every 5",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32-x64"
+  },
+  "args": {
+    "count": 30,
+    "kbDelay": 0,
+    "mockDelay": 200,
+    "mockTimeoutDelay": 1000,
+    "failEvery": 5,
+    "timeoutCount": 10,
+    "timeoutMs": 50,
+    "latencyTimeoutMs": 800,
+    "topK": 5
+  },
+  "queries": [
+    "技能从 UI 按键到逻辑层施法，主链路分成哪几段？",
+    "逻辑子弹每帧推进的顺序是什么？",
+    "一次伤害从公式计算到真正扣血，主链按什么顺序走？",
+    "Buff 到时后如何减层续命，什么时候真正结束？",
+    "配置字段 m_Para8 在 DOT 和击飞表现里分别是什么语义？",
+    "逻辑子弹的确定性约束有哪些？表现层时间会参与结算吗？",
+    "伤害飘字和实际扣血数值不一致，应该从哪段链路排查？",
+    "技能放不出来但 UI 表现正常，逻辑侧应该先查哪段条件校验？",
+    "修改 Trigger 的 m_CastType 会影响链路的哪一段？",
+    "新增或修改一个 ISHOW 事件，会牵动哪些层和生成物？",
+    "从 Trigger 触发到子弹命中并结算伤害，跨哪几条主链？",
+    "伤害扣血之后，从死亡判定到复活的主链怎么走？",
+    "m_iVal、realDamage、m_iRealDamage 三个伤害量有什么区别？",
+    "Trigger 的 m_Condition 正值和负值两套条件体系有什么区别？",
+    "ViewMapSgin.cs 的小地图坐标换算函数，为什么不能让它返回零？",
+    "TriggerComp.cs 里的 m_LockID 字段实际代表什么？",
+    "KB 是否记录了服务端 C++ 战斗逻辑的 GC 参数配置表？",
+    "KB 是否记录了 iOS 提审与上架流程？",
+    "Trigger 这个词在战斗逻辑层和表现层分别指什么？",
+    "m_OperParams 装的到底是 Para 还是 FPara？逻辑层和同步镜像有什么区别？",
+    "同一个逻辑实体，新建与池复用两条初始化路径分别重置哪些状态？",
+    "战斗里的逻辑帧时间是怎么算出来的？它是实时钟吗？",
+    "移动操作报文里到底带什么数据？摇杆方向在协议里是怎么压缩的？",
+    "逻辑层的视野可见性多久重算一次？靠什么脏标记触发？",
+    "金币的常规写入口函数收哪些参数？各参数管什么？",
+    "野怪死亡后的转生按什么类型分派？各类型的规则是什么？",
+    "技能预测里的逻辑预演为什么要求绝对零副作用？它允许输出什么？",
+    "表现层的战争迷雾采样结果能改战斗逻辑吗？逻辑视野与表现视野的权威边界在哪？",
+    "移动方向缓存每帧重放时，哪些状态会直接跳过重放？",
+    "逻辑层能不能拿实体的可见性标志做影响战斗结算的判断？"
+  ],
+  "latency": {
+    "rows": [
+      {
+        "query": "技能从 UI 按键到逻辑层施法，主链路分成哪几段？",
+        "offMs": 0.1,
+        "onMs": 217,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "逻辑子弹每帧推进的顺序是什么？",
+        "offMs": 0,
+        "onMs": 210.4,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "一次伤害从公式计算到真正扣血，主链按什么顺序走？",
+        "offMs": 0,
+        "onMs": 203.7,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "Buff 到时后如何减层续命，什么时候真正结束？",
+        "offMs": 0,
+        "onMs": 216,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "配置字段 m_Para8 在 DOT 和击飞表现里分别是什么语义？",
+        "offMs": 0,
+        "onMs": 16.3,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 0,
+        "degraded": true,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [
+          "mockmem: memory tool mockmem HTTP 500: {\"status\":\"error\",\"error\":\"injected failure #5\"}"
+        ],
+        "timedOut": false
+      },
+      {
+        "query": "逻辑子弹的确定性约束有哪些？表现层时间会参与结算吗？",
+        "offMs": 0.1,
+        "onMs": 215.6,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "伤害飘字和实际扣血数值不一致，应该从哪段链路排查？",
+        "offMs": 0,
+        "onMs": 214.6,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "技能放不出来但 UI 表现正常，逻辑侧应该先查哪段条件校验？",
+        "offMs": 0,
+        "onMs": 201.5,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "修改 Trigger 的 m_CastType 会影响链路的哪一段？",
+        "offMs": 0,
+        "onMs": 202.9,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "新增或修改一个 ISHOW 事件，会牵动哪些层和生成物？",
+        "offMs": 0,
+        "onMs": 14.8,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 0,
+        "degraded": true,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [
+          "mockmem: memory tool mockmem HTTP 500: {\"status\":\"error\",\"error\":\"injected failure #10\"}"
+        ],
+        "timedOut": false
+      },
+      {
+        "query": "从 Trigger 触发到子弹命中并结算伤害，跨哪几条主链？",
+        "offMs": 0,
+        "onMs": 215.8,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "伤害扣血之后，从死亡判定到复活的主链怎么走？",
+        "offMs": 0,
+        "onMs": 201.8,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "m_iVal、realDamage、m_iRealDamage 三个伤害量有什么区别？",
+        "offMs": 0,
+        "onMs": 214.5,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "Trigger 的 m_Condition 正值和负值两套条件体系有什么区别？",
+        "offMs": 0,
+        "onMs": 200.5,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "ViewMapSgin.cs 的小地图坐标换算函数，为什么不能让它返回零？",
+        "offMs": 0,
+        "onMs": 15.5,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 0,
+        "degraded": true,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [
+          "mockmem: memory tool mockmem HTTP 500: {\"status\":\"error\",\"error\":\"injected failure #15\"}"
+        ],
+        "timedOut": false
+      },
+      {
+        "query": "TriggerComp.cs 里的 m_LockID 字段实际代表什么？",
+        "offMs": 0,
+        "onMs": 203,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "KB 是否记录了服务端 C++ 战斗逻辑的 GC 参数配置表？",
+        "offMs": 0,
+        "onMs": 216.8,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "KB 是否记录了 iOS 提审与上架流程？",
+        "offMs": 0,
+        "onMs": 202.7,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "Trigger 这个词在战斗逻辑层和表现层分别指什么？",
+        "offMs": 0,
+        "onMs": 216.2,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "m_OperParams 装的到底是 Para 还是 FPara？逻辑层和同步镜像有什么区别？",
+        "offMs": 0,
+        "onMs": 16,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 0,
+        "degraded": true,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [
+          "mockmem: memory tool mockmem HTTP 500: {\"status\":\"error\",\"error\":\"injected failure #20\"}"
+        ],
+        "timedOut": false
+      },
+      {
+        "query": "同一个逻辑实体，新建与池复用两条初始化路径分别重置哪些状态？",
+        "offMs": 0,
+        "onMs": 202.5,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "战斗里的逻辑帧时间是怎么算出来的？它是实时钟吗？",
+        "offMs": 0,
+        "onMs": 202.2,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "移动操作报文里到底带什么数据？摇杆方向在协议里是怎么压缩的？",
+        "offMs": 0,
+        "onMs": 203.9,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "逻辑层的视野可见性多久重算一次？靠什么脏标记触发？",
+        "offMs": 0,
+        "onMs": 214.6,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "金币的常规写入口函数收哪些参数？各参数管什么？",
+        "offMs": 0,
+        "onMs": 16.1,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 0,
+        "degraded": true,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [
+          "mockmem: memory tool mockmem HTTP 500: {\"status\":\"error\",\"error\":\"injected failure #25\"}"
+        ],
+        "timedOut": false
+      },
+      {
+        "query": "野怪死亡后的转生按什么类型分派？各类型的规则是什么？",
+        "offMs": 0,
+        "onMs": 214.1,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "技能预测里的逻辑预演为什么要求绝对零副作用？它允许输出什么？",
+        "offMs": 0,
+        "onMs": 214.4,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "表现层的战争迷雾采样结果能改战斗逻辑吗？逻辑视野与表现视野的权威边界在哪？",
+        "offMs": 0,
+        "onMs": 215,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "移动方向缓存每帧重放时，哪些状态会直接跳过重放？",
+        "offMs": 0,
+        "onMs": 202.5,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 3,
+        "degraded": false,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [],
+        "timedOut": false
+      },
+      {
+        "query": "逻辑层能不能拿实体的可见性标志做影响战斗结算的判断？",
+        "offMs": 0,
+        "onMs": 15.6,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "refs": 0,
+        "degraded": true,
+        "tried": [
+          "mockmem"
+        ],
+        "errors": [
+          "mockmem: memory tool mockmem HTTP 500: {\"status\":\"error\",\"error\":\"injected failure #30\"}"
+        ],
+        "timedOut": false
+      }
+    ],
+    "off": {
+      "count": 30,
+      "p50": 0,
+      "p95": 0.1,
+      "mean": 0,
+      "max": 0.1
+    },
+    "on": {
+      "count": 30,
+      "p50": 203,
+      "p95": 216.8,
+      "mean": 170.6,
+      "max": 217
+    },
+    "p95DeltaMs": 216.7,
+    "p50DeltaMs": 203,
+    "meanDeltaMs": 170.6,
+    "resultsIdentical": true,
+    "kbFieldsIdentical": true,
+    "refsNonEmpty": 24,
+    "degradedCount": 6,
+    "timeoutCount": 0
+  },
+  "timeoutCase": {
+    "count": 10,
+    "timeoutsRecorded": 10,
+    "timeoutRate": 1,
+    "degradedRate": 1,
+    "resultsIdentical": true,
+    "kbFieldsIdentical": true,
+    "latency": {
+      "count": 10,
+      "p50": 61.6,
+      "p95": 63,
+      "mean": 61.6,
+      "max": 63
+    },
+    "rows": [
+      {
+        "query": "技能从 UI 按键到逻辑层施法，主链路分成哪几段？",
+        "offMs": 0,
+        "onMs": 62.6,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "逻辑子弹每帧推进的顺序是什么？",
+        "offMs": 0,
+        "onMs": 61,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "一次伤害从公式计算到真正扣血，主链按什么顺序走？",
+        "offMs": 0,
+        "onMs": 60.6,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "Buff 到时后如何减层续命，什么时候真正结束？",
+        "offMs": 0,
+        "onMs": 61.6,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "配置字段 m_Para8 在 DOT 和击飞表现里分别是什么语义？",
+        "offMs": 0,
+        "onMs": 60.9,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "逻辑子弹的确定性约束有哪些？表现层时间会参与结算吗？",
+        "offMs": 0,
+        "onMs": 63,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "伤害飘字和实际扣血数值不一致，应该从哪段链路排查？",
+        "offMs": 0,
+        "onMs": 61.9,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "技能放不出来但 UI 表现正常，逻辑侧应该先查哪段条件校验？",
+        "offMs": 0,
+        "onMs": 61.6,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "修改 Trigger 的 m_CastType 会影响链路的哪一段？",
+        "offMs": 0,
+        "onMs": 60.9,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      },
+      {
+        "query": "新增或修改一个 ISHOW 事件，会牵动哪些层和生成物？",
+        "offMs": 0,
+        "onMs": 61.9,
+        "degraded": true,
+        "timedOut": true,
+        "resultsIdentical": true,
+        "kbFieldsIdentical": true,
+        "errors": [
+          "mockmem-timeout: timeout after 50ms (mockmem-timeout)"
+        ]
+      }
+    ],
+    "mockServer": {
+      "requests": 10
+    }
+  },
+  "gate": {
+    "pass": true,
+    "p95DeltaMaxMs": 300,
+    "checks": [
+      {
+        "id": "p95DeltaMs",
+        "threshold": "<= 300",
+        "actual": 216.7,
+        "pass": true
+      },
+      {
+        "id": "resultsIdentical",
+        "threshold": "true",
+        "actual": true,
+        "pass": true
+      },
+      {
+        "id": "kbFieldsIdentical",
+        "threshold": "true",
+        "actual": true,
+        "pass": true
+      },
+      {
+        "id": "refsNonEmpty",
+        "threshold": ">= 1",
+        "actual": 24,
+        "pass": true
+      },
+      {
+        "id": "timeoutsRecorded",
+        "threshold": ">= 1",
+        "actual": 10,
+        "pass": true
+      }
+    ]
+  },
+  "mockServer": {
+    "requests": 30,
+    "failures": 6
+  }
+}

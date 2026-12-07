@@ -222,6 +222,68 @@ MemoryToolSource
 * 无任何写入路径；工具侧删除/变更不会让本地存正文。
 * 关闭联邦时，行为与 M0 完全一致。
 
+### 5.5 M1.3 完成情况（2026-12-07）
+
+状态：**6 个任务（T1~T6）全部完成；代码 + 单测/集成测试 + mock 评测门禁 + 文档同步已完成；独立整体审查 PASS_WITH_MINOR（0 must-fix）的 3 条 should-fix 已修复并补测试，改动在工作区未提交，待独立测试复核与 Lead 收口**。基线 commit `2af0938`（M1.2），`npm run build` exit 0、`npm test` **351/351**（27 个测试文件，M1.3 新增 137 例：T1 35 + T2 21 + T3 16 + T4 33 + T5 20 + 审查修复 12；T6 评测脚本不进 `npm test`）。
+
+**任务状态：**
+
+| # | 任务 | 产出 | 状态 |
+| :--- | :--- | :--- | :--- |
+| T1 | 类型 + 配置 + 超时工具 | `src/types.ts`、`src/config.ts`、`src/sources/timeout.ts`、`tests/memory-config.test.ts` | **完成**（+35 例） |
+| T2 | HTTP 记忆适配器（只读、结构化） | `src/sources/http-memory.ts`、`tests/sources-http.test.ts`、`tests/helpers/mock-memory-http.ts` | **完成**（+21 例） |
+| T3 | MCP 记忆适配器（url / stdio，容错文本解析） | `src/sources/mcp-memory.ts`、`tests/sources-mcp.test.ts`、`tests/helpers/mock-mcp-server-stdio.ts` | **完成**（+16 例） |
+| T4 | 联邦合并 + `FederatedGateway` 外层 wrapper | `src/federation.ts`、`tests/federation.test.ts` | **完成**（+33 例） |
+| T5 | HTTP/MCP/CLI 接线 + 请求级开关 + 生命周期 | `src/sources/index.ts`、`src/http.ts`、`src/mcp.ts`、`src/cli.ts`、`tests/federation-wiring.test.ts` | **完成**（+20 例） |
+| T6 | mock 延迟/超时评测 + 全量文档同步 | `eval/kb-qa/adapters/federation-latency.mjs`、`eval/kb-qa/reports/federation-latency-2026-12-07.*`、architecture/plan/CHANGELOG/README | **完成**（评测 PASS，文档已同步） |
+
+**已达成：**
+
+| 项 | 结果 | 判定 |
+| :--- | :--- | :--- |
+| 类型/配置契约 | `memoryTools[]` + `federation.*` 全字段类型（`src/types.ts:220-340`）；`resolveMemoryTools` 派生默认（enabled=false、maxRefs=3、timeoutMs=800）、`validateMemoryTools` fail fast（id 唯一、http/mcp 互斥、范围校验）、`loadConfig` 加载期校验；`init` 不写新键 | 完成（`tests/memory-config.test.ts` 37 例） |
+| 两个只读适配器 | HTTP：`POST /api/v1/search/find` 固定 `read_content=false`，超时真 abort（`AbortController`），错误映射到源级；MCP：`url`（streamable HTTP）与 `command/args/env`（stdio）双形态，懒连接/单 Client 复用/close 幂等，结构化→文本 JSON→人读文本三级解析 | 完成（`tests/sources-http.test.ts` 24 例 + `tests/sources-mcp.test.ts` 19 例，含真 HTTP/真子进程/超时真计时） |
+| 联邦合并 + wrapper | 工具间并行、单源 `withTimeout`、`toolId+entryId` 去重保留高分、score 降序（同分工具序/entryId）、per-tool quota、总上限 3；KB 失败/空查询/关闭态返回内层**同一对象**；`partial+error` 仍可用 | 完成（`tests/federation.test.ts` 33 例） |
+| 接口接线与开关 | HTTP `/api/search` body `federation?`（非布尔 400）；MCP `synaptex_search` 参数 `federation?`；CLI `--federation/--no-federation`（非法 exit 2）；请求显式值 > 配置；`/api/answer`、`synaptex_answer`、`synaptex_expand` 不接联邦；启动横幅仅配置工具时打印 | 完成（`tests/federation-wiring.test.ts` 24 例） |
+| 关闭态与 M0 逐字兼容 | 无 `memoryTools` 不装 wrapper；HTTP/MCP 响应整段 JSON 字符串逐字断言、`results` deepEqual、fake 记忆源零调用 | 完成（旧 214 例零回归；新增用例锁定） |
+| 只读边界 | 固定 `read_content:false`；snippet 仅 abstract 前 240 字符；不写 `index.db`/`retrieval_log`/用户目录；无写入接口 | 完成（单测断言请求体 + 只发搜索路径） |
+| mock 延迟门禁 | 30 条、mock 记忆固定 200ms、每 5 条注入 HTTP 500：off p95 0ms / on p95 216.7ms、**p95 增量 216.7ms ≤300ms**、`resultsIdentical=true`、KB 其它字段不变、`toolRefs` 非空 24/30；独立超时用例（50ms 超时 vs 1000ms 延迟）**10/10 超时**、KB 不变 | **PASS**（`eval/kb-qa/reports/federation-latency-2026-12-07.md`/`.json`） |
+| 门禁 | `npm run build` exit 0；`npm test` **351/351**（0 fail，27 文件）；`node scripts/cli-probe.mjs --self-test` OK；`tests/temp-safety.test.ts` 静态扫描 0 命中 | 达成 |
+
+**部分达成 / blocked / 未做：**
+
+| 项 | 现状 | 说明 |
+| :--- | :--- | :--- |
+| 真实 DSH 记忆端点 | **无独立 HTTP API（blocked/限定）** | 本机取证：DSH 的“记忆”是 `@openviking/dsh-memory-plugin`（MCP 代理指向 `${baseUrl}/mcp`），没有 DSH 原生记忆服务/HTTP API；真实记忆搜索 = OpenViking `POST /api/v1/search/find`（HTTP 适配器首选）或 `/mcp`（MCP 适配器）。因此 M1.3 用 OpenViking 记忆作为真实源，未接“DSH 专属记忆 API”。 |
+| live 延迟纳入自动门禁 | **未纳入（有意）** | 真实记忆 find 实测 438~528ms、冷启可 >800ms，远端 embedding 抖动大，不适合 CI 门禁。2026-12-07 手工 live 观测两轮（10 条/轮，OpenViking 0.5.5）：首轮 on p95 636ms、`toolRefs` 10/10、`degraded=0`；复跑 on p50 449ms / p95 802ms、`degraded=1`（1 条约 800ms 超时）。只作发布前人工判断，mock 门禁为验收口径（Q8/Q13）。 |
+| 跨 peer / 项目串味 | **条目级未做（残余风险）** | OpenViking 默认 peer scope=all；`scopeMap` 只把 `project → target_uri` 收窄到目标根，不做条目级 peer 过滤；未映射项目且无 `targetUri` 时 skip 该源（不跨项目查）。真实跨 peer 验证需第二真实 KB/多 peer 数据，目前 blocked。 |
+| MCP 人读文本格式漂移 | **已知风险，未消除** | 解析失败/条数不一致时该源显式降级（`federation.degraded/errors`），不返回半成品；HTTP 适配器为首选。M1.4 升级门禁建议加“记忆搜索契约探针”。 |
+| 答案路径接联邦 | **未做（设计约束）** | `/api/answer`、`synaptex_answer`、`synaptex_expand` 仍只看 KB（Q11）；`toolRef` 展开/`expand` 留给后续。 |
+| 默认开关 | **默认关闭** | 无质量评测证明收益前不默认开启（DoD 第 5 条）；配置/请求显式开启。 |
+
+**审查修复（2026-12-07，M1.3 整体审查 PASS_WITH_MINOR：0 must-fix / 3 should-fix）：**
+
+| 项 | 等级 | 修复 | 状态 |
+| :--- | :--- | :--- | :--- |
+| S-1 URL 凭据/内部地址进入 `federation.errors` | should-fix（安全） | 配置期 `memoryTools[].url`（http/mcp）含 userinfo 一律 `loadConfig`/`resolveMemoryTools` fail fast，错误只给半脱敏 URL；运行期 HTTP/MCP 连接/HTTP 状态错误统一脱敏（userinfo→`***`、http(s) URL 收敛为 origin），网络/URL 构造错误只给稳定类别文案；`docs/architecture.md` §11.2/§11.6/§11.9 已同步 | **已修**（`src/config.ts:273-274,474-486`、`src/sources/http-memory.ts:259-285,308-341`、`src/sources/mcp-memory.ts:254,262,325,568-582`；+8 例：配置拒绝 http/mcp、loadConfig、适配器凭据/非法 URL/错误体脱敏、HTTP 端到端复现） |
+| S-2 MCP `scopeMap` 原型链取值 | should-fix（防御性） | `resolveTarget` 改 `Object.hasOwn` + 仅接受非空字符串（与 HTTP 适配器一致），`project=__proto__/constructor/toString` 不命中 → `[]` 零请求 | **已修**（`src/sources/mcp-memory.ts:298-313`；+1 例） |
+| S-3 CLI 级联邦端到端测试缺失 | should-fix（验证缺口） | 补 `spawn` CLI search + 进程内 mock OpenViking/记忆 HTTP server 3 例：配置开启 → `toolRefs`/`federation.tried` 且记忆请求 `read_content=false`；`--no-federation` → 零记忆请求且无两键；无 `memoryTools` + `--federation` → 零记忆请求、旧形状 | **已补**（`tests/federation-wiring.test.ts` 第 5 组；启动横幅仍不单测，长驻进程） |
+
+本修复轮新增测试 **+12**（memory-config +2、sources-http +3、sources-mcp +3、federation-wiring +4），全量 `npm test` 339→**351/351**（0 fail），`npm run build` exit 0，`cli-probe --self-test` OK。
+
+**live 手工观测取证（2026-12-07）**：本机 OpenViking `0.5.5`（`http://127.0.0.1:1933`，dev 模式）可用；`--live` 用真实 `HttpMemorySource`（`target_uri=viking://user/default/memories`）+ fake KB 跑 10 条真实 queries，两轮：首轮 on p95 636ms、`resultsIdentical=true`、`toolRefs` 10/10、`degraded=0`；复跑 on p50 449ms / p95 802ms、`toolRefs` 9/10、`degraded=1`（1 条约 800ms 超时）。两轮差异说明真实抖动明显，**不设自动门禁**（数字写入 `.tmp/team/m1.3/t6-eval-live.md`）。
+
+**已知限制与后续跟进**（详见 `docs/architecture.md` §11.9）：
+
+* mock 只验证“联邦自身开销”（串行调用、固定延迟）；不覆盖真实 embedding/限流/冷启、MCP transport 抖动。
+* 真实延迟下默认 800ms 超时可能频繁触发 `degraded`，`federation.timeoutMs`/工具级 `timeoutMs` 可调；live 只观测。
+* 跨工具 `score` 不可直接比较；`toolRefs` 只作补充候选（≤3 条），不参与 KB 排序与答案 citation。
+* 第 5 条验收“整体 p95 ≤1.5s”在 mock 口径下成立（on p95 216.7ms）；真实 live p95 636~802ms 也在 1.5s 内，但**未**作为自动门禁长期跟踪。
+* 默认关闭可能出现“实现了但没人用”的风险；README 已给配置示例，M1.4 发布前再决定是否默认开。
+* **M1.2 既有 URL 凭据口径未统一**：`openviking.baseUrl`/`sources[].baseUrl` 仍允许 userinfo，其 fetch 错误原文可能进入 `SearchResponse.error`；M1.4 统一安全口径时复用 `assertUrlHasNoCredentials` 或对 `OpenVikingClient` 错误脱敏（M1.3 只覆盖 `memoryTools[]`）。
+
+**结论**：M1.3 的类型/配置、两个只读适配器、联邦合并与 wrapper、HTTP/MCP/CLI 接线与请求级开关、mock 延迟/超时评测与文档同步均已完成；独立整体审查 PASS_WITH_MINOR（0 must-fix）的 3 条 should-fix（S-1 凭据/错误脱敏、S-2 原型键防御、S-3 CLI 端到端测试）已全部修复/补齐；`npm test` **351/351**（0 fail）、mock 门禁 PASS（p95 增量 216.7ms ≤300ms、`resultsIdentical=true`、timeoutsRecorded=10）；真实 OpenViking live 手工观测两轮（p95 636→802ms、`degraded` 0→1），说明真实抖动明显、**不设自动门禁**。剩余为**有意的设计边界/已知残余风险**（答案路径不接、跨 peer 条目级过滤、MCP 文本漂移、live 不设自动门禁），不影响 M1.3 代码合并。下一步：独立测试复核 + Lead 统一收口提交。
+
 ## 6. M1.4 发布与运维
 
 ### 6.1 范围

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { dataDir, ensureDataDir, initConfig, loadConfig, resolveDefaultProject, resolveSources } from './config.js';
+import { dataDir, ensureDataDir, initConfig, loadConfig, resolveDefaultProject, resolveMemoryTools, resolveSources } from './config.js';
 import { AnswerService } from './answer/service.js';
 import { CitationVerifier } from './answer/citation-verifier.js';
 import { DshAnswerer } from './answer/dsh-answerer.js';
@@ -21,11 +21,14 @@ import { LlmExtractor } from './units/llm-extractor.js';
 import { extractSections } from './units/pipeline.js';
 import { UnitStore } from './units/store.js';
 import type { UnitExtractor } from './units/pipeline.js';
+import { buildFederatedGateway, closeMemoryTools, createMemoryTools } from './sources/index.js';
 import type {
   AnswerMode,
   AppConfig,
+  GatewayRunner,
   KbSource,
   KbSourceConfig,
+  MemoryToolSource,
   SearchContext,
   SectionStore,
   SearchResponse,
@@ -40,7 +43,7 @@ const USAGE = `用法: synaptex <命令> [参数...]
   graph build        从 active units 构建本地 Engram 图（anchor/lexical/source 边）
   start              启动本地 HTTP 检索服务
   mcp                以 stdio MCP server 运行（供 Agent 接入）
-  search <query...>  检索知识库并以 JSON 输出（--project <p>，--scopes project,global）
+  search <query...>  检索知识库并以 JSON 输出（--project <p>，--scopes project,global，--federation|--no-federation）
   answer <query...>  生成最小关键点答案（--mode fast|deep|auto，--top-k N，--project <p>，--scopes project,global）
   check              检查 OpenViking、索引与检索网关
   extract [--limit N] [--provider rule|llm] [--force] [--heading-regex <re>] [--uri-regex <re>] [--per-doc N] [--concurrency N]  从章节索引生成 draft units（staging）
@@ -140,16 +143,54 @@ function parseScopesArg(raw: string | undefined): SourceScope[] | undefined {
   return scopes.length > 0 ? scopes : undefined;
 }
 
-/** 组装可选检索上下文；两项都未给出时返回 undefined，保持旧 CLI 调用形状。 */
+/** 组装可选检索上下文；project/scopes/federation 都未给出时返回 undefined，保持旧 CLI 调用形状。 */
 function toSearchContext(
   project: string | undefined,
   scopes: readonly SourceScope[] | undefined,
+  federation?: boolean,
 ): SearchContext | undefined {
-  if (project === undefined && scopes === undefined) return undefined;
+  if (project === undefined && scopes === undefined && federation === undefined) return undefined;
   return {
     ...(project === undefined ? {} : { project }),
     ...(scopes === undefined ? {} : { scopes }),
+    ...(federation === undefined ? {} : { federation }),
   };
+}
+
+/**
+ * 构造检索用网关：只有配置了记忆工具（tools 非空）才包 FederatedGateway。
+ * `enabled` 取 config.federation.enabled；命令行的 --federation/--no-federation 通过
+ * `context.federation` 覆盖（请求显式值优先，见 plan §2.3）。
+ */
+function buildFederatedSearchGateway(
+  config: AppConfig,
+  gateway: GatewayRunner,
+  tools: readonly MemoryToolSource[],
+  defaultProject: string | undefined,
+): GatewayRunner {
+  if (tools.length === 0) return gateway;
+  const resolved = resolveMemoryTools(config);
+  return buildFederatedGateway(gateway, tools, {
+    enabled: resolved.enabled,
+    maxRefs: resolved.maxRefs,
+    perToolLimit: resolved.perToolLimit,
+    timeoutMs: resolved.timeoutMs,
+    ...(defaultProject === undefined ? {} : { defaultProject }),
+    warn: (message) => console.error(message),
+  });
+}
+
+/** 配置了记忆工具才多打一行诊断（关闭态无新日志；JSON 命令不打印到 stdout）。 */
+function logFederationBanner(
+  config: AppConfig,
+  tools: readonly MemoryToolSource[],
+  log: (message: string) => void,
+): void {
+  if (tools.length === 0) return;
+  const resolved = resolveMemoryTools(config);
+  const transportById = new Map(resolved.tools.map((tool) => [tool.id, tool.transport ?? 'http']));
+  const list = tools.map((tool) => `${tool.id}:${transportById.get(tool.id) ?? 'http'}`).join(',');
+  log(`[federation] tools=${list} enabled=${resolved.enabled}`);
 }
 
 function experimentsEnabled(config: AppConfig): boolean {
@@ -360,8 +401,17 @@ async function commandStart(): Promise<number> {
   const units = experimentsEnabled(config) ? openUnits() : undefined;
   const graph = openGraph(config, units);
   const gateway = buildGateway(config, scope, store, units, graph);
+  // 记忆工具由配置派生：非空时 HTTP 层自动包 FederatedGateway（/api/search）；answer 仍用裸 gateway。
+  const memoryTools = createMemoryTools(config);
   const answer = buildAnswerService(config, store, gateway);
-  const server = createHttpServer({ gateway, config, index: store, answer });
+  const server = createHttpServer({
+    gateway,
+    config,
+    index: store,
+    answer,
+    memoryTools,
+    ...(scope.defaultProject === undefined ? {} : { defaultProject: scope.defaultProject }),
+  });
 
   const listenError = await new Promise<Error | null>((resolve) => {
     server.once('error', (err: Error) => resolve(err));
@@ -370,6 +420,7 @@ async function commandStart(): Promise<number> {
   if (listenError) {
     store?.close();
     units?.close();
+    await closeMemoryTools(memoryTools);
     console.error(`服务启动失败: ${errorMessage(listenError)}`);
     return 1;
   }
@@ -392,6 +443,7 @@ async function commandStart(): Promise<number> {
   }
   console.log(`graph: ${graph ? 'on' : 'off'}`);
   console.log(`LLM answer: ${answer ? `on (DSH/${config.llm?.model ?? 'unknown'})` : 'off（/api/answer 需要 LLM key）'}`);
+  logFederationBanner(config, memoryTools, (message) => console.log(message));
   console.log('按 Ctrl+C 停止');
 
   return await new Promise<number>((resolve) => {
@@ -401,15 +453,19 @@ async function commandStart(): Promise<number> {
       closing = true;
       console.log(`\n收到 ${signal}，正在关闭服务…`);
       server.close((err?: Error) => {
-        try { store?.close(); } catch { /* ignore */ }
-        try { units?.close(); } catch { /* ignore */ }
-        void answer?.dispose();
-        if (err) {
-          console.error(`关闭失败: ${errorMessage(err)}`);
-          resolve(1);
-          return;
-        }
-        resolve(0);
+        void (async () => {
+          try { store?.close(); } catch { /* ignore */ }
+          try { units?.close(); } catch { /* ignore */ }
+          // 关闭记忆工具适配器（MCP Client/子进程）；server 'close' 事件也会触发，幂等。
+          await closeMemoryTools(memoryTools);
+          try { await answer?.dispose(); } catch { /* ignore */ }
+          if (err) {
+            console.error(`关闭失败: ${errorMessage(err)}`);
+            resolve(1);
+            return;
+          }
+          resolve(0);
+        })();
       });
     };
     process.once('SIGINT', () => shutdown('SIGINT'));
@@ -420,6 +476,7 @@ async function commandStart(): Promise<number> {
 async function commandSearch(args: string[]): Promise<number> {
   let project: string | undefined;
   let scopes: SourceScope[] | undefined;
+  let federation: boolean | undefined;
   const words: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -440,22 +497,39 @@ async function commandSearch(args: string[]): Promise<number> {
       }
       scopes = parsed;
       if (!arg.includes('=')) i += 1;
+    } else if (arg === '--federation' || arg.startsWith('--federation=')) {
+      // 布尔开关：裸 `--federation` = true；`--federation=true|false` 显式取值；其它值 exit 2。
+      const raw = arg.includes('=') ? arg.slice('--federation='.length) : 'true';
+      if (raw !== 'true' && raw !== 'false') {
+        console.error('--federation 需为 true/false');
+        return 2;
+      }
+      federation = raw === 'true';
+    } else if (arg === '--no-federation') {
+      federation = false;
+    } else if (arg.startsWith('--no-federation=')) {
+      console.error('--no-federation 不接受取值');
+      return 2;
     } else {
       words.push(arg);
     }
   }
   const query = words.join(' ').trim();
   if (!query) {
-    console.error('用法: synaptex search <query...> [--project <p>] [--scopes project,global]');
+    console.error(
+      '用法: synaptex search <query...> [--project <p>] [--scopes project,global] [--federation|--no-federation]',
+    );
     return 2;
   }
-  const context = toSearchContext(project, scopes);
+  const context = toSearchContext(project, scopes, federation);
   const config = loadConfig();
   const scope = resolveGatewayScope(config);
   const store = openIndex();
   const units = experimentsEnabled(config) ? openUnits() : undefined;
   const graph = openGraph(config, units);
-  const gateway = buildGateway(config, scope, store, units, graph);
+  const bareGateway = buildGateway(config, scope, store, units, graph);
+  const memoryTools = createMemoryTools(config);
+  const gateway = buildFederatedSearchGateway(config, bareGateway, memoryTools, scope.defaultProject);
   try {
     const response = await gateway.search(query, undefined, context);
     console.log(JSON.stringify(response, null, 2));
@@ -466,6 +540,7 @@ async function commandSearch(args: string[]): Promise<number> {
   } finally {
     store?.close();
     units?.close();
+    await closeMemoryTools(memoryTools);
   }
 }
 
@@ -563,11 +638,15 @@ async function commandMcp(): Promise<number> {
   }
   const units = experimentsEnabled(config) ? openUnits() : undefined;
   const graph = openGraph(config, units);
-  const gateway = buildGateway(config, scope, store, units, graph);
-  const answer = buildAnswerService(config, store, gateway);
+  const bareGateway = buildGateway(config, scope, store, units, graph);
+  // 记忆工具：仅 search 用联邦 wrapper；answer 仍用裸 gateway（Q11：答案/citation 以 KB 为准）。
+  const memoryTools = createMemoryTools(config);
+  const gateway = buildFederatedSearchGateway(config, bareGateway, memoryTools, scope.defaultProject);
+  const answer = buildAnswerService(config, store, bareGateway);
   let server: Awaited<ReturnType<typeof runMcpStdio>> | undefined;
   try {
     server = await runMcpStdio({ gateway, sections: store, answer });
+    logFederationBanner(config, memoryTools, (message) => console.error(message));
     console.error(`[synaptex] MCP stdio 已启动（search${answer ? ' / answer' : ''} / expand）`);
     return await new Promise<number>((resolve) => {
       let closing = false;
@@ -578,6 +657,7 @@ async function commandMcp(): Promise<number> {
           try { await server?.close(); } catch { /* ignore */ }
           try { store.close(); } catch { /* ignore */ }
           try { units?.close(); } catch { /* ignore */ }
+          await closeMemoryTools(memoryTools);
           try { await answer?.dispose(); } catch { /* ignore */ }
           resolve(0);
         })();
@@ -589,6 +669,7 @@ async function commandMcp(): Promise<number> {
     console.error(`MCP 启动失败: ${errorMessage(error)}`);
     store.close();
     units?.close();
+    await closeMemoryTools(memoryTools);
     if (answer) await answer.dispose();
     return 1;
   }

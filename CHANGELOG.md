@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (M1.1 / M1.1b / M1.2, 2026-12-05)
+## Unreleased (M1.1 / M1.1b / M1.2 / M1.3, 2026-12-05 ~ 2026-12-07)
 
 ### Added
 
@@ -66,6 +66,39 @@ M1.2：
 * 测试临时目录工作区化 + 收紧：新增 `tests/helpers/tmp.ts`，7 个测试文件改用 `makeTempDir` / `cleanupTempDir`；`makeTempDir` / `cleanupTempDir` 现在**只允许 `<repo>/.tmp/tests` 严格之下**（`TEMP_ROOT` 本身也拒绝），`prefix` 做非空/无分隔符/非 `..`/无 NUL 净化，`parent` 必须严格在 `TEMP_ROOT` 之下，运行期临时文件全部落 `.tmp/tests`。
 * 路径守卫与拒绝删除用例：`isInsideWorkspace` / `assertInsideWorkspace` 保留为纯判定；`cleanupTempDir` 增加可注入 `TempDirRemover`，回归用例用 spy 断言“对真实用户目录/系统临时目录/仓库内目录**未发起任何删除**”，不再把真实路径交给删除函数；对齐 2026-12-05 误删用户目录事故根因。
 * 新增 `scripts/cli-probe.mjs`（`npm run probe:cli`）替代内联 PowerShell 探针：创建/候选/清理三处严格限 `<repo>/.tmp/cli-probe`，`--self-test` 增加对 `<repo>/src` 与探针根本身的拒绝断言且零副作用。新增 `tests/temp-safety.test.ts`：扫描逻辑抽为纯函数 `scanSourceText` 并补正例（危险样本必须报 `文件:行号`、干净样本 0 命中），扩展模式（`$home =`、参数乱序的 `Remove-Item`、`rm -rf ~`、`$env:TEMP`、`process.env.TEMP/HOME`）与扫描范围（`src/tests/scripts/eval/web/profiles`，`.ts/.mjs/.js/.ps1/.sh/.cmd/.bat`）；`initConfig` 用例内隔离 `SYNAPTEX_HOME` 避免写默认数据目录；同步 `AGENTS.md`、`docs/testing-safety.md` 规约并修正夸大表述。
+
+### Added
+
+M1.3 记忆工具只读联邦（2026-12-07，默认关闭）：
+
+* 配置：`memoryTools[]`（`transport: http|mcp`、`url`/`command/args/env`、`targetUri`、`scopeMap`、`timeoutMs`、`quota`、`snippetChars`、`apiKeyEnv` 等）与 `federation.{enabled,maxRefs,perToolLimit,timeoutMs}`；`resolveMemoryTools` / `validateMemoryTools` 派生默认值、非法配置 `loadConfig` fail fast；`synaptex init` 不写新键、旧配置行为不变（`src/types.ts`、`src/config.ts`）。
+* 只读适配器：`HttpMemorySource`（`POST /api/v1/search/find`，请求体固定 `read_content:false`，超时用 `AbortController` 真中止，错误映射为源级错误）；`McpMemorySource`（streamable HTTP 或 stdio，懒连接/单 Client 复用/`close()` 幂等，结构化 → 文本 JSON → 人读文本三级容错解析）。
+* 联邦合并 + 外层 wrapper：`Federation`（工具间并行、单源 `withTimeout`、`toolId+entryId` 去重保留高分、per-tool quota、总上限 3）与 `FederatedGateway`（默认关闭；KB 完成且可用后才调用记忆工具；记忆源失败只降级 `federation`，不改 KB 三态）。
+* 接口：HTTP `POST /api/search` body `federation?`（非布尔 400）、MCP `synaptex_search` 参数 `federation?`、CLI `search --federation/--no-federation`（非法值 exit 2）；响应新增可选 `toolRefs`（≤3 条）与 `federation` 状态；`/api/answer`、`synaptex_answer`、`synaptex_expand` 不接联邦。
+* 评测：`eval/kb-qa/adapters/federation-latency.mjs`（零依赖，mock 记忆 HTTP 源）与报告 `eval/kb-qa/reports/federation-latency-2026-12-07.*`；mock 门禁 PASS（30 条：p95 增量 **216.7ms ≤ 300ms**、`resultsIdentical=true`、超时用例 10/10 记录、KB 字段不变）。
+* 测试：新增 `tests/memory-config`（35）、`sources-http`（21）、`sources-mcp`（16）、`federation`（33）、`federation-wiring`（20）共 125 例；审查修复轮再 +12（配置期 URL 凭据拒绝、适配器错误脱敏、MCP 原型键防御、CLI 端到端），`npm test` **351/351**（27 个测试文件）。
+
+### Changed
+
+M1.3：
+
+* 未配置 `memoryTools` 时不安装联邦 wrapper、零网络；关闭态 HTTP/MCP 输出与 M1.2 **逐字一致**（整段 JSON 字符串 + deepEqual 断言），`results` 不因联邦改变。
+* 启动诊断行 `[federation] tools=<id:transport,...> enabled=<bool>` 仅在配置了 `memoryTools` 时出现（`synaptex start` → stdout；`synaptex mcp` → stderr，避免污染 JSON-RPC；`search`/`answer` 不打印）。
+* `synaptex start` server close、`synaptex mcp` shutdown、`synaptex search` finally 统一关闭记忆工具（MCP Client/子进程不泄漏，幂等）。
+* 请求级开关优先于配置：`federation:true/false` 只影响本次请求；关闭显式关闭时返回内层同一响应对象（零额外键）。
+
+### Known limits
+
+M1.3：
+
+* 默认 `federation.enabled=false`，需配置或请求显式开启；答案路径（`/api/answer`、`synaptex_answer`、`synaptex_expand`）不接联邦，`toolRef` 展开留后续。
+* live 真实延迟**不设自动门禁**：2026-12-07 手工观测两轮（10 条/轮，OpenViking 0.5.5，真实记忆 find）：首轮 on p95 636ms / `degraded=0`，复跑 on p50 449ms / p95 802ms / `degraded=1`（1 条约 800ms 超时）；真实记忆 find 平时 438~528ms、冷启可 >800ms，默认 800ms 超时可能频繁触发降级（`timeoutMs` 可调）。
+* 跨 peer 条目级过滤未做：`scopeMap` 只把 project 收窄到目标根，OpenViking 默认 peer scope=all 时仍可能召回 peer 记忆（残余风险）。
+* MCP 记忆结果依赖人读文本解析，OpenViking 升级/代理差异可能导致该源降级（不返回半成品）；HTTP 适配器为首选。跨工具 `score` 不可直接比较，`toolRefs` 只作补充候选（不作 citation）。
+* 无独立 DSH 记忆 HTTP API：DSH 记忆即 OpenViking 插件（MCP 代理），真实源走 OpenViking HTTP/MCP。
+* mock 评测只覆盖“联邦自身开销”（固定延迟），不覆盖真实 embedding/限流/冷启与 MCP transport 抖动。
+* 安全（整体审查 S-1/S-2/S-3 已修，2026-12-07）：`memoryTools[].url` 含 userinfo 凭据（如 `http://user:pass@host`）现在**配置期直接拒绝**（错误只给半脱敏 URL，不回显凭据），请改用 `apiKeyEnv`/`headers`/stdio `env`；运行期 HTTP/MCP 连接与 HTTP 状态错误统一脱敏，`federation.errors` 不含凭据或完整 URL；MCP `scopeMap` 查找改为只认自有键（原型键防御）；CLI 自建 wrapper 路径补 3 例 `spawn` 端到端测试，启动横幅仍不单测。
+* 安全口径未完全统一（M1.2 既有）：`openviking.baseUrl`/`sources[].baseUrl` 仍允许 userinfo，其 fetch 错误原文可能进入 `SearchResponse.error`；M1.4 统一处理（本次只覆盖 `memoryTools[]`）。
 
 ## 0.1.0 (2026-12-05)
 

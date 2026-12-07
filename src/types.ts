@@ -37,6 +37,8 @@ export interface KbSource {
 export interface SearchContext {
   project?: string;
   scopes?: readonly SourceScope[];
+  /** 请求级记忆联邦开关；缺省跟随 config.federation.enabled。false 时零记忆工具调用。 */
+  federation?: boolean;
 }
 
 export interface KbFileRef {
@@ -181,6 +183,10 @@ export interface SearchResponse {
   partial?: boolean;
   /** 实际参与检索的 source；仅多 source 时输出。 */
   sources?: string[];
+  /** 记忆工具补充候选；仅联邦开启且 ≥1 条时出现（不参与 KB 排序/answer）。 */
+  toolRefs?: ToolRef[];
+  /** 联邦可观测状态；仅联邦开启时出现（即使 toolRefs 为空）。 */
+  federation?: FederationStatus;
 }
 
 export interface GatewayRunner {
@@ -211,4 +217,144 @@ export interface AppConfig {
   gateway: GatewayConfig;
   llm?: LlmConfig;
   answer?: AnswerConfig;
+  /** 只读记忆工具配置；缺省不出现（不启用联邦）。 */
+  memoryTools?: MemoryToolConfig[];
+  /** 记忆联邦行为配置；缺省视为 { enabled:false }。 */
+  federation?: FederationConfig;
+}
+
+// ---------------------------------------------------------------------------
+// M1.3 记忆工具联邦：配置 / 标准化命中 / 只读引用 / 可观测状态。
+// 约定：联邦默认关闭；关闭时不构造 wrapper、零网络，SearchResponse 不出现新键。
+// ---------------------------------------------------------------------------
+
+/** 记忆工具传输方式：http（REST）/ mcp（MCP 工具调用）。 */
+export type MemoryTransport = 'http' | 'mcp';
+
+/** 配置层记忆工具：一个只读记忆源。 */
+export interface MemoryToolConfig {
+  /** 全配置唯一（toolId），如 'ovmem'。 */
+  id: string;
+  /** 缺省 'http'。 */
+  transport?: MemoryTransport;
+  /** 缺省 true；false 时不调用、不进 status.tried。 */
+  enabled?: boolean;
+  /** http: base URL（如 http://127.0.0.1:1933）；mcp: streamable-HTTP MCP URL（如 http://127.0.0.1:1933/mcp）。 */
+  url?: string;
+  /** mcp stdio：可执行文件；与 url 二选一。 */
+  command?: string;
+  /** mcp stdio：参数数组（仅 command 时有效）。 */
+  args?: string[];
+  /** mcp stdio：附加环境变量（仅 command 时有效；值可能含密钥，禁止打印）。 */
+  env?: Record<string, string>;
+  /** mcp：工具名，缺省 'find'。 */
+  tool?: string;
+  /** http：搜索路径，缺省 '/api/v1/search/find'。 */
+  searchPath?: string;
+  /** http：鉴权环境变量名；变量缺失时发送匿名请求（本机 dev 模式可用）。 */
+  apiKeyEnv?: string;
+  /** http：附加请求头（不落日志）。 */
+  headers?: Record<string, string>;
+  /** http：映射到请求体的 score_threshold（0..1）；缺省不发。 */
+  scoreThreshold?: number;
+  /** http/mcp：默认 target_uri；scopeMap 未命中时使用。 */
+  targetUri?: string;
+  /** project → target_uri；命中时该源只查映射根，命中条目 project 继承请求 project。 */
+  scopeMap?: Record<string, string>;
+  /** 单工具超时（ms）；缺省 800（或 federation.timeoutMs），范围 50..10000。 */
+  timeoutMs?: number;
+  /** 单工具最多贡献条数；缺省 = federation.perToolLimit。 */
+  quota?: number;
+  /** snippet 字符上限；缺省 240，范围 40..2000。 */
+  snippetChars?: number;
+}
+
+/** 联邦行为配置（AppConfig.federation）。 */
+export interface FederationConfig {
+  /** 缺省 false（默认关闭；开启需显式 true）。 */
+  enabled?: boolean;
+  /** toolRefs 总上限；缺省 3，范围 1..10。 */
+  maxRefs?: number;
+  /** 每工具候选条数；缺省 = maxRefs，范围 1..10。 */
+  perToolLimit?: number;
+  /** 默认单工具超时（ms）；缺省 800，范围 50..10000。 */
+  timeoutMs?: number;
+}
+
+/** 标准化后的记忆命中（内部，适配器 search 返回）。 */
+export interface ToolHit {
+  /** 来源工具 id（= MemoryToolConfig.id）。 */
+  toolId: string;
+  /** 稳定条目 id；OpenViking = 条目 uri（viking://...）。 */
+  entryId: string;
+  /** 标题：abstract 首行 `# x` 或 uri basename；≤80 字符。 */
+  title: string;
+  /** 摘要：abstract 压缩空白后截断（缺省 240 字符）；不含正文（read_content=false）。 */
+  snippet: string;
+  /** 原始分数（0..1 语义）；非有限值丢弃。 */
+  score: number;
+  /** 命中归属 project：scopeMap 命中时 = 请求 project；默认 targetUri 时省略。 */
+  project?: string;
+}
+
+/** 响应投影（SearchResponse.toolRefs 元素）。M1.3 与 ToolHit 同构，独立命名便于将来加字段。 */
+export interface ToolRef {
+  toolId: string;
+  entryId: string;
+  title: string;
+  snippet: string;
+  score: number;
+  project?: string;
+}
+
+/** 联邦可观测状态（SearchResponse.federation）。 */
+export interface FederationStatus {
+  /** 实际调用的工具 id（含失败/超时）。 */
+  tried: string[];
+  /** 未调用（无适用 target_uri / enabled=false）的工具 id；无则省略。 */
+  skipped?: string[];
+  /** 任一尝试工具失败/超时。 */
+  degraded: boolean;
+  /** `"<toolId>: <message>"`，每条 ≤200 字符、最多 10 条；无则省略。 */
+  errors?: string[];
+}
+
+/** 适配器调用参数。 */
+export interface MemorySearchOptions {
+  /** 有效 project（context.project ?? defaultProject）。 */
+  project?: string;
+  /** 本工具候选条数（= federation.perToolLimit）。 */
+  limit: number;
+  /** 本工具超时（ms）。 */
+  timeoutMs: number;
+}
+
+/** 只读记忆工具适配器（HTTP / MCP 各实现一个）。 */
+export interface MemoryToolSource {
+  readonly id: string;
+  search(query: string, options: MemorySearchOptions): Promise<ToolHit[]>;
+  /** 预留：计划 §5.2 的 get(entryId)，M1.3 不实现。 */
+  get?(entryId: string): Promise<{ uri: string; title: string; snippet?: string } | null>;
+  /** 关闭底层连接（HTTP 无资源；MCP 关 Client/子进程）；幂等。 */
+  close?(): Promise<void> | void;
+}
+
+/** Federation 构造参数。 */
+export interface FederationOptions {
+  tools: readonly MemoryToolSource[];
+  /** 缺省 3。 */
+  maxRefs?: number;
+  /** 缺省 maxRefs。 */
+  perToolLimit?: number;
+  /** 缺省 800（每工具默认）。 */
+  timeoutMs?: number;
+}
+
+export interface FederationResult {
+  refs: ToolRef[];
+  status: FederationStatus;
+}
+
+export interface FederationRunner {
+  search(query: string, options: { project?: string }): Promise<FederationResult>;
 }

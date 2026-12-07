@@ -1,6 +1,6 @@
 # Synaptex 架构说明
 
-> 状态：M0 已完成（2026-12-05）
+> 状态：M0 已完成（2026-12-05）；M1.1/M1.2 已完成；M1.3 记忆工具联邦代码与单测完成、mock 评测 PASS（2026-12-07，见 §11），待独立审查与收口提交。
 > 对应代码：`src/`、`profiles/synaptex/`、`web/index.html`
 > 后续计划：见 [development-plan.md](development-plan.md)
 
@@ -13,7 +13,7 @@ Synaptex 是一个**本地知识检索网关**：把知识库（当前为 OpenVi
 * **只读 KB**：不写 KB、不改 KB 内容、不做 KB 质量评估。
 * **不分析会话历史**：会话归档由外部工具沉淀成 KB，本工具只检索。
 * **检索确定性优先**：候选召回与章节重排是本地算法；DSH 只用于 `/api/answer` 的答案合成与深查。
-* **默认单 KB、单项目、loopback**：多 KB、项目/global 范围、记忆工具联邦不在 M0。
+* **默认单 KB、单项目、loopback**：多 KB、项目/global 范围、记忆工具联邦不在 M0；多 KB 在 M1.2 实现（§10），记忆工具联邦在 M1.3 实现且默认关闭（§11）。
 
 M0 已实现：章节索引、章节重排、存在性验证、最小答案（fast/deep/auto）、HTTP/MCP/CLI、内嵌 DSH、打包安装。Engram 图、unit rerank、strict citation verifier 已实现但默认关闭。
 
@@ -142,6 +142,11 @@ flowchart LR
 | `answer.maxAnswerChars` | 900 | 答案总字符上限；系统提示与 parse 共用 |
 | `answer.multiHopPrompt` | true | 是否附加“多子问题拆分”的自条件化指令 |
 | `answer.budget` | 6 / 4 / 2 | 总工具 / search / expand 次数 |
+| `memoryTools` | 缺省不出现 | 只读记忆工具数组（M1.3，§11）；缺省为空 → 联邦不安装 wrapper、零网络 |
+| `federation.enabled` | false | 联邦全局开关（M1.3）；只有显式 `true` 才在检索侧追加 `toolRefs` |
+| `federation.maxRefs` / `perToolLimit` | 3 / 3 | `toolRefs` 总上限 / 每工具候选条数（1..10） |
+| `federation.timeoutMs` | 800 | 默认单源超时（50..10000，可被工具级 `timeoutMs` 覆盖） |
+| 工具级 `timeoutMs` / `quota` / `snippetChars` | 800 / =perToolLimit / 240 | 单个记忆工具的覆盖值（M1.3，§11.2） |
 
 ## 4. 数据模型
 
@@ -367,9 +372,9 @@ DSH 只允许输出一个 JSON 对象：
 | `GET /health` | — | `status / project / kbUri / serverTime` |
 | `GET /api/config` | — | 非敏感配置；显式多 source 时附脱敏 `sources` |
 | `GET /api/index/status` | — | `built / documents / sections`；实际多 source 时附 `sources` |
-| `POST /api/search` | `{ query, topK?, project?, scopes? }` | section 指针 + `queryId` + 抽取式 `answer`；多 source 时另含 `sources/partial` 与命中归属 |
+| `POST /api/search` | `{ query, topK?, project?, scopes?, federation? }` | section 指针 + `queryId` + 抽取式 `answer`；多 source 时另含 `sources/partial` 与命中归属；联邦开启时另含 `toolRefs`（≥1 条）/`federation`（M1.3，§11.7） |
 | `GET /api/section` | `?uri=&heading=` | 单个 section 正文 |
-| `POST /api/answer` | `{ query, topK?, mode?, project?, scopes? }` | `answer.points` + citations + `mode/degraded`；弃权时 `abstain` + 空 points |
+| `POST /api/answer` | `{ query, topK?, mode?, project?, scopes? }` | `answer.points` + citations + `mode/degraded`；弃权时 `abstain` + 空 points；**不接联邦**（§11.1） |
 | `POST /api/feedback` | `{ queryId?, usedIds?, negative? }` | `{ ok: true }` |
 | `GET /` | — | 本地检索页 |
 
@@ -377,9 +382,9 @@ DSH 只允许输出一个 JSON 对象：
 
 | 工具 | 输入 | 输出 |
 | :--- | :--- | :--- |
-| `synaptex_search` | `query`、`topK?`、`project?`、`scopes?` | 最相关 section 指针 + snippet |
-| `synaptex_answer` | `query`、`topK?`、`mode?`、`project?`、`scopes?` | 1~5 条关键点 + citations |
-| `synaptex_expand` | `uri`、`heading` | 该 section 全文（≤6000 字） |
+| `synaptex_search` | `query`、`topK?`、`project?`、`scopes?`、`federation?` | 最相关 section 指针 + snippet；联邦开启时追加 `toolRefs`/`federation`（M1.3） |
+| `synaptex_answer` | `query`、`topK?`、`mode?`、`project?`、`scopes?` | 1~5 条关键点 + citations；**不接联邦** |
+| `synaptex_expand` | `uri`、`heading` | 该 section 全文（≤6000 字）；不展开 toolRef |
 
 所有工具只读；stdout 只承载 MCP JSON-RPC，日志走 stderr。
 
@@ -391,8 +396,14 @@ src/
 ├─ config.ts              # 数据目录、默认配置、读写
 ├─ types.ts               # 对外类型与接口
 ├─ gateway.ts             # 候选召回 → rankSections → 指针
+├─ federation.ts          # M1.3：Federation 合并 + FederatedGateway 外层 wrapper（默认关闭）
 ├─ http.ts                # HTTP 路由、检索日志/反馈、本地页
 ├─ mcp.ts                 # MCP stdio 三个工具
+├─ sources/
+│  ├─ timeout.ts          # 共享超时 / 真中止工具
+│  ├─ http-memory.ts      # M1.3：HTTP 记忆适配器（只读、read_content=false）
+│  ├─ mcp-memory.ts       # M1.3：MCP 记忆适配器（url / stdio）
+│  └─ index.ts            # M1.3：工具工厂 / close 生命周期 / buildFederatedGateway
 ├─ kb/
 │  ├─ openviking.ts       # find / fs-ls / content-read
 │  └─ section.ts          # tokenize / parseSections / rankSections / gate
@@ -592,19 +603,157 @@ Answer（`src/answer/`）：
 
 测试：M1.2 新增 `tests/sources.test.ts`（22 例）、`index-sources.test.ts`（13 例）、`gateway-sources.test.ts`（21 例）、`mcp.test.ts`（6 例）、`cli.test.ts`（1 例，CLI 缺值 exit 2 真实进程用例），并扩展 `http`（+5）、`http-index`（+6）、`answer`（+7）；全量 `npm test` 214/214（22 个测试文件）。
 
-## 11. 约束与已知限制
+## 11. M1.3 记忆工具联邦（2026-12-07）
+
+> 状态：代码与单测/集成测试完成（`npm run build` exit 0、`npm test` **351/351**，27 个测试文件；独立整体审查 PASS_WITH_MINOR 的 3 条 should-fix 已处理：S-1 URL 凭据/错误脱敏、S-2 MCP 原型键防御、S-3 CLI 级联邦端到端测试）；mock 延迟门禁 **PASS**（p95 增量 216.7ms ≤ 300ms、`resultsIdentical=true`、timeoutsRecorded=10）；真实 OpenViking live 手工观测两轮（10 条/轮）：首轮 p95 636ms/`degraded=0`，复跑 p95 802ms/`degraded=1`（1 条约 800ms 超时），说明真实抖动明显、**不设自动门禁**。改动仍在工作区未提交，等待 Lead 收口。
+> 默认关闭：`federation.enabled=false`；未配置 `memoryTools` 时 wrapper 不安装、零网络，输出与 M1.2 逐字一致。方案与裁决见 `.tmp/team/m1.3/plan.md` / `decisions.md`（Q1~Q13）。
+
+### 11.1 目标与只读边界
+
+把“记忆工具”（OpenViking 记忆 / DSH 记忆等 MCP 记忆服务）作为**只读补充候选**接入检索侧：
+
+* **只占尾部配额**：记忆结果只进 `SearchResponse.toolRefs`（总上限 3 条），不参与 `rankSections`、不参与 `globalQuota`、不影响 `results` 顺序；答案路径（`/api/answer`、`synaptex_answer`、`synaptex_expand`）**不接联邦**（Q11），citation 仍以 KB 为准。
+* **不复制正文**：HTTP 适配器请求体固定 `read_content:false`（无配置项可改，`src/sources/http-memory.ts:110-116`）；snippet 只取 `abstract` 压缩空白后前 240 字符；`toolRefs` 不写 `index.db`/`retrieval_log`、不落盘。
+* **不写入**：不实现 Agent 写入工具，不调用 OpenViking `remember/write/edit/forget` 等写接口；MCP 侧只调用搜索类工具。
+* **不改 KB 三态**：记忆源失败/超时**只**写 `federation.degraded` / `federation.errors`（每条 ≤200 字符、最多 10 条），KB 的 `results/degraded/partial/error` 与 HTTP 状态码不变（`tests/federation.test.ts`、`tests/federation-wiring.test.ts` 逐条断言）。
+* **无新增依赖**：MCP 用已有 `@modelcontextprotocol/sdk`，HTTP 用内置 `fetch`；不改 `index.db` schema。
+
+### 11.2 配置模型与校验
+
+| 位置 | 内容 |
+| :--- | :--- |
+| `src/types.ts:220-223` | `AppConfig.memoryTools?: MemoryToolConfig[]` / `AppConfig.federation?: FederationConfig`（缺省不出现） |
+| `src/types.ts:235-270` | `MemoryToolConfig`：`id / transport / enabled / url / command / args / env / tool / searchPath / apiKeyEnv / headers / scoreThreshold / targetUri / scopeMap / timeoutMs / quota / snippetChars` |
+| `src/types.ts:273-282` | `FederationConfig`：`enabled`（缺省 false）、`maxRefs`（3）、`perToolLimit`（=maxRefs）、`timeoutMs`（800） |
+| `src/types.ts:41` | `SearchContext.federation?: boolean`（请求级开关） |
+| `src/types.ts:186-189` | `SearchResponse.toolRefs?: ToolRef[]` / `federation?: FederationStatus`（仅联邦开启时出现） |
+| `src/types.ts:284-340` | `ToolHit` / `ToolRef`（6 字段，无正文）/ `FederationStatus`（`tried/skipped/degraded/errors`）/ `MemoryToolSource`（`search` + 预留 `get?` + `close?`） |
+| `src/config.ts:78-84` | `DEFAULT_FEDERATION = { enabled:false, maxRefs:3, perToolLimit:3, timeoutMs:800 }` |
+| `src/config.ts:182-215` | `resolveMemoryTools`：派生 enabled/上限/超时并调用校验；`memoryTools` 类型错、`federation` 非对象抛错；无工具时 `tools=[]` |
+| `src/config.ts:231-332` | `validateMemoryTools`：id 唯一、transport 枚举、http 必须 `url` 且不得带 `command/args/env/tool/scoreThreshold`、mcp `url` 与 `command` 二选一、`timeoutMs` 50..10000、`quota` ≥1、`snippetChars` 40..2000、`scopeMap` 非空字符串映射 |
+| `src/config.ts:537-540` | `mergeConfig` 只在显式配置时透传 `memoryTools`/`federation`；`defaultConfig()`/`initConfigPayload` 不新增输出键 |
+| `src/config.ts:543-563` | `loadConfig` 加载期 fail fast（非法 `memoryTools`/`federation` 直接报错，不返回半成品） |
+| `src/config.ts:273-274,474-486` | **URL 凭据拒绝（S-1）**：http/mcp 的 `url` 含 userinfo（`new URL(url).username/password` 非空）一律 fail fast，`loadConfig`/`resolveMemoryTools` 同源生效；错误消息只给半脱敏 URL（`http://***@host/path`），不回显用户名/密码；非法格式 URL 不在此拦截，由运行期适配器给稳定脱敏错误 |
+
+`synaptex init` 不写任何新字段；旧配置（无 `memoryTools/federation`）行为不变。
+
+### 11.3 开关优先级（三层，默认关闭）
+
+| 层 | 位置 | 规则 |
+| :--- | :--- | :--- |
+| 安装层 | `src/sources/index.ts:142-158` | `tools.length === 0` → **返回裸 gateway**（不构造 wrapper、零额外键、零网络） |
+| 配置层 | `src/federation.ts:301-305` | `enabled = context.federation ?? config.federation.enabled`；缺省 `options.enabled=false`（安全侧） |
+| 请求层 | HTTP body / MCP 参数 / CLI flag | `federation=true/false` **优先于**配置；关闭时返回内层**同一响应对象**（引用相等） |
+
+三入口取值：HTTP `POST /api/search` body `federation?`（非布尔 400，`src/http.ts:171-175`）；MCP `synaptex_search` 参数 `federation?: z.boolean().optional()`（`src/mcp.ts:48`）；CLI `search --federation` / `--no-federation` / `--federation=true|false`（其它值 exit 2，`src/cli.ts:500-517`）。
+
+### 11.4 数据流（串行启动，Q8）
+
+```text
+HTTP POST /api/search ─┐
+MCP synaptex_search ───┼─> FederatedGateway.search(query, topK, context)   src/federation.ts:297-339
+CLI search ────────────┘        │
+                                ├─ 0. 先 await 内层 Gateway.search(...)（KB 主路径完全复用，零改动）
+                                ├─ 1. effectiveEnabled = context.federation ?? config.enabled
+                                │      false / tools=[] / 空查询 → 返回内层同一对象
+                                ├─ 2. KB degraded=true 或（error 且 partial≠true）→ 返回内层同一对象
+                                ├─ 3. Federation.search(query, {project})                    :141-204
+                                │      选源（scopeMap 命中 → targetUri → 否则 skipped，不跨项目查）
+                                │      Promise.all 并行 + 单源 withTimeout（工具级覆盖联邦级）
+                                │      校验/标准化 → score 降序（同分工具序、entryId）→ toolId+entryId 去重
+                                │      → per-tool quota → 总 maxRefs=3 → 投影 ToolRef
+                                └─ 4. response = {...kb, latencyMs: 总耗时, toolRefs?(非空), federation}
+```
+
+要点：
+
+* **KB 仍是主路径**：先 await 内层 `Gateway.search`（`src/gateway.ts:90-212`），多 source/global quota/三态逻辑零改动；KB 不可用时联邦不掩盖故障、也不额外耗时。
+* **记忆工具之间并行**：`Promise.all` + 每工具独立 `withTimeout`/try-catch；单源失败不影响其它源、不抛到调用方。
+* **合并确定性**（`src/federation.ts:342-374`）：`score` 降序 → 工具配置顺序 → `entryId` 字典序；去重 key = `toolId + entryId`（保留高分）；单工具 `quota`；总 `maxRefs`。
+* **Q8 串行**：KB 完成且可用后才启动记忆工具 fanout；若真实 live 增量超阈值，切换“KB+记忆并发”只改 wrapper 内一处，结果不变。
+
+### 11.5 KB 隔离矩阵（测试逐条断言）
+
+| KB 情形 | 关闭联邦 | 开启联邦 |
+| :--- | :--- | :--- |
+| 正常 | 原响应 | `results` 与关闭时 **deepEqual**；`degraded/partial/error/answer/sources` 不变；追加 `toolRefs`（≥1 条）/`federation` |
+| 部分 source 失败（`partial=true` + `error`） | 原响应 | 联邦**照常**（KB partial 不等于不可用）；`partial/error` 原值保留 |
+| 全部 source 失败（`degraded=true`） | 原响应 | **不调用记忆工具**；`degraded/error` 不变；无 `toolRefs/federation` |
+| 无 source（`no source for project/scopes`） | 原响应 | 不调用记忆工具；原样返回 |
+| 空查询 | 早返回空响应 | 不调用记忆工具（wrapper 提前返回） |
+| 记忆源全部失败/超时 | — | KB 响应字节不变；`federation.degraded=true/errors`；HTTP 仍 200 |
+| 记忆源部分失败 | — | 成功源 `refs` 保留；`errors` 含失败源 |
+| 联邦执行器自身抛错 | — | 兜底 `federation.degraded=true`，KB 结果不变、不抛 |
+
+`latencyMs` 仅在联邦实际执行分支被覆盖为 wrapper 总耗时；所有透传分支保持 KB 原值。
+
+### 11.6 适配器与超时（`src/sources/`）
+
+| 位置 | 内容 |
+| :--- | :--- |
+| `src/sources/timeout.ts:12-23` | `TimeoutError`：稳定 message `timeout after <ms>ms (<label>)` |
+| `src/sources/timeout.ts:50-84` | `withAbortTimeout`：真 `AbortController`（先 reject TimeoutError 再 abort），定时器 `unref()`、结算清理 |
+| `src/sources/timeout.ts:90-92` | `withTimeout` 兼容签名（只 race、不中止底层；HTTP/MCP 内部用 `withAbortTimeout`） |
+| `src/sources/http-memory.ts:105-147` | `search`：解析 target（`scopeMap` → `targetUri` → 无则 `[]` 零请求）→ `POST {url}{searchPath}` → 解析；`close` 为 no-op（:148） |
+| `src/sources/http-memory.ts:180-257` | 响应解析：`result.memories[]` → `result.resources[]` → `result` 数组；字段映射 `uri→entryId`、有限 `score`、`abstract→snippet/title`（≤80）；`quota` 截断、`scoreThreshold` 双保险过滤 |
+| `src/sources/http-memory.ts:259-285,308-341` | 错误映射：超时原样透传；HTTP 非 2xx/非 JSON/形状异常 → 源级 Error；网络/URL 构造错误只给稳定脱敏类别（`URL 含凭据，请求被拒绝` / `URL 无效` / `网络连接失败（code）`）；响应体错误文本再做 userinfo→`***`、http(s) URL→origin 的脱敏（S-1） |
+| `src/sources/mcp-memory.ts:88-104` | `McpMemorySource`：`url`（streamable HTTP MCP）或 `command/args/env`（stdio）；懒连接、单 Client 复用、`close()` 幂等 |
+| `src/sources/mcp-memory.ts:235-295,568-582` | 连接生命周期：`ensureClient` 单飞、`createTransport`、`discardClient`（连接错误下次重连一次）；连接/调用错误文本统一脱敏（userinfo→`***`、http(s) URL 收敛为 origin，S-1） |
+| `src/sources/mcp-memory.ts:298-314` | **scopeMap 原型键防御（S-2）**：`Object.hasOwn(this.scopeMap, project)` + 仅接受非空字符串，`project=__proto__/constructor/toString` 时不命中、回退 `targetUri` 或无 target（零请求），与 HTTP 适配器一致 |
+| `src/sources/mcp-memory.ts:325-435` | `parseOutcome`：`structuredContent` → 文本 JSON → 人读文本（`parseFindText` 对齐 OpenViking `find` 输出）；未知格式/条数不一致显式报错，不返回半成品 |
+| `src/sources/index.ts:48-121` | `createMemoryTools` / `createMemoryToolSource` / `wrapMemoryTool`：按 transport 构造真实适配器，薄包装挂 `enabled/targetUri/scopeMap/quota/timeoutMs` 元数据（不 spread class 实例） |
+| `src/sources/index.ts:127-136` | `closeMemoryTools`：逐个 `close?.()`（`Promise.allSettled`），幂等、单源失败不抛 |
+| `src/sources/index.ts:142-158` | `buildFederatedGateway`：`tools.length===0` 返回裸 gateway，否则包 `FederatedGateway` |
+
+MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutdown、`synaptex search` 的 `finally` 中关闭；HTTP server `close` 事件也会触发关闭（幂等）。
+
+### 11.7 接口接线（关闭态逐字兼容）
+
+| 面 | 位置与行为 |
+| :--- | :--- |
+| HTTP | `src/http.ts:171-187` `parseFederation`（键缺省 → undefined；非布尔 → 400）；`src/http.ts:256-270` `buildSearchGateway`（无 `memoryTools` → 裸 gateway；有 → `FederatedGateway`）；`src/http.ts:459` 路由（`/api/search` 用 wrapper，`/api/answer` 仍用外部注入的裸 answer）；`src/http.ts:463-467` server `close` 关记忆工具 |
+| MCP | `src/mcp.ts:12-24` `toSearchContext` 透传 `federation`；`src/mcp.ts:48-57` schema 与回调；`src/mcp.ts:80-81` 仅在有值时追加 `toolRefs`/`federation`；`synaptex_answer`/`synaptex_expand` 不变 |
+| CLI | `src/cli.ts:500-517` `--federation`/`--no-federation` 解析（非法值 exit 2）；`src/cli.ts:165-195` wrapper 构造与启动横幅；`src/cli.ts:531-543` search 接线 + `finally` 关闭；`src/cli.ts:395-467` start 接线与 shutdown；`src/cli.ts:631-672` mcp 接线（answer 用裸 `bareGateway`） |
+| 启动横幅 | 仅配置了 `memoryTools` 时打一行 `[federation] tools=<id:transport,...> enabled=<bool>`（start → stdout；mcp → stderr，避免污染 JSON-RPC） |
+
+关闭态证据：HTTP/MCP 响应都有 `deepEqual` + 整段 JSON 字符串逐字断言（`tests/federation-wiring.test.ts`，24 例）；无 `memoryTools` 时不安装 wrapper、记忆源零调用。CLI 自建 wrapper 路径由 3 例 `spawn`（非 `spawnSync`）+ 进程内 mock OpenViking/记忆 HTTP server 的端到端测试覆盖（toolRefs/`federation.tried`、`--no-federation` 零请求且无两键、无 `memoryTools` 时零记忆请求且旧形状；S-3），并有一条端到端复现“URL 凭据不进入 `federation.errors`”的用例（S-1）。
+
+### 11.8 评测方式（mock 门禁 + live 手工）
+
+脚本 `eval/kb-qa/adapters/federation-latency.mjs`（零第三方依赖，import `dist/src/federation.js` + `dist/src/sources/http-memory.js`；不进 `npm test`，Q13）：
+
+* **mock 口径（自动门禁）**：fake KB gateway（0ms + 固定 20 条 section）对比 `FederatedGateway`（mock HTTP 记忆源固定 200ms；每 5 条注入一次 HTTP 500）；30 条查询、off/on 各一轮。2026-12-07 实测：off p95 0ms、on p95 216.7ms、**p95 增量 216.7ms ≤300ms**、`resultsIdentical=true`、KB 其它字段不变、`toolRefs` 非空 24/30、`degraded` 6/30；独立超时用例（50ms 超时 vs 1000ms 延迟）10/10 超时、KB 不变。报告 `eval/kb-qa/reports/federation-latency-2026-12-07.md`/`.json`。
+* **live 手工（不设自动门禁）**：本机 OpenViking 0.5.5 真实记忆搜索两轮（10 条/轮）：首轮 on p95 636ms、`toolRefs` 10/10、`degraded=0`；复跑 on p50 449ms / p95 802ms、`toolRefs` 9/10、`degraded=1`（1 条约 800ms 超时）。真实 embedding 延迟与抖动明显，不适合当 CI 门禁，只作发布前人工观测。
+* 复跑：`npm run build && node eval/kb-qa/adapters/federation-latency.mjs --count 30 --mock-delay 200`。
+
+### 11.9 已知风险与限制
+
+| 项 | 状态 / 说明 |
+| :--- | :--- |
+| 默认关闭 | 无质量评测证明收益前不默认开启；开启需配置或请求显式 `true`；“做了但没人用”的风险由 README 配置示例缓解（M1.4 再定是否默认开） |
+| 真实延迟/冷启 | 真实记忆 find 438~528ms、冷启可 >800ms；默认 800ms 超时可能常触发 `federation.degraded`，`timeoutMs` 可调；live 只观测不设门禁 |
+| 跨 peer 串味 | OpenViking 默认 peer scope=all；`scopeMap` 只收窄“目标根”，不做条目级 peer 过滤（M1.3 不实现） |
+| MCP 文本格式漂移 | OpenViking 升级/代理差异可能导致解析失败 → 该源降级（不返回半成品）；HTTP 适配器为首选；M1.4 升级门禁建议加“记忆搜索契约探针” |
+| 跨工具分数不可比 | `score` 不做跨工具归一化；用 per-tool quota + 总上限 3 控制影响，`toolRefs` 只是补充候选、不作 citation |
+| 答案路径不接联邦 | `/api/answer`、`synaptex_answer`、`synaptex_expand` 仍只看 KB（Q11），避免答案质量/延迟回归 |
+| URL 凭据/敏感信息（S-1，已修） | **配置期**拒绝 `memoryTools[].url` 的 userinfo（`http://user:pass@host` 一律 fail fast，错误只给 `http://***@host/path`）；**运行期** HTTP/MCP 连接/HTTP 状态错误统一脱敏（userinfo→`***`、http(s) URL 收敛为 origin），不把完整 URL 写入 `federation.errors`；`apiKeyEnv` 密钥只进请求 header（不进 body/日志/错误）。测试覆盖：配置拒绝（http/mcp）、适配器脱敏、HTTP 端到端复现“errors 不含 secret” |
+| 原型链键（S-2，已修） | MCP `scopeMap` 查找改为 `Object.hasOwn` + 仅接受非空字符串，与 HTTP 适配器一致；`project=__proto__/constructor/toString` 不命中（零请求/`[]`），不再可能把 `Object.prototype` 成员塞进 `target_uri` |
+| CLI 端到端验证（S-3，已补） | `spawn`（非 `spawnSync`）`dist/src/cli.js search` + 进程内 mock OpenViking/记忆 HTTP server 覆盖 CLI 自建 wrapper 路径（toolRefs/`federation.tried`、请求级关闭零请求、无工具零记忆请求）；启动横幅仍不单测（长驻进程） |
+| 评测边界 | mock 用固定延迟，不覆盖真实 embedding/限流/MCP transport；live 为手工观测 |
+
+## 12. 约束与已知限制
 
 * **运行环境**：Node `>=24.9.0 <25`；开发机 Node 26 可构建/测试，但 `/api/answer` 建议 Node 24。
 * **DSH 固定版本**：`0.2.2-rc.5` 最小核心；依赖安装约 237MB / 2.5 万文件。
 * **多 KB 已支持、第二真实 KB 未验证**：M1.2 起 `sources[]` 支持多 KB / project / global；本机只有 `mlbb/battle` 一个真实 KB，第二真实 KB 未验证，跨项目 `must_not` 未补（见 §10.6）。live 80 条单 source 回归已于 2026-12-06 跑过并 PASS（docRecall@5 0.851 / sectionRecall@5 0.703 / p95 625ms / 负样本 FP 0%）。默认配置形态仍是单 KB、单项目。
-* **无记忆工具联邦**：未接 OpenViking 记忆、DSH 记忆或其它 MCP 记忆工具。
+* **记忆工具联邦已支持、默认关闭**：M1.3 起可配置只读记忆工具（HTTP/MCP），检索时作为尾部 `toolRefs`（≤3 条）补充；默认 `federation.enabled=false`、未配置 `memoryTools` 时零网络零输出变化。真实 live 只做手工观测（不设自动门禁）；跨 peer 串味、MCP 文本漂移、真实延迟/冷启见 §11.9。
 * **通用拒答为启发式**：answerability 只按 top1 lexical/score 判断；20 条新负样本 FP 10%，不是模型级“无答案”检测。
 * **citation 支持率**：默认 heuristic 约 82.8%（74 点回放）/ 84.6%（M1 30 条，修复后；修复前 88.9% 含 1 条 missing）；strict 实测 93.9%、missing 0，可回答题平均延迟约 4.6s。
 * **多跳答案质量仍不足**：M1.1b 后 10 条多跳 judge 覆盖 mean 0.57（目标 0.60），旧 80 judge 0.610→0.582；M1.1c 可选，不阻塞 M1.2。
 * **图/units 默认关闭**：没有足够证据证明增益；实验代码保留。
 * **本地服务无鉴权**：只监听 loopback，不要暴露公网。
 
-## 12. 打包与安装
+## 13. 打包与安装
 
 * 包内只发布 `dist / profiles / web / README / CHANGELOG`；`npm pack` 约 92KB（未压缩）。
 * 干净目录 `npm install <tgz>` 后可用 Node 24 跑 `init / check`；`profiles/synaptex` 随包发布。

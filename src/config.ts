@@ -4,9 +4,12 @@ import path from 'node:path';
 import type {
   AnswerConfig,
   AppConfig,
+  FederationConfig,
   GatewayConfig,
   KbSourceConfig,
   LlmConfig,
+  MemoryToolConfig,
+  MemoryTransport,
   SourceScope,
 } from './types.js';
 
@@ -71,6 +74,24 @@ const DEFAULT_ANSWER: AnswerConfig = {
     maxExpandCalls: 2,
   },
 };
+
+/** 记忆联邦缺省值：默认关闭；只有显式 `federation.enabled=true` 才启用。 */
+const DEFAULT_FEDERATION = {
+  enabled: false,
+  maxRefs: 3,
+  perToolLimit: 3,
+  timeoutMs: 800,
+} as const;
+
+/** 记忆工具缺省值（与 plan §2.2 派生规则一致）。 */
+const DEFAULT_MEMORY_SEARCH_PATH = '/api/v1/search/find';
+const DEFAULT_MEMORY_TOOL = 'find';
+const DEFAULT_SNIPPET_CHARS = 240;
+const MIN_TIMEOUT_MS = 50;
+const MAX_TIMEOUT_MS = 10_000;
+const MIN_SNIPPET_CHARS = 40;
+const MAX_SNIPPET_CHARS = 2_000;
+const MAX_REFS_LIMIT = 10;
 
 export function defaultConfig(): AppConfig {
   return {
@@ -139,6 +160,177 @@ export function validateSources(input: readonly KbSourceConfig[]): KbSourceConfi
   });
 }
 
+/** 校验/规范化后的记忆联邦配置（T5 用它构造适配器与 wrapper）。 */
+export interface ResolvedMemoryTools {
+  /** 全局开关：config.federation.enabled === true；缺省 false。 */
+  enabled: boolean;
+  /** toolRefs 总上限。 */
+  maxRefs: number;
+  /** 每工具候选条数。 */
+  perToolLimit: number;
+  /** 默认单工具超时（ms）。 */
+  timeoutMs: number;
+  /** 已校验/规范化的工具配置（缺省填充）；无 memoryTools 时为空数组。 */
+  tools: MemoryToolConfig[];
+}
+
+/**
+ * memoryTools/federation 派生 + 校验：缺省填充、范围检查、id 唯一。
+ * 非法配置一律抛错（`loadConfig` 加载期 fail fast）；无 memoryTools 时返回 enabled 跟配置、
+ * tools=[]（是否真的构造联邦由调用方按 tools.length 决定）。
+ */
+export function resolveMemoryTools(config: AppConfig): ResolvedMemoryTools {
+  const rawFederation = config.federation;
+  if (rawFederation !== undefined && !isPlainObject(rawFederation)) {
+    throw new Error('配置 federation 需为对象');
+  }
+  const rawTools = config.memoryTools;
+  if (rawTools !== undefined && !Array.isArray(rawTools)) {
+    throw new Error('配置 memoryTools 需为数组');
+  }
+  const federation = (rawFederation ?? {}) as FederationConfig;
+  const enabled = optionalBoolean(federation.enabled, 'federation.enabled') ?? DEFAULT_FEDERATION.enabled;
+  const maxRefs = optionalIntInRange(
+    federation.maxRefs,
+    'federation.maxRefs',
+    1,
+    MAX_REFS_LIMIT,
+    DEFAULT_FEDERATION.maxRefs,
+  );
+  const perToolLimit = optionalIntInRange(
+    federation.perToolLimit,
+    'federation.perToolLimit',
+    1,
+    MAX_REFS_LIMIT,
+    maxRefs,
+  );
+  const timeoutMs = optionalIntInRange(
+    federation.timeoutMs,
+    'federation.timeoutMs',
+    MIN_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
+    DEFAULT_FEDERATION.timeoutMs,
+  );
+  const tools = validateMemoryTools(rawTools ?? [], { perToolLimit, timeoutMs });
+  return { enabled, maxRefs, perToolLimit, timeoutMs, tools };
+}
+
+export interface MemoryToolDefaults {
+  /** 工具 quota 缺省值（= federation.perToolLimit）。 */
+  perToolLimit?: number;
+  /** 工具 timeoutMs 缺省值（= federation.timeoutMs）。 */
+  timeoutMs?: number;
+}
+
+/**
+ * 单独校验/规范化显式 memoryTools（供 resolveMemoryTools 与单测使用）。
+ * 规则见 plan §2.2：id 唯一、transport 枚举、http 必须 url 且不得带 mcp 字段、
+ * mcp 必须 url/command 二选一、timeout/quota/snippetChars 范围、scopeMap/headers/env 形状。
+ * 注意：始终校验显式 tools（即使 federation.enabled=false），避免静默坏配置。
+ */
+export function validateMemoryTools(
+  input: readonly MemoryToolConfig[],
+  defaults: MemoryToolDefaults = {},
+): MemoryToolConfig[] {
+  const perToolLimitDefault = defaults.perToolLimit ?? DEFAULT_FEDERATION.perToolLimit;
+  const timeoutDefault = defaults.timeoutMs ?? DEFAULT_FEDERATION.timeoutMs;
+  // `memoryTools: null` 等类型错误不得静默当空数组；由 resolveMemoryTools 先行检查。
+  if (!Array.isArray(input)) throw new Error('配置 memoryTools 需为数组');
+  const ids = new Set<string>();
+  return input.map((raw, index) => {
+    const label = `memoryTools[${index}]`;
+    if (!isPlainObject(raw)) throw new Error(`配置 ${label} 非法：应为对象`);
+    const id = requireString(raw.id, `${label}.id`);
+    if (ids.has(id)) throw new Error(`配置 memoryTools 存在重复 id: ${id}`);
+    ids.add(id);
+
+    const transport = memoryTransportOf(raw.transport, `${label}.transport`);
+    const enabled = optionalBoolean(raw.enabled, `${label}.enabled`) ?? true;
+    const targetUri = optionalTrimmedString(raw.targetUri, `${label}.targetUri`);
+    const scopeMap = optionalScopeMap(raw.scopeMap, `${label}.scopeMap`);
+    const timeoutMs = optionalIntInRange(
+      raw.timeoutMs,
+      `${label}.timeoutMs`,
+      MIN_TIMEOUT_MS,
+      MAX_TIMEOUT_MS,
+      timeoutDefault,
+    );
+    const quota = optionalIntAtLeast(raw.quota, `${label}.quota`, 1, perToolLimitDefault);
+    const snippetChars = optionalIntInRange(
+      raw.snippetChars,
+      `${label}.snippetChars`,
+      MIN_SNIPPET_CHARS,
+      MAX_SNIPPET_CHARS,
+      DEFAULT_SNIPPET_CHARS,
+    );
+    // http 专属字段先做类型校验（mcp 显式提供这些字段也不静默接受坏类型）。
+    const searchPath = optionalTrimmedString(raw.searchPath, `${label}.searchPath`);
+    const apiKeyEnv = optionalTrimmedString(raw.apiKeyEnv, `${label}.apiKeyEnv`);
+    const headers = optionalStringRecord(raw.headers, `${label}.headers`);
+    const scoreThreshold = optionalNumberInRange(raw.scoreThreshold, `${label}.scoreThreshold`, 0, 1);
+    const url = optionalTrimmedString(raw.url, `${label}.url`);
+    const command = optionalTrimmedString(raw.command, `${label}.command`);
+    // S-1：http/mcp 的 url 均不得含 userinfo 凭据（否则会随运行期错误进入 federation.errors）。
+    if (url !== undefined) assertUrlHasNoCredentials(url, `${label}.url`);
+
+    if (transport === 'http') {
+      if (url === undefined) throw new Error(`配置 ${label}.url 不能为空`);
+      if (command !== undefined) throw new Error(`配置 ${label} transport=http 时不能提供 command`);
+      if (raw.args !== undefined) throw new Error(`配置 ${label} transport=http 时不能提供 args`);
+      if (raw.env !== undefined) throw new Error(`配置 ${label} transport=http 时不能提供 env`);
+      if (raw.tool !== undefined) {
+        throw new Error(`配置 ${label} transport=http 时不能提供 tool`);
+      }
+      const normalized: MemoryToolConfig = {
+        id,
+        transport,
+        enabled,
+        url,
+        searchPath: searchPath ?? DEFAULT_MEMORY_SEARCH_PATH,
+        timeoutMs,
+        quota,
+        snippetChars,
+      };
+      if (apiKeyEnv !== undefined) normalized.apiKeyEnv = apiKeyEnv;
+      if (headers !== undefined) normalized.headers = headers;
+      if (scoreThreshold !== undefined) normalized.scoreThreshold = scoreThreshold;
+      if (targetUri !== undefined) normalized.targetUri = targetUri;
+      if (scopeMap !== undefined) normalized.scopeMap = scopeMap;
+      return normalized;
+    }
+
+    // transport === 'mcp'：url（streamable HTTP）与 command/args/env（stdio）二选一。
+    if (url !== undefined && command !== undefined) {
+      throw new Error(`配置 ${label} transport=mcp 时不能同时提供 url 和 command`);
+    }
+    if (url === undefined && command === undefined) {
+      throw new Error(`配置 ${label} transport=mcp 时需提供 url 或 command（二选一）`);
+    }
+    if (scoreThreshold !== undefined) {
+      throw new Error(`配置 ${label} transport=mcp 时不能提供 scoreThreshold`);
+    }
+    const tool = raw.tool === undefined ? DEFAULT_MEMORY_TOOL : requireString(raw.tool, `${label}.tool`);
+    const args = optionalStringArray(raw.args, `${label}.args`);
+    const env = optionalStringRecord(raw.env, `${label}.env`);
+    const normalized: MemoryToolConfig = {
+      id,
+      transport,
+      enabled,
+      tool,
+      timeoutMs,
+      quota,
+      snippetChars,
+    };
+    if (url !== undefined) normalized.url = url;
+    if (command !== undefined) normalized.command = command;
+    if (args !== undefined) normalized.args = args;
+    if (env !== undefined) normalized.env = env;
+    if (targetUri !== undefined) normalized.targetUri = targetUri;
+    if (scopeMap !== undefined) normalized.scopeMap = scopeMap;
+    return normalized;
+  });
+}
+
 export interface ResolvedDefaultProject {
   project?: string;
   /** 无 enabled project source 时的诊断；调用方决定是否打 warning。 */
@@ -187,6 +379,120 @@ function requireString(value: unknown, label: string): string {
   return value.trim();
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function optionalTrimmedString(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  return requireString(value, label);
+}
+
+function optionalBoolean(value: unknown, label: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') throw new Error(`配置 ${label} 需为布尔值`);
+  return value;
+}
+
+function optionalIntInRange(
+  value: unknown,
+  label: string,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new Error(`配置 ${label} 需为 ${min}..${max} 的整数`);
+  }
+  if (value < min || value > max) {
+    throw new Error(`配置 ${label} 需为 ${min}..${max} 的整数，实际: ${value}`);
+  }
+  return value;
+}
+
+function optionalIntAtLeast(value: unknown, label: string, min: number, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min) {
+    throw new Error(`配置 ${label} 需为 >= ${min} 的整数`);
+  }
+  return value;
+}
+
+function optionalNumberInRange(value: unknown, label: string, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`配置 ${label} 需为 ${min}..${max} 的数值`);
+  }
+  return value;
+}
+
+function optionalStringArray(value: unknown, label: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    throw new Error(`配置 ${label} 需为 string[]`);
+  }
+  return [...value];
+}
+
+/** 环境变量 / 请求头映射：键非空、值为字符串（保留原值，不 trim）。 */
+function optionalStringRecord(value: unknown, label: string): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) throw new Error(`配置 ${label} 需为字符串映射`);
+  const out: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key.trim() === '' || typeof item !== 'string') {
+      throw new Error(`配置 ${label} 需为字符串映射`);
+    }
+    out[key] = item;
+  }
+  return out;
+}
+
+/** scopeMap：project → targetUri 的非空字符串映射（两端 trim）。 */
+function optionalScopeMap(value: unknown, label: string): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  const message = `配置 ${label} 需为 project→targetUri 的字符串映射`;
+  if (!isPlainObject(value)) throw new Error(message);
+  const out: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item !== 'string') throw new Error(message);
+    const project = key.trim();
+    const targetUri = item.trim();
+    if (project === '' || targetUri === '') throw new Error(message);
+    out[project] = targetUri;
+  }
+  return out;
+}
+
+/**
+ * S-1：配置期拒绝 `memoryTools[].url` 中的 userinfo 凭据（`http://user:pass@host`）。
+ * 凭据会随 fetch/undici 错误 message 进入响应 `federation.errors`，必须在加载期 fail fast。
+ * 错误消息只给半脱敏 URL（`协议//***@host/path`），绝不回显用户名/密码原文；
+ * 非法 URL（格式错误）不在此拦截，由运行期适配器给出已脱敏的稳定错误。
+ */
+function assertUrlHasNoCredentials(value: string, label: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return;
+  }
+  if (parsed.username === '' && parsed.password === '') return;
+  const redacted = `${parsed.protocol}//***@${parsed.host}${parsed.pathname}`;
+  throw new Error(
+    `配置 ${label} 不能包含 URL 凭据（userinfo），请改用 apiKeyEnv/环境变量鉴权：${redacted}`,
+  );
+}
+
+function memoryTransportOf(value: unknown, label: string): MemoryTransport {
+  const transport = value === undefined ? 'http' : value;
+  if (transport !== 'http' && transport !== 'mcp') {
+    throw new Error(`配置 ${label} 需为 http/mcp，实际: ${String(value)}`);
+  }
+  return transport;
+}
+
 /** 数据目录：$SYNAPTEX_HOME > %APPDATA%/Synaptex > ~/.synaptex */
 export function dataDir(): string {
   const envHome = process.env.SYNAPTEX_HOME?.trim();
@@ -228,6 +534,9 @@ function mergeConfig(input: Partial<AppConfig>): AppConfig {
     // 元素保持原样（含 null/非法 enabled），交给 resolveSources/validateSources fail fast。
     ...(Array.isArray(input.sources) ? { sources: [...input.sources] } : {}),
     ...(typeof input.defaultProject === 'string' ? { defaultProject: input.defaultProject } : {}),
+    // memoryTools/federation 缺省不落盘；元素保持原样，交给 resolveMemoryTools fail fast。
+    ...(Array.isArray(input.memoryTools) ? { memoryTools: [...input.memoryTools] } : {}),
+    ...(isPlainObject(input.federation) ? { federation: { ...input.federation } as FederationConfig } : {}),
   };
 }
 
@@ -241,9 +550,17 @@ export function loadConfig(file = configPath()): AppConfig {
   if (raw.defaultProject !== undefined && typeof raw.defaultProject !== 'string') {
     throw new Error('配置 defaultProject 需为字符串');
   }
+  // memoryTools/federation 类型错误同样不能先被 merge 静默丢弃。
+  if (raw.memoryTools !== undefined && !Array.isArray(raw.memoryTools)) {
+    throw new Error('配置 memoryTools 需为数组');
+  }
+  if (raw.federation !== undefined && !isPlainObject(raw.federation)) {
+    throw new Error('配置 federation 需为对象');
+  }
   const config = mergeConfig(raw);
-  // fail fast：非法 sources / defaultProject 在加载期报错，而不是等检索时静默空结果。
+  // fail fast：非法 sources / defaultProject / memoryTools 在加载期报错，而不是等检索时静默空结果。
   resolveDefaultProject(config, resolveSources(config));
+  resolveMemoryTools(config);
   return config;
 }
 

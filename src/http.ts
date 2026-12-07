@@ -1,5 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { resolveDefaultProject, resolveMemoryTools } from './config.js';
+import { FederatedGateway } from './federation.js';
+import type { FederationTool } from './federation.js';
+import { closeMemoryTools } from './sources/index.js';
 import type {
   AnswerRunner,
   AppConfig,
@@ -40,6 +44,13 @@ export interface HttpServerOptions {
   config: AppConfig;
   index?: HttpIndex;
   answer?: AnswerRunner;
+  /**
+   * 记忆工具（M1.3 T5，由配置构造）。**非空时** `/api/search` 自动包 `FederatedGateway`；
+   * 缺省/空数组时保持裸 gateway（关闭态响应逐字不变）。
+   */
+  memoryTools?: readonly FederationTool[];
+  /** 联邦 tools 的有效 project 缺省；缺省由 config 派生（`resolveDefaultProject`）。 */
+  defaultProject?: string;
 }
 
 class HttpError extends Error {
@@ -151,10 +162,30 @@ function parseScopes(raw: unknown): SourceScope[] | undefined {
   return scopes;
 }
 
-/** 把解析结果组装成 SearchContext；两项都未提供时返回 undefined，保持旧调用形状。 */
-function toSearchContext(project: string | undefined, scopes: SourceScope[] | undefined): SearchContext | undefined {
-  if (project === undefined && scopes === undefined) return undefined;
-  return { ...(project === undefined ? {} : { project }), ...(scopes === undefined ? {} : { scopes }) };
+/**
+ * 解析可选 federation 开关（M1.3 请求级开关）：
+ * - 缺省（键不存在）→ undefined，跟 config.federation.enabled；
+ * - 显式 boolean → 用请求值覆盖配置；
+ * - 其它任何值（含 null，MCP 侧同样会被 zod 拒绝）→ 400，与 project/scopes 的校验风格一致。
+ */
+function parseFederation(raw: unknown): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'boolean') throw new HttpError(400, 'federation must be a boolean');
+  return raw;
+}
+
+/** 把解析结果组装成 SearchContext；三项都未提供时返回 undefined，保持旧调用形状。 */
+function toSearchContext(
+  project: string | undefined,
+  scopes: SourceScope[] | undefined,
+  federation: boolean | undefined,
+): SearchContext | undefined {
+  if (project === undefined && scopes === undefined && federation === undefined) return undefined;
+  return {
+    ...(project === undefined ? {} : { project }),
+    ...(scopes === undefined ? {} : { scopes }),
+    ...(federation === undefined ? {} : { federation }),
+  };
 }
 
 function parseSearchRequest(body: Record<string, unknown>): {
@@ -167,7 +198,8 @@ function parseSearchRequest(body: Record<string, unknown>): {
 
   const project = parseProject(body.project);
   const scopes = parseScopes(body.scopes);
-  const context = toSearchContext(project, scopes);
+  const federation = parseFederation(body.federation);
+  const context = toSearchContext(project, scopes, federation);
 
   const rawTopK = body.topK;
   if (rawTopK === undefined || rawTopK === null) return { query, ...(context ? { context } : {}) };
@@ -213,6 +245,29 @@ function parseFeedbackRequest(body: Record<string, unknown>): {  queryId: number
     throw new HttpError(400, 'negative must be a boolean');
   }
   return { queryId, usedIds, negative: rawNegative === true };
+}
+
+/**
+ * `/api/search` 实际使用的网关：
+ * - 无 memoryTools（未配置/空数组）→ 裸 gateway，请求级 federation 只进 context 不生效（M0 路径不变）；
+ * - 有 memoryTools → 包 `FederatedGateway`，enabled 取 config.federation.enabled，
+ *   请求体 `federation` 由 wrapper 在 SearchContext 上覆盖（显式请求值优先于配置）。
+ */
+function buildSearchGateway(options: HttpServerOptions): GatewayRunner {
+  const tools = options.memoryTools;
+  if (tools === undefined || tools.length === 0) return options.gateway;
+  const resolved = resolveMemoryTools(options.config);
+  const defaultProject = options.defaultProject ?? resolveDefaultProject(options.config).project;
+  return new FederatedGateway({
+    gateway: options.gateway,
+    tools,
+    enabled: resolved.enabled,
+    maxRefs: resolved.maxRefs,
+    perToolLimit: resolved.perToolLimit,
+    timeoutMs: resolved.timeoutMs,
+    ...(defaultProject === undefined ? {} : { defaultProject }),
+    warn: (message) => console.error(message),
+  });
 }
 
 async function handleRequest(
@@ -400,7 +455,17 @@ async function handleRequest(
 
 /** 本地检索 HTTP 服务；监听地址/端口由调用方（CLI）负责。 */
 export function createHttpServer(options: HttpServerOptions): Server {
-  return createServer((req: IncomingMessage, res: ServerResponse) => {
-    void handleRequest(options, req, res);
+  // 只有配置了记忆工具才安装 wrapper：关闭态/无工具时 gateway 引用不变、响应零额外键。
+  const routed: HttpServerOptions = { ...options, gateway: buildSearchGateway(options) };
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    void handleRequest(routed, req, res);
   });
+  const memoryTools = options.memoryTools;
+  if (memoryTools !== undefined && memoryTools.length > 0) {
+    // server 关闭即关闭记忆工具（MCP Client/子进程不泄漏）；幂等，CLI 退出路径也会再关一次。
+    server.once('close', () => {
+      void closeMemoryTools(memoryTools);
+    });
+  }
+  return server;
 }

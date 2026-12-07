@@ -344,6 +344,58 @@ node eval/kb-qa/score.mjs `
 
 报告：`reports/m1.2-full80-2026-12-06.md` / `.json`；过程记录 `.tmp/team/reports/eval-m1.2.md`。
 
+## M1.3 联邦延迟（mock）门禁（2026-12-07）
+
+M1.3（记忆工具只读联邦，默认关闭）的评测分两层：**mock 口径自动门禁**（可复跑、零外部依赖）+ **真实 OpenViking live 手工观测**（不设自动门禁）。脚本不进 `npm test`（Q13），只作发布前门禁命令。
+
+### mock 门禁
+
+```powershell
+npm run build
+node eval/kb-qa/adapters/federation-latency.mjs --count 30 --mock-delay 200 --fail-every 5
+```
+
+门禁：`p95DeltaMs <= 300`（on p95 − off p95）、`resultsIdentical=true`、`timeoutsRecorded >= 1`；FAIL 时脚本 exit 1。
+
+2026-12-07 实测（Node v26.13.1，30 条查询；fake KB 固定 20 条 section、延迟 0；mock 记忆源固定 200ms，每 5 条注入一次 HTTP 500）：
+
+| 指标 | off（裸 fake gateway） | on（FederatedGateway） | 增量 / 判定 |
+| :--- | ---: | ---: | :--- |
+| p50 (ms) | 0 | 202.1 | +202.1 |
+| p95 (ms) | 0 | 216.1 | **+216.1 ≤300 PASS** |
+| mean (ms) | 0 | 167.5 | +167.5 |
+| max (ms) | 0.1 | 216.1 | — |
+| `resultsIdentical` | — | true | PASS |
+| KB 其它字段不变（去掉 `toolRefs/federation/latencyMs`） | — | true | PASS |
+| `toolRefs` 非空 | — | 24 / 30 | — |
+| `federation.degraded` | — | 6 / 30（HTTP 500 注入） | 只降级联邦 |
+| 超时用例（50ms 超时 vs 1000ms 延迟） | — | **10/10 超时**、KB 不变 | `timeoutsRecorded=10` PASS |
+
+* off/on 的 `results` 深度相等；on 只在尾部追加 `toolRefs`/`federation`，KB 其它字段与关闭态逐字一致。
+* 主延迟测量不注入超时（超时率 0）；超时率由**独立子轮**制造（工具 50ms 超时 + 服务端 1000ms 延迟），证明“单源超时只降级 federation、不影响 KB”。
+* 敏感性对照：`--kb-delay 120`（更接近真实 KB 耗时）下 p95 增量 213.4ms，结论不变（`.tmp/team/m1.3/t6-eval-kb120.log`）。
+* 报告：`reports/federation-latency-2026-12-07.md` / `.json`（含逐 query 明细与完整参数）。
+
+### live 手工观测（可选，不设自动门禁）
+
+前置：本机真实 OpenViking（默认 `http://127.0.0.1:1933`）可用。
+
+```powershell
+node eval/kb-qa/adapters/federation-latency.mjs --live --count 10 `
+  --memory-url http://127.0.0.1:1933 `
+  --memory-target-uri viking://user/default/memories `
+  --live-timeout 800 --out .tmp/team/m1.3/t6-eval-live.md
+```
+
+2026-12-07 实测两轮（OpenViking 0.5.5，10 条真实查询/轮；off = fake KB，on = 真实 `HttpMemorySource`）：首轮 on p95 636ms、`toolRefs` 10/10、`degraded=0`；复跑 on p50 449ms / p95 802ms、`toolRefs` 9/10、`degraded=1`（1 条约 800ms 超时）；两轮 `resultsIdentical=true`、KB 字段不变。真实延迟受远端 embedding/限流影响（平时 438~528ms、冷启可 >800ms），两轮差异明显，**不设自动门禁**，只作发布前人工观测。
+
+### blocked / 残余风险
+
+* **无独立 DSH 记忆 HTTP API**：DSH 记忆即 OpenViking 插件（MCP 代理），真实源走 OpenViking HTTP `/api/v1/search/find` 或 `/mcp`；M1.3 未接“DSH 专属”端点。
+* **跨 peer 串味**：`scopeMap` 只收窄目标根，OpenViking 默认 peer scope=all 时仍可能召回 peer 记忆；条目级过滤未做。
+* **MCP 人读文本漂移**：解析失败/条数不一致会让该源降级（不返回半成品）；HTTP 适配器为首选。
+* mock 只隔离“联邦自身开销”，不覆盖真实 embedding/限流/冷启与 MCP transport 抖动；live 不进门禁。
+
 ## 通过门槛（scorer v2 口径）
 
 * `docRecall@5`（expected-only）：相对 baseline 0.662 提升 ≥10%（≥0.728）或绝对值 ≥0.85。
@@ -380,7 +432,7 @@ node eval/kb-qa/scripts/kb-manifest.mjs
 
 1. **M1.1**：citation 低成本校验、通用拒答、deep 延迟治理；评测集扩展已落地（`queries.m1.jsonl` 30 条 + `dataset.m1.json`，见上节）。
 2. **M1.2**：多 KB、项目/global 范围、`must_not` 跨项目标注。
-3. **M1.3**：记忆工具只读联邦。
+3. **M1.3**：记忆工具只读联邦（已完成；mock 门禁 PASS，见「M1.3 联邦延迟（mock）门禁」）。
 4. **M1.4**：npm 发布、CI、升级门禁。
 
 ## 约定

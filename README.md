@@ -28,6 +28,7 @@ node dist/src/cli.js index         # 从 OpenViking 建/刷新章节索引
 node dist/src/cli.js check         # OpenViking + 索引 + Gateway 自检
 node dist/src/cli.js search 技能施法主链路
 node dist/src/cli.js search 技能施法主链路 --project mltrunk --scopes project,global
+node dist/src/cli.js search 技能施法主链路 --federation   # 需先配置 memoryTools（见下）
 node dist/src/cli.js answer 技能施法主链路 --mode fast --project mltrunk
 node dist/src/cli.js start         # http://127.0.0.1:4318
 node dist/src/cli.js mcp           # stdio MCP：search / answer / expand
@@ -130,6 +131,44 @@ node dist/src/cli.js mcp           # stdio MCP：search / answer / expand
 * 只有 global source 时没有默认项目，检索只查 global。
 * 索引/检索按 source 归属：`synaptex index` 逐个 source 构建，全部成功后才清理未配置 source 的旧文档。
 
+### 记忆工具联邦（可选，默认关闭）
+
+把 OpenViking 记忆 / DSH 记忆（MCP）作为**只读补充候选**接在检索结果尾部（`toolRefs`，最多 3 条），不改变 KB 排序、不参与答案 citation；未配置时零网络，输出与旧版逐字一致。
+
+```json
+{
+  "memoryTools": [
+    {
+      "id": "ovmem",
+      "transport": "http",
+      "url": "http://127.0.0.1:1933",
+      "searchPath": "/api/v1/search/find",
+      "scopeMap": {
+        "mltrunk": "viking://user/default/memories",
+        "synaptex": "viking://user/default/peers/github.com-zh880517-synaptex/memories"
+      },
+      "timeoutMs": 800,
+      "quota": 3
+    },
+    {
+      "id": "dshmem",
+      "transport": "mcp",
+      "url": "http://127.0.0.1:1933/mcp",
+      "tool": "find",
+      "targetUri": "viking://user/default/memories",
+      "timeoutMs": 800
+    }
+  ],
+  "federation": { "enabled": false, "maxRefs": 3, "perToolLimit": 3, "timeoutMs": 800 }
+}
+```
+
+* `federation.enabled` 默认 `false`（只有显式 `true` 才启用）；HTTP body / MCP 参数 / CLI 的 `federation:true|false` 只覆盖本次请求，**请求值优先于配置**。
+* `scopeMap` 是 `project → target_uri`：命中时该源只查映射根，未映射且无 `targetUri` 时跳过该源（不跨项目查）；`targetUri` 是未命中时的默认记忆根。
+* `transport: "http"` 请求体固定 `read_content:false`（只读、不复制正文）；`transport: "mcp"` 支持 `url`（streamable HTTP）或 `command/args/env`（stdio）。
+* 超时/失败只降级该源（响应 `federation.degraded/errors` + stderr 一行），不影响 KB 结果与 HTTP 状态码；`timeoutMs` 范围 50..10000。
+* 真实记忆根示例：`viking://user/default/memories`；不同项目用 `scopeMap` 收窄。真实记忆 find 实测 438~528ms（冷启可 >800ms），可调大 `timeoutMs`。
+
 ## 接口
 
 HTTP：
@@ -137,14 +176,16 @@ HTTP：
 | 接口 | 作用 |
 | :--- | :--- |
 | `GET /health`、`GET /api/config`、`GET /api/index/status` | 健康、非敏感配置、索引状态（多 source 时后两者附带 `sources`） |
-| `POST /api/search` | `{query, topK?, project?, scopes?}` → section 指针 + `queryId` |
+| `POST /api/search` | `{query, topK?, project?, scopes?, federation?}` → section 指针 + `queryId`（联邦开启时尾部追加 `toolRefs`（≤3 条）/`federation` 状态） |
 | `GET /api/section?uri=&heading=` | 单个 section 正文 |
 | `POST /api/answer` | `{query, topK?, mode?, project?, scopes?}` → 1~5 条关键点 + citations |
 | `POST /api/feedback` | `{queryId?, usedIds?, negative?}` |
 
-`project` 为非空字符串；`scopes` 为 `["project","global"]` 子集（去重，空数组 400）。多 source 时响应追加 `sources`/`partial` 与命中归属 `source/project/scope`；单 source 输出与旧版一致。
+`project` 为非空字符串；`scopes` 为 `["project","global"]` 子集（去重，空数组 400）。多 source 时响应追加 `sources`/`partial` 与命中归属 `source/project/scope`；单 source 输出与旧版一致。`federation` 为可选布尔（非布尔 400）：缺省跟 `config.federation.enabled`，显式 true/false 只影响本次请求；关闭态响应不出现 `toolRefs`/`federation` 键。
 
-MCP：`synaptex_search` / `synaptex_answer` 接受可选 `project` / `scopes`，`synaptex_expand` 不变；全部只读，返回最小结构。
+`/api/answer`、`synaptex_answer`、`synaptex_expand` **不接联邦**（答案/citation 仍以 KB 为准）。
+
+MCP：`synaptex_search` 接受可选 `project` / `scopes` / `federation`，联邦开启时输出追加 `toolRefs`/`federation`；`synaptex_answer` 接受 `project`/`scopes` 但不接联邦；`synaptex_expand` 不变。全部只读，返回最小结构。
 
 服务默认只监听 `127.0.0.1`，无鉴权，不面向公网。
 
@@ -165,14 +206,22 @@ M1.2 新增：
 * HTTP/MCP/CLI 的 `project` / `scopes`（HTTP 空数组 400）；单 source 输出与旧版一致；
 * live 80 条检索回归（2026-12-06）：真实旧库自动迁移 v2 + 真实 OpenViking，docRecall@5 **0.851** / sectionRecall@5 **0.703** / p95 **625ms** / 负样本 FP **0%**，四项门禁全 PASS（对照 2026-12-04 baseline 0.811 / 0.622 / 955ms / 0%）。
 
-测试 **214** 项（22 个测试文件）。
+M1.3 新增（默认关闭）：
 
-默认关闭（有实现，按需开启）：Engram 图扩散、unit rerank、strict citation verifier（以延迟换支持率）。
+* 记忆工具只读联邦：`memoryTools[]`（`transport: http|mcp`）+ `federation.{enabled,maxRefs,perToolLimit,timeoutMs}` 配置；HTTP 适配器固定 `read_content:false`，MCP 适配器支持 streamable HTTP / stdio；
+* 检索尾部 `toolRefs`（≤3 条，不参与 KB 排序与答案 citation）；单源超时 800ms 可配，失败只降级 `federation`，不影响 KB 三态；
+* HTTP `/api/search` body `federation?`、MCP `synaptex_search` 参数、CLI `search --federation/--no-federation`；关闭态输出与 M1.2 逐字一致；
+* `memoryTools[].url` 含 userinfo 凭据（如 `http://user:pass@host`）会在配置期被拒绝（错误只给半脱敏 URL）；运行期 HTTP/MCP 错误统一脱敏，`federation.errors` 不含凭据或完整 URL。
+* mock 延迟门禁（2026-12-07）：p95 增量 **216.7ms ≤ 300ms**、`resultsIdentical=true`、超时用例 10/10 记录；真实 OpenViking live 手工观测两轮（p95 636→802ms、`degraded` 0→1），真实抖动明显、不设自动门禁。
+
+测试 **351** 项（27 个测试文件）。
+
+默认关闭（有实现，按需开启）：Engram 图扩散、unit rerank、strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
 
 已知限制：
 
 * 支持多 KB（`sources[]`）与 project/global 范围，但只有 `mlbb/battle` 一个真实 KB 验证；live 80 条回归已于 2026-12-06 通过（docRecall@5 0.851 / sectionRecall@5 0.703 / p95 625ms / 负样本 FP 0%），第二真实 KB 与 eval 跨项目 `must_not` 仍 blocked/未补。
-* 未接记忆工具联邦。
+* 记忆工具联邦默认关闭（`federation.enabled=false`）；未做答案路径接入/`toolRef` 展开；跨 peer 条目级过滤未做（`scopeMap` 只收窄目标根）；MCP 人读文本格式漂移会让该源降级；跨工具 `score` 不可比。真实记忆 find 438~528ms、冷启可 >800ms，默认 800ms 超时可能频繁 degraded（可调 `timeoutMs`）；live 延迟只做手工观测、不设自动门禁。
 * citation 默认 heuristic 在 74 个抽检点上 precision/recall ≈ **82.8%**；strict 三档分流在 M1 30 条上 **93.9% 支持、missing 0**，平均延迟约 4.6s（可回答题口径）。
 * answerability 在 20 条新负样本上弃权 18（答案级 FP 10%），其中 kbq-0104/0106 仍会产生答案；阈值按 104 条（20 新负 + 74 旧正 + 10 新多跳）校准，换 KB/领域需重标。
 * 多跳题 LLM judge 覆盖 **0.57**（M1.1b，目标 0.60；旧 80 judge 0.610→0.582）；列入可选 M1.1c。

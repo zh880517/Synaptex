@@ -9,13 +9,18 @@ export interface McpServerOptions {
   answer?: AnswerRunner;
 }
 
-/** 与 HTTP 层同口径的 project/scopes → SearchContext；都未提供时返回 undefined。 */
-function toSearchContext(project?: string, scopes?: readonly ('project' | 'global')[]): SearchContext | undefined {
+/** 与 HTTP 层同口径的 project/scopes/federation → SearchContext；都未提供时返回 undefined。 */
+function toSearchContext(
+  project?: string,
+  scopes?: readonly ('project' | 'global')[],
+  federation?: boolean,
+): SearchContext | undefined {
   const normalizedProject = typeof project === 'string' ? project.trim() : '';
-  if (!normalizedProject && (!scopes || scopes.length === 0)) return undefined;
+  if (!normalizedProject && (!scopes || scopes.length === 0) && federation === undefined) return undefined;
   return {
     ...(normalizedProject ? { project: normalizedProject } : {}),
     ...(scopes && scopes.length > 0 ? { scopes: [...new Set(scopes)] } : {}),
+    ...(federation === undefined ? {} : { federation }),
   };
 }
 
@@ -40,11 +45,17 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         project: z.string().optional().describe('检索项目；缺省用服务端默认项目'),
         scopes: z.array(z.enum(['project', 'global'])).optional()
           .describe('可见范围，缺省 project+global'),
+        federation: z.boolean().optional()
+          .describe('本次是否启用记忆工具联邦；缺省跟随服务端配置（默认关闭）'),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ query, topK, project, scopes }) => {
-      const response = await options.gateway.search(query, topK, toSearchContext(project, scopes));
+    async ({ query, topK, project, scopes, federation }) => {
+      const response = await options.gateway.search(
+        query,
+        topK,
+        toSearchContext(project, scopes, federation),
+      );
       return {
         content: [{
           type: 'text',
@@ -65,6 +76,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             ...(response.error ? { error: response.error } : {}),
             ...(response.partial ? { partial: true } : {}),
             ...(response.sources ? { sources: response.sources } : {}),
+            // M1.3：仅联邦实际开启时 wrapper 才写这两个可选字段；关闭态键集逐字不变。
+            ...(response.toolRefs === undefined ? {} : { toolRefs: response.toolRefs }),
+            ...(response.federation === undefined ? {} : { federation: response.federation }),
           }),
         }],
       };
