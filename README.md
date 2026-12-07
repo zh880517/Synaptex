@@ -2,13 +2,10 @@
 
 本地知识检索网关：把知识库（当前为 OpenViking resources）转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
-> 80 条 mlbb 战斗 KB 探针：docRecall@5 **0.811**（KB 直接搜索 0.662）、sectionRecall **0.622**、MRR **0.566**、负样本 FP **0%**、p95 **752ms**。最小答案相对“KB 直接 top-5 + LLM”语义覆盖 **0.320 → 0.764**。
-
 ## 文档
 
 * [架构说明](docs/architecture.md)：组件、数据模型、索引/检索/答案流程图、接口与限制。
 * [后续开发计划](docs/development-plan.md)：M1 答案质量、多 KB/范围、记忆工具联邦、发布。
-* [评测集与口径](eval/kb-qa/README.md)：80 条数据、baseline、评分命令。
 
 ## 要求
 
@@ -74,14 +71,17 @@ synaptex mcp                                  # stdio MCP：search / answer / ex
 3. 安装新版本：`npm install -g <新 tgz>` 或 `npm install -g @synaptex/cli@<version>`。
 4. 首次打开旧库时**自动迁移**：迁移写入前在同目录生成 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒冲突追加 `-2`、`-3`…）；备份失败则启动失败、**不迁移**（不会写入半迁移库）；迁移失败时备份保留、错误消息含备份路径。已 v2 的库与全新空库不生成备份。
 5. `synaptex index`（可选，刷新索引）→ `synaptex check`；`synaptex start` 后用 `GET /api/stats` 看检索量/延迟/degraded/反馈是否正常。
-6. 跑升级门禁与人工清单；任一失败按「回滚」处理。
+6. 跑人工回归清单；任一失败按「回滚」处理。
 
 ```powershell
-node eval/kb-qa/gate.mjs --report eval/kb-qa/reports/m1.2-full80-2026-12-06.json --baseline eval/kb-qa/reports/product-base-2026-12-04.json
-node eval/kb-qa/gate.mjs --live-checklist
+npm test                                   # 全量测试
+synaptex dsh-check                         # 内嵌 DSH 自检
+synaptex check                             # OpenViking + 索引 + Gateway 自检
+synaptex search 技能施法主链路             # 检索抽检（可加 --project/--scopes）
+synaptex answer 技能施法主链路 --mode fast # 答案与 citation 抽检（需 LLM key）
 ```
 
-`gate.mjs` 判 4 项检索门槛（docRecall@5 / sectionRecall@5 / p95 / 负样本 FPR，k=5；degraded 只报告，指标缺失按 FAIL），全 PASS（exit 0）才继续；`--live-checklist` 打印 DSH 升级 / KB 大版本 / schema 迁移 / 发布前的人工清单（bump → build/test → dsh-check → 80 条检索 → 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run → publish）。门禁只覆盖检索，答案质量 / citation / 迁移计数需人工记录证据。
+人工回归清单（DSH 升级 / KB 大版本 / schema 迁移 / 发布前均适用）：bump → build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对计数 → 发布 dry-run → publish。检索与答案质量以抽检和 `npm test` 为准，证据需人工记录；任一失败按「回滚」处理。
 
 ## 回滚
 
@@ -100,7 +100,7 @@ node eval/kb-qa/gate.mjs --live-checklist
 发布面（`private: false` + `license: UNLICENSED` + `files` 白名单 + `LICENSE`/`NOTICE`）与门禁脚本已就绪；**脚本与 CI 都不会执行 `npm publish`**，真正发布需要内网 registry 地址与凭据、人工执行：
 
 1. 发布前检查：`npm run release:check`（= `scripts/release.mjs --check --skip-build`，本地演练）；正式发布用 `node scripts/release.mjs --check`（含 build），或直接在 `npm publish` 时由 `prepublishOnly` 自动跑同一检查。12 项：package.json / version / private / license / `files` 白名单、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态（dirty 仅 WARN，`--strict` 才 FAIL）、build。exit 0 = PASS；当前基线（2026-12-07）：`node scripts/release.mjs --check` exit 0（10 PASS / 2 WARN / 0 SKIP，WARN = Unreleased 未折段、git dirty）。
-2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（61 项、含 `dist/src/cli.js`、不含 `dist/tests`/`src`/`tests`/`eval`）。
+2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（61 项、含 `dist/src/cli.js`、不含 `dist/tests`/`src`/`tests`）。
 3. 内网 registry 人工 `npm publish`（需凭据；可先用 `npm publish --dry-run` 看清单）。
 4. 发布后在新机器按本 README「安装」复验：`npm install -g` → `synaptex init` → `synaptex check` → `search`。
 
@@ -266,8 +266,7 @@ MCP：`synaptex_search` 接受可选 `project` / `scopes` / `federation`，联�
 
 * citation 启发式校验（默认 `heuristic`，可切 `strict` 三档分流）；
 * 通用 answerability 门禁（top1 词面/分数过低直接弃权，不算 degraded）；
-* deep 单工具 8s 超时、agent 创建/`whenIdle` 各 15s 上限、同 query 结果缓存、search 结果上限 10；
-* 30 条 M1.1 评测集（20 条非“是否记录”负样本 + 10 条多跳题）。
+* deep 单工具 8s 超时、agent 创建/`whenIdle` 各 15s 上限、同 query 结果缓存、search 结果上限 10。
 
 M1.2 新增：
 
@@ -275,7 +274,7 @@ M1.2 新增：
 * index.db v2（`documents.source_id/project`、`retrieval_log.project/scopes_json`、自动迁移）；
 * Gateway 多 source 扇出（global 权重/配额、单源 5s 超时、部分失败 `partial` 降级）；
 * HTTP/MCP/CLI 的 `project` / `scopes`（HTTP 空数组 400）；单 source 输出与旧版一致；
-* live 80 条检索回归（2026-12-06）：真实旧库自动迁移 v2 + 真实 OpenViking，docRecall@5 **0.851** / sectionRecall@5 **0.703** / p95 **625ms** / 负样本 FP **0%**，四项门禁全 PASS（对照 2026-12-04 baseline 0.811 / 0.622 / 955ms / 0%）。
+* 真实旧库自动迁移 v2 + 真实 OpenViking 的单 source 检索回归已跑通（2026-12-06，结论见 git 历史）。
 
 M1.3 新增（默认关闭）：
 
@@ -283,13 +282,13 @@ M1.3 新增（默认关闭）：
 * 检索尾部 `toolRefs`（≤3 条，不参与 KB 排序与答案 citation）；单源超时 800ms 可配，失败只降级 `federation`，不影响 KB 三态；
 * HTTP `/api/search` body `federation?`、MCP `synaptex_search` 参数、CLI `search --federation/--no-federation`；关闭态输出与 M1.2 逐字一致；
 * `memoryTools[].url` 含 userinfo 凭据（如 `http://user:pass@host`）会在配置期被拒绝（错误只给半脱敏 URL）；运行期 HTTP/MCP 错误统一脱敏，`federation.errors` 不含凭据或完整 URL。
-* mock 延迟门禁（2026-12-07）：p95 增量 **216.7ms ≤ 300ms**、`resultsIdentical=true`、超时用例 10/10 记录；真实 OpenViking live 手工观测两轮（p95 636→802ms、`degraded` 0→1），真实抖动明显、不设自动门禁。
+* 真实记忆 find 延迟抖动明显（冷启可超默认 800ms 超时），不设自动门禁、只作发布前人工观测，`timeoutMs` 可调。
 
 M1.4 新增（发布与运维，2026-12-07）：
 
 * 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **61 项 / 约 137KB 压缩**。
 * 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/test/probe/pack/干净目录安装冒烟，不跑 live `synaptex check`）。
-* 升级门禁 `eval/kb-qa/gate.mjs`：读 run/report 复算 4 项检索门槛（docRecall@5 / sectionRecall@5 / p95 / 负样本 FPR，k=5，degraded 只报告），另有 `--live-checklist` 人工清单与 `--self-test`。
+* 升级/发布前人工回归清单：build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run；自动门禁脚本已随阶段产物移除。
 * 索引迁移前自动备份：旧库（`user_version<2` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
 * 可观测性：`GET /api/stats`（检索量 / p50 / p95 / degraded / 反馈，`?since=` 窗口）+ `/api/search`、`/api/answer` 单行 JSON 结构化日志（stderr，query ≤120 字符，不打印密钥）。
 * 安装 / 升级 / 回滚 / 发布文档（本 README 新增章节）。
@@ -300,11 +299,11 @@ M1.4 新增（发布与运维，2026-12-07）：
 
 已知限制：
 
-* 支持多 KB（`sources[]`）与 project/global 范围，但只有 `mlbb/battle` 一个真实 KB 验证；live 80 条回归已于 2026-12-06 通过（docRecall@5 0.851 / sectionRecall@5 0.703 / p95 625ms / 负样本 FP 0%），第二真实 KB 与 eval 跨项目 `must_not` 仍 blocked/未补。
+* 支持多 KB（`sources[]`）与 project/global 范围，但只有 `mlbb/battle` 一个真实 KB 验证；第二真实 KB 与跨项目 `must_not` 串味验证仍 blocked/未补。
 * 记忆工具联邦默认关闭（`federation.enabled=false`）；未做答案路径接入/`toolRef` 展开；跨 peer 条目级过滤未做（`scopeMap` 只收窄目标根）；MCP 人读文本格式漂移会让该源降级；跨工具 `score` 不可比。真实记忆 find 438~528ms、冷启可 >800ms，默认 800ms 超时可能频繁 degraded（可调 `timeoutMs`）；live 延迟只做手工观测、不设自动门禁。
-* citation 默认 heuristic 在 74 个抽检点上 precision/recall ≈ **82.8%**；strict 三档分流在 M1 30 条上 **93.9% 支持、missing 0**，平均延迟约 4.6s（可回答题口径）。
-* answerability 在 20 条新负样本上弃权 18（答案级 FP 10%），其中 kbq-0104/0106 仍会产生答案；阈值按 104 条（20 新负 + 74 旧正 + 10 新多跳）校准，换 KB/领域需重标。
-* 多跳题 LLM judge 覆盖 **0.57**（M1.1b，目标 0.60；旧 80 judge 0.610→0.582）；列入可选 M1.1c。
+* citation 默认 heuristic 为启发式过滤，不承诺 90%；strict 三档分流支持率更高、延迟明显增加（可配置）。
+* answerability 为启发式门禁（top1 词面/分数量阈值），不是模型级「无答案」检测；阈值按当前 KB 口径校准，换 KB/领域需重标。
+* 多跳答案质量仍不足（M1.1b 部分达成，目标未达）；列入可选 M1.1c（两遍生成/按子问题检索/更强模型）。
 * 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
 * 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 61 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
 

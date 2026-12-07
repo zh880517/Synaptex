@@ -8,7 +8,6 @@
 * 通用 answerability 门禁：`answer.answerability=off|heuristic`，默认 heuristic；top1 lexical/score 过低直接弃权，返回 `abstain` 且不标 degraded。
 * deep 工具治理：单工具 8s 超时、agent 创建/`whenIdle` 各 15s 上限、同 query search 缓存、search 结果上限 10、degraded 结果不缓存。
 * 多跳答案预算：`sectionTextLimit=2400`、`promptCharLimit=40000`、`maxAnswerChars=900`、`multiHopPrompt=true`；prompt 增加多子问题拆分/每条单 section 引用。
-* 评测集：`eval/kb-qa/queries.m1.jsonl`（20 非“是否记录”负样本 + 10 多跳/综合）与 `dataset.m1.json`；`answer-score.mjs` 增加 mode/延迟/degraded 指标；新增可见性脚本与 judge 逐点诊断。
 * 抽取式 fallback 也做 citation 结构校验，悬空 citation 归零。
 
 ### Changed
@@ -18,9 +17,8 @@
 
 ### Known limits
 
-* 默认 heuristic citation 约 82.8%（74 点回放）/ 84.6%（M1 30 条，修复后；修复前对照 88.9% 含 1 条 missing）；strict 93.9%、missing 0，平均延迟约 4.6s（可回答题口径）。
-* M1.1b 多跳 judge 覆盖 mean 0.57（目标 0.60，未达）；旧 80 judge 0.610→0.582（-0.028）；30 条 m1 全量 p95 8214ms（触发回退条件 #2，Lead 豁免并跟踪）。M1.1c 可选。
-* 20 条新负样本答案级 FP 10%（2/20 进入答案生成）。
+* 默认 heuristic citation 为启发式过滤、不承诺 90%；strict 支持率更高但平均延迟明显增加（可回答题口径）。
+* M1.1b 多跳 judge 覆盖未达 0.60 目标；旧基集 judge 略降；全量 p95 超 8s（触发回退条件 #2，Lead 豁免并跟踪）。M1.1c 可选。
 * 仍单 KB、单项目，未接记忆工具联邦。
 * 已知延后：MCP `synaptex_answer` 未透传 `abstain`；search 缓存 key 不含 topK；expand 的 section 查找是同步的，超时防护有限；`citationCheck`/`answerability` 枚举与阈值未做运行时 clamp。
 
@@ -51,9 +49,9 @@ M1.2：
 M1.2：
 
 * 本机只有 `mlbb/battle` 一个真实 KB（2026-12-06 复核 `viking://resources` 下仍只有 `mlbb`）；双 source 只用 fake clients 验证逻辑，第二真实 KB 未验证（blocked/partial）。
-* live 80 条检索回归已于 2026-12-06 跑通（真实旧库迁移 + 真实 OpenViking，80 行 / 0 error / 0 degraded）：docRecall@5 **0.851**（baseline 0.811）、sectionRecall@5 **0.703**（0.622）、p95 **625ms**（955ms）、负样本 FP **0%**（0/6），四项门禁全 PASS。对照的是 2026-12-04 旧 baseline，期间夹有 M1.1 提交与 KB 于 2026-12-05 重新 ingest，+4.0 点不全部归因 M1.2，本门禁只判“不显著回退”。
-* 真实旧库（`.tmp/eval-base`，`user_version=0` / 197 docs / 2252 sections）在 live 启动时自动迁移到 v2，计数不变、197 篇全部 `source_id='default'`/`project=''`，`retrieval_log` 1202→1282，未手工重建索引。
-* 评测跨项目 `must_not` 标注**未补**。
+* live 检索回归已于 2026-12-06 跑通（真实旧库迁移 + 真实 OpenViking 单 source）：PASS，未发现显著回退（数字与报告随历史产物移除，结论见 git 历史）。
+* 真实旧库（`user_version=0` / 197 docs / 2252 sections）在 live 启动时自动迁移到 v2，计数不变、197 篇全部 `source_id='default'`/`project=''`，未手工重建索引。
+* 跨项目 `must_not` 串味标注**未补**。
 * 单显式 global source 也乘 `globalWeight=0.9`；“单 source 输出逐字不变”只对旧 project source 成立。
 * `globalQuota` 在有成功 project source 时限额；project 成功但 0 命中仍限额，topK=50 时 over-fetch cap 生效，global 密集时可能欠填。
 * `AnswerResult` 不携带 `partial` 标志与 `sources`；`partial:true + error` 时已透传 `error`（弃权/空结果/fast/deep 均带，task-9 已修）；`sources` 在 partial/degraded 时含失败 source；超时只 race、不 abort 底层请求。
@@ -65,7 +63,7 @@ M1.2：
 
 * 测试临时目录工作区化 + 收紧：新增 `tests/helpers/tmp.ts`，7 个测试文件改用 `makeTempDir` / `cleanupTempDir`；`makeTempDir` / `cleanupTempDir` 现在**只允许 `<repo>/.tmp/tests` 严格之下**（`TEMP_ROOT` 本身也拒绝），`prefix` 做非空/无分隔符/非 `..`/无 NUL 净化，`parent` 必须严格在 `TEMP_ROOT` 之下，运行期临时文件全部落 `.tmp/tests`。
 * 路径守卫与拒绝删除用例：`isInsideWorkspace` / `assertInsideWorkspace` 保留为纯判定；`cleanupTempDir` 增加可注入 `TempDirRemover`，回归用例用 spy 断言“对真实用户目录/系统临时目录/仓库内目录**未发起任何删除**”，不再把真实路径交给删除函数；对齐 2026-12-05 误删用户目录事故根因。
-* 新增 `scripts/cli-probe.mjs`（`npm run probe:cli`）替代内联 PowerShell 探针：创建/候选/清理三处严格限 `<repo>/.tmp/cli-probe`，`--self-test` 增加对 `<repo>/src` 与探针根本身的拒绝断言且零副作用。新增 `tests/temp-safety.test.ts`：扫描逻辑抽为纯函数 `scanSourceText` 并补正例（危险样本必须报 `文件:行号`、干净样本 0 命中），扩展模式（`$home =`、参数乱序的 `Remove-Item`、`rm -rf ~`、`$env:TEMP`、`process.env.TEMP/HOME`）与扫描范围（`src/tests/scripts/eval/web/profiles`，`.ts/.mjs/.js/.ps1/.sh/.cmd/.bat`）；`initConfig` 用例内隔离 `SYNAPTEX_HOME` 避免写默认数据目录；同步 `AGENTS.md`、`docs/testing-safety.md` 规约并修正夸大表述。
+* 新增 `scripts/cli-probe.mjs`（`npm run probe:cli`）替代内联 PowerShell 探针：创建/候选/清理三处严格限 `<repo>/.tmp/cli-probe`，`--self-test` 增加对 `<repo>/src` 与探针根本身的拒绝断言且零副作用。新增 `tests/temp-safety.test.ts`：扫描逻辑抽为纯函数 `scanSourceText` 并补正例（危险样本必须报 `文件:行号`、干净样本 0 命中），扩展模式（`$home =`、参数乱序的 `Remove-Item`、`rm -rf ~`、`$env:TEMP`、`process.env.TEMP/HOME`）与扫描范围（`src/tests/scripts/web/profiles`，`.ts/.mjs/.js/.ps1/.sh/.cmd/.bat`）；`initConfig` 用例内隔离 `SYNAPTEX_HOME` 避免写默认数据目录；同步 `AGENTS.md`、`docs/testing-safety.md` 规约并修正夸大表述。
 
 ### Added
 
@@ -75,7 +73,6 @@ M1.3 记忆工具只读联邦（2026-12-07，默认关闭）：
 * 只读适配器：`HttpMemorySource`（`POST /api/v1/search/find`，请求体固定 `read_content:false`，超时用 `AbortController` 真中止，错误映射为源级错误）；`McpMemorySource`（streamable HTTP 或 stdio，懒连接/单 Client 复用/`close()` 幂等，结构化 → 文本 JSON → 人读文本三级容错解析）。
 * 联邦合并 + 外层 wrapper：`Federation`（工具间并行、单源 `withTimeout`、`toolId+entryId` 去重保留高分、per-tool quota、总上限 3）与 `FederatedGateway`（默认关闭；KB 完成且可用后才调用记忆工具；记忆源失败只降级 `federation`，不改 KB 三态）。
 * 接口：HTTP `POST /api/search` body `federation?`（非布尔 400）、MCP `synaptex_search` 参数 `federation?`、CLI `search --federation/--no-federation`（非法值 exit 2）；响应新增可选 `toolRefs`（≤3 条）与 `federation` 状态；`/api/answer`、`synaptex_answer`、`synaptex_expand` 不接联邦。
-* 评测：`eval/kb-qa/adapters/federation-latency.mjs`（零依赖，mock 记忆 HTTP 源）与报告 `eval/kb-qa/reports/federation-latency-2026-12-07.*`；mock 门禁 PASS（30 条：p95 增量 **216.7ms ≤ 300ms**、`resultsIdentical=true`、超时用例 10/10 记录、KB 字段不变）。
 * 测试：新增 `tests/memory-config`（35）、`sources-http`（21）、`sources-mcp`（16）、`federation`（33）、`federation-wiring`（20）共 125 例；审查修复轮再 +12（配置期 URL 凭据拒绝、适配器错误脱敏、MCP 原型键防御、CLI 端到端），`npm test` **351/351**（27 个测试文件）。
 
 ### Changed
@@ -92,11 +89,10 @@ M1.3：
 M1.3：
 
 * 默认 `federation.enabled=false`，需配置或请求显式开启；答案路径（`/api/answer`、`synaptex_answer`、`synaptex_expand`）不接联邦，`toolRef` 展开留后续。
-* live 真实延迟**不设自动门禁**：2026-12-07 手工观测两轮（10 条/轮，OpenViking 0.5.5，真实记忆 find）：首轮 on p95 636ms / `degraded=0`，复跑 on p50 449ms / p95 802ms / `degraded=1`（1 条约 800ms 超时）；真实记忆 find 平时 438~528ms、冷启可 >800ms，默认 800ms 超时可能频繁触发降级（`timeoutMs` 可调）。
+* live 真实延迟**不设自动门禁**：2026-12-07 手工观测两轮（真实记忆 find），两轮差异说明抖动明显；真实记忆 find 平时数百 ms、冷启可 >800ms，默认 800ms 超时可能触发降级（`timeoutMs` 可调）。
 * 跨 peer 条目级过滤未做：`scopeMap` 只把 project 收窄到目标根，OpenViking 默认 peer scope=all 时仍可能召回 peer 记忆（残余风险）。
 * MCP 记忆结果依赖人读文本解析，OpenViking 升级/代理差异可能导致该源降级（不返回半成品）；HTTP 适配器为首选。跨工具 `score` 不可直接比较，`toolRefs` 只作补充候选（不作 citation）。
 * 无独立 DSH 记忆 HTTP API：DSH 记忆即 OpenViking 插件（MCP 代理），真实源走 OpenViking HTTP/MCP。
-* mock 评测只覆盖“联邦自身开销”（固定延迟），不覆盖真实 embedding/限流/冷启与 MCP transport 抖动。
 * 安全（整体审查 S-1/S-2/S-3 已修，2026-12-07）：`memoryTools[].url` 含 userinfo 凭据（如 `http://user:pass@host`）现在**配置期直接拒绝**（错误只给半脱敏 URL，不回显凭据），请改用 `apiKeyEnv`/`headers`/stdio `env`；运行期 HTTP/MCP 连接与 HTTP 状态错误统一脱敏，`federation.errors` 不含凭据或完整 URL；MCP `scopeMap` 查找改为只认自有键（原型键防御）；CLI 自建 wrapper 路径补 3 例 `spawn` 端到端测试，启动横幅仍不单测。
 * 安全口径未完全统一（M1.2 既有）：`openviking.baseUrl`/`sources[].baseUrl` 仍允许 userinfo，其 fetch 错误原文可能进入 `SearchResponse.error`；M1.4 统一处理（本次只覆盖 `memoryTools[]`）。
 
@@ -107,10 +103,9 @@ M1.4 发布与运维（2026-12-07）：
 * 发布面：`package.json` 增加 `license: UNLICENSED`、`repository`/`homepage`/`bugs`、`private:false`、`files` 白名单（`dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`）；新增 `LICENSE`（内部专有许可）与 `NOTICE`（16 个直接运行依赖均 MIT，第三方按自身条款）；`npm pack` 实测 **61 项 / 约 137KB 压缩 / 约 538KB 未压缩**（实验模块移除后复测；T1 收口时为 79 项 / 约 152KB / 约 632KB）。
 * 发布检查脚本 `scripts/release.mjs`（零依赖）：`--check` 12 项（package.json/version/private/license/files、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态、build）、`--dry-run` 只打印发布步骤；`--strict` 把 dirty 升 FAIL；脚本**绝不执行 `npm publish`**。`package.json` 新增 `release:check`（`--check --skip-build`）与 `prepublishOnly`（`--check`，含 build）（T3）。
 * GitHub Actions CI `.github/workflows/ci.yml`：Node 24.x 矩阵，`npm ci` → build → test → `cli-probe --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录安装冒烟（断言 `dist/src/cli.js`、`--help` 用法输出、`init` exit 0；不跑 live `synaptex check`）；`permissions: contents: read`，无 secrets/publish（T2）。
-* 升级门禁 `eval/kb-qa/gate.mjs`（零依赖）：读 recorded run / `score.mjs` 报告复算 4 项检索门槛（docRecall@5 ≥ max(0.79, baseline−0.02)、sectionRecall@5 ≥0.60、p95 ≤1200ms、负样本 FPR ≤10%，k=5；degraded 只报告、指标缺失 FAIL），支持 `--report`/`--run`/`--baseline`/`--live-checklist`/`--self-test`；2026-12-07 真实报告 4/4 PASS（exit 0），`--self-test` 28/28（T4）。
 * 索引迁移前自动备份（`src/index/store.ts`）：旧库（`user_version<2` 且已有用户表）在 schema 迁移写入前，先 WAL checkpoint 再复制为同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`（同秒冲突 `-2`、`-3`…，上限 100）；备份失败 fail fast、不迁移；迁移失败保留备份并在错误消息给出路径；已 v2 库/全新空库不备份。新增 `tests/index-backup.test.ts` 7 例（含 WAL 未 checkpoint 崩溃恢复、备份失败不写 schema、同秒序号）（T5a）。
 * 可观测性（`src/http.ts`、`src/index/store.ts`）：`GET /api/stats[?since=]` 只读汇总检索量 / degraded / p50 / p95（最近秩）/ byProject / byScopes 与反馈 count/negative/withQuery，`since` 支持 Unix ms 与 ISO 8601、含边界，无索引返回稳定零值；`/api/search`、`/api/answer` 成功请求各输出一条单行 JSON 结构化日志到 stderr（`event/query/queryChars/project/scopes/degraded/partial/latencyMs/resultCount/toolRefs`；answer 另含 `mode/answerChars/citations/abstain`），query 截断 120 字符、不打印密钥，`log:null` 可关闭。新增 `tests/http-stats.test.ts` 11 例；schema 零变更、旧端点 JSON 逐字不变（T5b）。
-* 文档：README 新增「安装 / 升级 / 回滚 / 发布」，`docs/architecture.md` 新增 §14（`/api/stats`、结构化日志、迁移备份、发布/门禁脚本职责）并修正过期打包描述，`docs/development-plan.md` 新增 §6.4 M1.4 完成情况（T6）。
+* 文档：README 新增「安装 / 升级 / 回滚 / 发布」，`docs/architecture.md` 新增 §14（`/api/stats`、结构化日志、迁移备份、发布检查脚本职责）并修正过期打包描述，`docs/development-plan.md` 新增 §6.4 M1.4 完成情况（T6）。
 
 ### Changed
 
@@ -133,7 +128,6 @@ M1.4：
 * `npm install <tgz>` 安装冒烟依赖公共 registry 拉 `@deepseek-ai/dsh-* 0.2.2-rc.5` 等 rc 包（本机离线 `--offline` 失败 ENOTCACHED、联网成功）；内网隔离环境需镜像/内网 registry。
 * 迁移备份为文件级快照（与 db 同目录等大）：磁盘不足时启动 fail fast；迁移反复失败会累积多个备份需人工清理；并发打开同一 v1 旧库时 WAL checkpoint busy 会拒绝启动（宁可不启动也不产出坏备份）。回滚为人工步骤（停服务→复制 bak→删 `-wal`/`-shm`→check/检索），未实现自动回滚代码。
 * `/api/stats` 的 `created_at` 无索引：`?since=`/分位数在大日志上为全表扫描；日志长期只增不减的清理策略在 M1.4 范围外。结构化日志只覆盖 HTTP 入口，CLI `search`/`answer` 未加 JSON 行；query 按 UTF-16 code unit 截断 120 字符。
-* gate 只判检索门槛：答案质量、citation 支持率、迁移计数是 `--live-checklist` 人工项，脚本无法阻止绕过（仍可手动 publish）。
 
 ### Removed
 
@@ -142,9 +136,14 @@ Engram 实验移除（2026-12-07，`b3b1b01` 之后）：
 * 删除 `src/graph/`（Engram 图构建/信号/存储）与 `src/units/`（unit staging、rule/LLM 提纯、unit rerank 信号）；检索不再有 unit/graph 加成分支（`src/gateway.ts` 去掉 `unitBoosts`/`graphBoosts`/`mergeBoosts`，`src/kb/section.ts` 去掉 `rankSections` 的 `boosts` 参数与 `sectionKey`）。
 * 删除 CLI `synaptex graph build`、`synaptex extract`、`synaptex units list|activate|reject` 与 `package.json` 的 `extract`/`units` scripts；`buildGateway(...)` 不再接收 units/graph，`start`/`search`/`answer`/`mcp`/`check` 不再打开/打印 units/graph。
 * 删除配置 `gateway.unitWeight` / `gateway.graphWeight`（`src/config.ts`、`src/types.ts`）与其注释。
-* 删除测试 `tests/graph.test.ts`、`tests/units.test.ts`、`tests/llm-extractor.test.ts`、`tests/unit-signals.test.ts`；删除评测适配器 `eval/kb-qa/adapters/graph-embedding.mjs`、`product-graph-*` / `product-units-*` 报告与 `eval/kb-qa/final-conclusion-2026-12-04.md`；`eval/kb-qa/systems.json` 去掉 `gateway-full`/`gateway-no-tools`/`engram-only` 与 `unit` resultKind。
+* 删除测试 `tests/graph.test.ts`、`tests/units.test.ts`、`tests/llm-extractor.test.ts`、`tests/unit-signals.test.ts`；Engram 相关离线评测适配器/报告与 `systems.json` 条目已随评测目录整体移除。
 * 文档同步清理 Engram/units 引用；历史设计文档（`docs/engram-memory-design.md`、`docs/dev/*.snapshot.md`）仅保留在 git 历史，`0.1.0` 已发版段不重写。
 * 门禁：`npm test` 370/370（29 个测试文件）→ **361/361（25 个测试文件）**；`npm pack` 79 项 / 约 152KB → **61 项 / 约 137KB 压缩**。
+
+评测目录与历史移除（2026-12-07，本次）：
+
+* 移除评测目录 `eval/`（数据集、runs、reports、adapters、评分/judge/gate 脚本与评测 README）及工作区 `.tmp/` 评测/团队临时数据；这些是评测阶段产物，不参与运行时与正常开发门禁，相关历史结论仅保留在 git 历史。
+* 同步清理 README / 架构 / 开发计划中的评测入口、命令、门槛、结果与报告链接；升级/发布前改按人工回归清单执行（build/test、check/search/answer/citation 抽检、迁移前备份与回滚）。
 
 ## 0.1.0 (2026-12-05)
 

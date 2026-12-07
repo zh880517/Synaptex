@@ -22,7 +22,7 @@
  *      .gitignore 忽略，干净 checkout（fresh clone / dist 被清）时 pack 清单本来就没有产物，
  *      若先跑 pack 会在干净的发布路径上误 FAIL；先构建再查清单才符合 `prepublishOnly` 语义。
  *   9) `npm pack --dry-run --json` 清单：含 dist/src/cli.js、profiles/、web/、README.md、
- *      CHANGELOG.md、LICENSE、NOTICE；不含 src/、tests/、eval/、scripts/、docs/、
+ *      CHANGELOG.md、LICENSE、NOTICE；不含 src/、tests/、scripts/、docs/、
  *      .github/、.git/、.tmp/、.teamagents/、node_modules/、点文件/点目录
  *      （额外断言不含 dist/tests/，与 T1 `files: ["dist", "!dist/tests"]` 对齐）；
  *  10) git 工作区：干净 PASS；dirty WARN（里程碑未提交时也允许 dry-run）；--strict 时 dirty=FAIL。
@@ -88,12 +88,11 @@ const REQUIRED_PACK_INCLUDES = Object.freeze([
 /**
  * `npm pack` 清单禁止出现的路径前缀（发布面只留 dist/profiles/web + 元数据文件）。
  * 与 T1 的强断言清单对齐：除运行时代码目录外，连仓库/CI/工具目录也一并禁止，
- * 防止 `files` 白名单误改后把 `.github/`、`docs/`、`scripts/`、`eval/` 等打进发布包。
+ * 防止 `files` 白名单误改后把 `.github/`、`docs/`、`scripts/` 等打进发布包。
  */
 const FORBIDDEN_PACK_PREFIXES = Object.freeze([
   'src/',
   'tests/',
-  'eval/',
   'scripts/',
   'docs/',
   '.github/',
@@ -630,7 +629,7 @@ function checkPack(ctx) {
     ctx,
     STATUS.PASS,
     'npm pack 清单',
-    `${manifest.entryCount} 项 / ${sizeText}；含 dist/src/cli.js、profiles/、web/、README.md、CHANGELOG.md、LICENSE、NOTICE；不含 src/tests/eval/scripts/docs/.github/.tmp/.teamagents/node_modules/dist-tests 与任何点文件/点目录`,
+    `${manifest.entryCount} 项 / ${sizeText}；含 dist/src/cli.js、profiles/、web/、README.md、CHANGELOG.md、LICENSE、NOTICE；不含 src/tests/scripts/docs/.github/.tmp/.teamagents/node_modules/dist-tests 与任何点文件/点目录`,
   );
 }
 
@@ -805,7 +804,7 @@ function renderPlan(ctx, exitCode) {
   lines.push('  7. npm publish --registry <内网 registry>');
   lines.push('     人工：真正发布；触发 prepublishOnly → node scripts/release.mjs --check；本脚本不代跑');
   lines.push(
-    '[release] blocked / 手动：内网 registry 地址与发布凭据不在仓库中，publish 必须人工执行（见 .tmp/team/reports/m1.4-t3.md）。',
+    '[release] blocked / 手动：内网 registry 地址与发布凭据不在仓库中，publish 必须人工执行（见 git 历史与团队记录）。',
   );
   if (exitCode !== EXIT.PASS) {
     lines.push('[release] 注意：当前 --check 未全 PASS，上述计划仅示意；先修复 FAIL 再按计划执行。');

@@ -52,7 +52,7 @@ jobs:
       - name: Release checks (metadata + pack manifest)
         # S-2：只跑 `npm pack --dry-run` 不校验清单，误改 package.json#files（如删掉
         # `!dist/tests`）或 npm 对 negative pattern 的行为变化不会被 PR 拦截。这里复用
-        # scripts/release.mjs 的真实清单断言（含 dist/tests、src/tests/eval/scripts/docs/
+        # scripts/release.mjs 的真实清单断言（含 dist/tests、src/tests/scripts/docs/
         # .github 等禁止前缀与点文件），把发布面锁进 CI。
         # 上一步已 build，故 --skip-build 只跳过「再构建一次」（dist/ 已存在，清单可判）；
         # CI checkout 工作区干净 → git 项 PASS；若未来在 dirty 工作区跑也只 WARN 不阻断。

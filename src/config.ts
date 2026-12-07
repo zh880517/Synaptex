@@ -46,17 +46,16 @@ const DEFAULT_ANSWER: AnswerConfig = {
   verifyCitations: false,
   // 默认启发式：纯词面校验，不产生 LLM 延迟；strict 才调 verifier。
   citationCheck: 'heuristic',
-  // 启发式覆盖率下限：0.45 在 product-answer/auto2 抽检上约 80% precision（见 M1.1 Task A 报告）。
+  // 启发式覆盖率下限：0.45 按历史抽检校准（详见 git 历史）。
   citationMinSupport: 0.45,
   // strict 三档分流：覆盖率 ≥0.8 直接保留，不再调 verifier。
   citationKeepSupport: 0.8,
   // 默认开启通用 answerability：top1 lexical/score 双阈值，低于阈值直接弃权。
   answerability: 'heuristic',
-  // 阈值由 20 条负样本 / 74 条旧正样本 / 10 条新多跳正样本的 top15 检索结果校准
-  // （负样本弃权 18/20，旧正样本 0 误杀，新多跳 0 误杀；见 M1.1 Task D 报告）。
+  // 阈值按当时正/负样本的 top15 检索结果校准（详见 git 历史）。
   answerabilityMinLexical: 0.045,
   answerabilityMinScore: 0.355,
-  // M1.1b E2 实验后默认：单 section 2400（多跳 judge 覆盖 0.490→0.570，旧 80 0.610→0.582）。
+  // M1.1b E2 实验后默认：单 section 2400（多跳答案覆盖提升、旧基集略降）。
   sectionTextLimit: 2_400,
   // 单次 prompt（不含 system 段）输入总字符硬护栏：15×(2400+headers) 约 36k，取 40000 留余量。
   promptCharLimit: 40_000,

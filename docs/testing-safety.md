@@ -96,7 +96,7 @@ try {
 * 静态扫描：纯函数 `scanSourceText(relativePath, text)` 返回 `文件:行号: 模式`。用例先注入危险样本
   （`tmpdir()`/`homedir()`/`process.env.TEMP`、`$home =`、`Remove-Item ... $home`、`Remove-Item ... C:\Users\`、
   `rm -rf ~`、`Remove-Item ... $env:TEMP`）断言**非空且行号精确**，干净样本 0 命中；再扫描仓库
-  `src`/`tests`/`scripts`/`eval`/`web`/`profiles`（跳过 node_modules/dist/.tmp/.git，
+  `src`/`tests`/`scripts`/`web`/`profiles`（跳过 node_modules/dist/.tmp/.git，
   扩展名 `.ts/.mjs/.js/.ps1/.sh/.cmd/.bat`，自排除 `tests/temp-safety.test.ts`），命中即 `assert.fail` 列出全部
   `文件:行号: 模式`。
 * 子进程跑 `scripts/cli-probe.mjs --self-test`：断言 exit 0、输出 `SELFTEST OK`，并快照断言**零副作用**
@@ -143,9 +143,6 @@ Get-ChildItem <repo>\.tmp -Force          # 只应有 tests/ 等本地目录，�
 
 ## 残余风险
 
-* **eval 脚本仍可指向用户目录**：`eval/kb-qa/citation-check.mjs`、`eval/kb-qa/scripts/answer-visible.mjs`
-  等要求 `--home <SYNAPTEX_HOME>`；若传用户 `%TEMP%`/`$HOME`，仍可能在个人目录产生运行数据。
-  今后显式指 `<repo>/.tmp/eval-base`（本条是规程，未在本次改动范围内改 eval 代码）。
 * **产品运行期默认数据目录仍是 `%APPDATA%\Synaptex`（Windows）/ `~/.synaptex`**：这是产品行为，
   不是测试行为；涉及数据目录的测试需显式覆盖 `SYNAPTEX_HOME`（`initConfig` 用例已覆盖），CLI 探针由脚本覆盖。
 * **路径守卫是词法判定，不做 `realpath`**：不解析 symlink/junction 逃逸（当前仓库无此场景）；如未来需要，

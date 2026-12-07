@@ -37,7 +37,7 @@ export const DEEP_ANSWER_TIMEOUT_CAP_MS = 15_000;
 export const DEFAULT_TOOL_TIMEOUT_MS = 8_000;
 /** knowledge_search 返回条数上限。 */
 export const SEARCH_TOPK_CAP = 10;
-/** 单 section 输入预算缺省值；M1.1b E2 实验后定为 2400（多跳 judge 覆盖 0.490→0.570）。 */
+/** 单 section 输入预算缺省值；M1.1b E2 实验后定为 2400（多跳答案覆盖提升）。 */
 export const DEFAULT_SECTION_TEXT_LIMIT = 2_400;
 /** 单次 prompt(不含 system 段) 的输入总字符护栏缺省值；覆盖 15×2400 及 headers。 */
 export const DEFAULT_PROMPT_CHAR_LIMIT = 40_000;

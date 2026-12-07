@@ -1,7 +1,7 @@
 import type { GatewayConfig, KbDoc, KbSection, SearchHit, SourceScope } from '../types.js';
 
 /**
- * KB section 层的词面处理与重排（对应 eval/kb-qa/adapters/gateway.mjs 的 no-graph 口径）。
+ * KB section 层的词面处理与重排。
  *
  * 词面口径：CJK 连续段切 bigram ∪ Intl.Segmenter('zh') 的中文词 ∪ ASCII/下划线标识，
  * 统一小写。覆盖度 = 查询词被目标 token 集命中的比例。
@@ -22,7 +22,7 @@ const EXISTENCE_SCAN_LIMIT = 8000;
 const SNIPPET_LIMIT = 200;
 /** 存在性 gate 的兜底阈值（config.existenceCoverage 不可用时）。 */
 const DEFAULT_EXISTENCE_COVERAGE = 0.8;
-/** score/lexical 输出精度：消除浮点噪声，保证评测可复现。 */
+/** score/lexical 输出精度：消除浮点噪声，保证分数可复现。 */
 const SCORE_PRECISION = 1e6;
 
 /** CJK 连续段切 bigram；再叠加 Segmenter 词与 ASCII token，全部小写。 */

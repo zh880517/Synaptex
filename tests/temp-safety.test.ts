@@ -29,7 +29,7 @@ import type { TempDirRemover } from './helpers/tmp.js';
 const SELF_FILE = path.join(WORKSPACE_ROOT, 'tests', 'temp-safety.test.ts');
 
 /** 安全扫描根目录（存在才扫）。 */
-const SCAN_ROOTS = ['src', 'tests', 'scripts', 'eval', 'web', 'profiles'] as const;
+const SCAN_ROOTS = ['src', 'tests', 'scripts', 'web', 'profiles'] as const;
 
 /** 扫描的源码扩展名。 */
 const SCAN_EXTENSIONS = /\.(?:ts|mjs|js|ps1|sh|cmd|bat)$/;

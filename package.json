@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": false,
   "license": "UNLICENSED",
-  "description": "Synaptex knowledge retrieval gateway (M0: chapter-level search over KB)",
+  "description": "Synaptex knowledge retrieval gateway (multi-KB, project/global scope)",
   "homepage": "https://github.com/zh880517/Synaptex#readme",
   "repository": {
     "type": "git",

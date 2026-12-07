@@ -17,7 +17,7 @@ import type {
  * M0 检索网关：OpenViking 取候选 → KB section 级重排 → 输出章节指针。
  *
  * 有持久化索引时：find 只取候选（read_content=false），section 从索引读取；
- * 没有索引时：find 直接带 content，按原评测口径在线切 section。
+ * 没有索引时：find 直接带 content，按产品口径在线切 section。
  *
  * M1.2：支持多 source 并行 fanout。每个 source 有独立 client/project/scope：
  * - 只按 context（project/scopes）选可见 source，`enabled===false` 一律不调用；

@@ -1,6 +1,6 @@
 # Synaptex 架构说明
 
-> 状态：M0 已完成（2026-12-05）；M1.1/M1.2 已完成；M1.3 记忆工具联邦代码与单测完成、mock 评测 PASS（2026-12-07，见 §11），待独立审查与收口提交。
+> 状态：M0/M1.1/M1.2/M1.3 已完成；M1.4 部分完成（publish、CI 首跑、Node 24 本机验证待外部条件）。评测工具与历史已移除，保留设计与开发门禁。
 > 对应代码：`src/`、`profiles/synaptex/`、`web/index.html`
 > 后续计划：见 [development-plan.md](development-plan.md)
 
@@ -327,7 +327,7 @@ DSH 只允许输出一个 JSON 对象：
 
 1. **解析层**：`answerable=false` → 空答案；最多 5 条、单条 240 字、总预算取 `answer.maxAnswerChars`（默认 900；parse 通用默认 600）；citation 必须是 `S1..Sn` 或 `uri#heading`。
 2. **结构层**：citation 指向的 section 必须真实存在；否则丢弃该答案点。
-3. **启发式层**（`citationCheck=heuristic`，默认）：token 覆盖率 + 文件/代码锚点 + 数字一致性；低于 `citationMinSupport` 的点丢弃。离线 74 点回放 precision/recall 约 82.8%（不承诺 90%）。
+3. **启发式层**（`citationCheck=heuristic`，默认）：token 覆盖率 + 文件/代码锚点 + 数字一致性；低于 `citationMinSupport` 的点丢弃。启发式过滤不承诺 90%（历史抽检数字已随阶段产物移除，结论见 git 历史）。
 4. **可选语义层**（`citationCheck=strict`）：低分点直接丢、高分点（≥`citationKeepSupport`）直接留、中间区间交 LLM verifier；high 档抽检 93.8%。`verifyCitations=true` 是旧 strict 开关，兼容保留。
 
 ### 6.5 预算、缓存、降级
@@ -429,77 +429,11 @@ codegraph explore "answer service fallback"
 
 ## 9. 评测
 
-离线评测在 `eval/kb-qa/`：80 条 mlbb 战斗 KB 查询（9 类，含 6 条负样本），KB 快照与评分契约固定，可复跑。
-
-| 指标（80 条，top-5） | baseline-kb | gateway-no-graph（产品） | 门槛 |
-| :--- | ---: | ---: | ---: |
-| docRecall@5（expected-only） | 0.662 | **0.811** | ≥0.728 |
-| sectionRecall@5 | 不适用 | **0.622** | ≥0.60 |
-| MRR | 0.520 | **0.566** | ≥0.55 |
-| 负样本 FP（非 degraded） | 100% | **0%** | ≤10% |
-| p95 检索延迟 | 879ms | **955ms** | ≤1.2s |
-
-> 955ms 是产品 HTTP `/api/search` 实测；评测原型 gateway-no-graph v6 为 752ms。
-
-最小答案（`/api/answer`，80 条，**M0 代码口径**）：
-
-| 方案 | 语义覆盖 | 精确率 | 平均字符 | p95 |
-| :--- | ---: | ---: | ---: | ---: |
-| KB 直接 top-5 + LLM | 0.320 | 0.910 | 172 | — |
-| DSH fast | 0.616 | 0.910 | 319 | 2.9s |
-| DSH deep（+KB 工具） | **0.764** | **0.926** | 464 | 15.2s |
-| DSH auto（默认） | 0.610 | 0.873 | 329 | 6.9s |
-
-> M1.1 改了默认行为（answerability + heuristic citation 过滤），但未在 80 条上端到端复测；80 条数字仍是 M0 口径。M1.1 的 30 条新集见 §9.1。
-
-citation 抽检：默认 heuristic 在 74 点回放上 precision/recall 约 **82.8%**；strict 三档 high 档 93.8%、中间档 42 点交 verifier。旧 M0 的默认 58/74 = 78.4%、strict 71/76 = 93.4% 已作为历史口径保留。
-
-### 9.1 M1.1 评测集（30 条）
-
-`eval/kb-qa/queries.m1.jsonl`：20 条非“是否记录”负样本 + 10 条多跳/综合题，标签逐字命中 index.db 30/30。
-
-| 指标 | 实测（2026-12-05，heuristic 2 轮 + strict 1 轮） | 说明 |
-| :--- | :--- | :--- |
-| 负样本空答案 | **18/20（答案级 FP 10%）** | 2 条进入答案生成（kbq-0104/0106） |
-| 旧 74 正样本误弃 | 0 | 阈值 0.045/0.355 |
-| 新 10 多跳误弃 | 0 | 同上 |
-| 多跳答案语义覆盖 | 0.44 ~ 0.53（LLM judge） | precision 0.94~1.0；低于 0.65 目标 |
-| 多跳答案 token 覆盖 | 0.15 ~ 0.23 | 长标签下词面口径明显低估 |
-| mode / 延迟 | fast 7~8、deep 2~3；可回答题平均 3.3~3.7s | degraded 0（仅可回答题） |
-| citation 支持率（heuristic） | **84.6%（missing 0，修复后）**；修复前对照 88.9%（missing 1） | 未达 90%，与 74 点回放一致 |
-| citation 支持率（strict） | **46/49 = 93.9%，missing 0** | 可回答题平均延迟 4.6s；30 条 mode fast 10 / deep 0 |
-
-**结论**：默认 heuristic 约 83~85%（单 run 实测），90% 需要 strict（实测 93.9%）；多跳答案覆盖不足，M1.1b 先补多跳答案质量，再进 M1.2。
-
-### 9.2 M1.1b 多跳答案质量（2026-12-05）
-
-改动：section 输入 900→2400 字、prompt 总护栏 40000、答案预算 600→900；prompt 增加“多子问题拆分、每子问题至少 1 点、每条只引用一个 section”。
-
-| 指标 | 结果 |
-| :--- | :--- |
-| 10 条多跳 LLM judge | 3 轮 0.62 / 0.56 / 0.53，mean **0.57**（基线 ~0.49；目标 0.60 未达） |
-| 10 条多跳 precision | mean 0.95 |
-| 30 条 m1 负样本空答案 | 18/20（FP 10%） |
-| 30 条 m1 citation | 46/50 = 92%，missing 0 |
-| 旧 80 judge | 0.582（M0 0.610，-0.028；高于 0.55 底线） |
-| 30 条 m1 延迟 | 可回答题平均 3.1s；全 30 p50/p95/max = 504/8214/10528ms（p95 >8s，已触发回退条件 #2） |
-| 测试 | 125/125 |
-
-**结论**：部分达成，0.57 < 0.60；旧 80 有 -0.028 取舍；全 30 p95 8214ms 超 8s。Lead 裁决保留 E2 默认（享受多跳收益），p95 长尾与旧 80 回归列入 M1.1c/M1.2 跟踪。M1.1c（两遍生成/按子问题独立检索/更强模型）列为可选，不阻塞 M1.2。详见 `eval/kb-qa/reports/m1.1b-2026-12-05.md`。
-
-复跑：
-
-```powershell
-node eval/kb-qa/adapters/openviking-baseline.mjs --out eval/kb-qa/runs/baseline-kb/<run>.jsonl
-node eval/kb-qa/adapters/product-gateway.mjs --out eval/kb-qa/runs/product/<run>.jsonl
-node eval/kb-qa/score.mjs --run <run>.jsonl --out <report>.md --json <report>.json
-```
-
-结论与局限见提交说明（历史评测结论保留在 git 历史）；评分口径见 `eval/kb-qa/README.md`。
+评测目录 `eval/`（数据集、评分/judge/gate 脚本、历史报告）与工作区评测产物已移除；这些是评测阶段产物，不参与运行时与正常开发门禁，历史结论仅保留在 git 历史。
 
 ## 10. M1.2 多 KB 与项目/global 范围（2026-12-05）
 
-> 状态：代码与单测/集成测试已完成（`npm test` **214/214**，22 个测试文件）；live 80 条回归已跑并 PASS（2026-12-06），真实第二 KB 仍 blocked，见 §10.6。
+> 状态：代码与单测/集成测试已完成（`npm test` **214/214**，22 个测试文件）；真实旧库迁移 + 单 source 检索回归已跑通（2026-12-06），真实第二 KB 仍 blocked，见 §10.6。
 > 方案：仍用单个 `index.db`，在文档上增加 `source_id/project`；不按项目拆库、不新增依赖。
 
 ### 10.1 配置模型
@@ -574,7 +508,7 @@ Answer（`src/answer/`）：
 
 * 旧配置（无 `sources`）：派生单 `default` project source；旧 CLI/HTTP/MCP 调用不带 project/scopes 时按默认项目 + project/global 检索；单 source 响应与 M1.1 逐字一致（旧 125 例零回归 + 新增精确断言）。
 * 旧 `index.db`：首次打开自动补列/索引，旧文档 `source_id='default'`、`project=''`，旧 `retrieval_log` 行 `project/scopes_json` 为 NULL；重复打开幂等（A 审查用真实 `user_version=0` 旧库独立验证）。
-* 真实旧库迁移（2026-12-06 live 取证）：工作区旧库副本 `user_version=0`（197 docs / 2252 sections、无 `source_id` 列）在真实 `synaptex start` 启动时自动迁移到 `user_version=2`；迁移后 197/2252 计数不变、197 篇全部 `source_id='default'`/`project=''`，`retrieval_log` 新增 80 行（1202→1282），未手工重建索引（`.tmp/team/eval-m1.2/migration-before.json` / `migration-after.json`）。
+* 真实旧库迁移（2026-12-06 已做）：真实 `user_version=0` 旧库（197 docs / 2252 sections、无 `source_id` 列）在 `synaptex start` 启动时自动迁移到 `user_version=2`；迁移后 197/2252 计数不变、197 篇全部 `source_id='default'`/`project=''`，`retrieval_log` 新增请求行，未手工重建索引（取证细节与数字随历史产物移除，结论保留在 git 历史）。
 * 首次升级后运行 `synaptex index` 可能打印 `清理未配置 source: 删除 N 文档`（旧库中已不在配置里的 source 文档被 prune，属数据迁移事件）。
 * 单 source 逐字不变只对旧 project source 成立：单显式 global source 会乘 `globalWeight`（见 §10.6）。
 * `synaptex init` 不写 `sources/defaultProject`。
@@ -584,8 +518,8 @@ Answer（`src/answer/`）：
 | 项 | 状态 / 说明 |
 | :--- | :--- |
 | 第二真实 KB | **未验证（blocked）**：本机只有 `mlbb/battle`（2026-12-06 复核 `viking://resources` 下仍只有 `mlbb`）；双 source 逻辑用 fake clients 覆盖（`tests/gateway-sources.test.ts`），不冒充真实多 KB（M1.2 设计稿 §8 明确 blocked/partial） |
-| live 80 条回归 | **已跑（2026-12-06）PASS**：真实旧库迁移 + 真实 OpenViking 80 条，docRecall@5 0.851（baseline 0.811）、sectionRecall@5 0.703（0.622）、p95 625ms（955ms）、负样本 FP 0%（0/6）；对照 2026-12-04 旧 baseline，期间夹有 M1.1 提交与 KB 重新 ingest，+4.0 点不全部归因 M1.2（报告 `eval/kb-qa/reports/m1.2-full80-2026-12-06.md`）。live project/scopes：`mltrunk` 返回 5 条结果、`unknown-project` 返回 `no source for project/scopes` 错误 JSON，均 exit 0 |
-| 评测跨项目 `must_not` | **未补**：`eval/kb-qa/` 未加多项目标注；第二真实 KB 缺失期间无法做真实跨项目串味验证 |
+| live 检索回归 | **已做（2026-12-06）**：真实旧库迁移 + 真实 OpenViking 单 source 检索回归 PASS，未发现显著回退（数字与报告随历史产物移除，结论见 git 历史）；live project/scopes 行为符合预期 |
+| 跨项目 `must_not` 串味验证 | **未补**：未做多项目串味标注与回归；第二真实 KB 缺失期间无法做真实跨项目串味验证 |
 | over-fetch / quota 边界 | `over-fetch=min(50, topK*3)`；topK=50 时不放大、global 候选密集时仍可能欠填；`globalQuota` 仅在本轮有成功返回的 project source 时施加（B 审查 I-1 已修），project 成功但 0 命中仍会限额 |
 | 单 global source 权重 | 单显式 global source 也乘 `globalWeight=0.9`；因此“单 source 逐字不变”只对旧 project source 成立（B 报告 §3.5、B 审查 P7） |
 | 配置兼容边缘 | 旧配置 `openviking.project=''` 现在会在派生/校验时报错（M1.1 不报；默认配置与仓库示例无此形态，A 审查 M5） |
@@ -601,8 +535,8 @@ Answer（`src/answer/`）：
 
 ## 11. M1.3 记忆工具联邦（2026-12-07）
 
-> 状态：代码与单测/集成测试完成（`npm run build` exit 0、`npm test` **351/351**，27 个测试文件；独立整体审查 PASS_WITH_MINOR 的 3 条 should-fix 已处理：S-1 URL 凭据/错误脱敏、S-2 MCP 原型键防御、S-3 CLI 级联邦端到端测试）；mock 延迟门禁 **PASS**（p95 增量 216.7ms ≤ 300ms、`resultsIdentical=true`、timeoutsRecorded=10）；真实 OpenViking live 手工观测两轮（10 条/轮）：首轮 p95 636ms/`degraded=0`，复跑 p95 802ms/`degraded=1`（1 条约 800ms 超时），说明真实抖动明显、**不设自动门禁**。改动仍在工作区未提交，等待 Lead 收口。
-> 默认关闭：`federation.enabled=false`；未配置 `memoryTools` 时 wrapper 不安装、零网络，输出与 M1.2 逐字一致。方案与裁决见 `.tmp/team/m1.3/plan.md` / `decisions.md`（Q1~Q13）。
+> 状态：代码与单测/集成测试完成（`npm run build` exit 0、`npm test` **351/351**，27 个测试文件；独立整体审查 PASS_WITH_MINOR 的 3 条 should-fix 已处理：S-1 URL 凭据/错误脱敏、S-2 MCP 原型键防御、S-3 CLI 级联邦端到端测试）；真实 live 延迟只作手工观测、**不设自动门禁**。改动仍在工作区未提交，等待 Lead 收口。
+> 默认关闭：`federation.enabled=false`；未配置 `memoryTools` 时 wrapper 不安装、零网络，输出与 M1.2 逐字一致。方案与裁决（Q1~Q13）见 git 历史。
 
 ### 11.1 目标与只读边界
 
@@ -714,38 +648,33 @@ MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutd
 
 关闭态证据：HTTP/MCP 响应都有 `deepEqual` + 整段 JSON 字符串逐字断言（`tests/federation-wiring.test.ts`，24 例）；无 `memoryTools` 时不安装 wrapper、记忆源零调用。CLI 自建 wrapper 路径由 3 例 `spawn`（非 `spawnSync`）+ 进程内 mock OpenViking/记忆 HTTP server 的端到端测试覆盖（toolRefs/`federation.tried`、`--no-federation` 零请求且无两键、无 `memoryTools` 时零记忆请求且旧形状；S-3），并有一条端到端复现“URL 凭据不进入 `federation.errors`”的用例（S-1）。
 
-### 11.8 评测方式（mock 门禁 + live 手工）
+### 11.8 离线验证（已移除）
 
-脚本 `eval/kb-qa/adapters/federation-latency.mjs`（零第三方依赖，import `dist/src/federation.js` + `dist/src/sources/http-memory.js`；不进 `npm test`，Q13）：
-
-* **mock 口径（自动门禁）**：fake KB gateway（0ms + 固定 20 条 section）对比 `FederatedGateway`（mock HTTP 记忆源固定 200ms；每 5 条注入一次 HTTP 500）；30 条查询、off/on 各一轮。2026-12-07 实测：off p95 0ms、on p95 216.7ms、**p95 增量 216.7ms ≤300ms**、`resultsIdentical=true`、KB 其它字段不变、`toolRefs` 非空 24/30、`degraded` 6/30；独立超时用例（50ms 超时 vs 1000ms 延迟）10/10 超时、KB 不变。报告 `eval/kb-qa/reports/federation-latency-2026-12-07.md`/`.json`。
-* **live 手工（不设自动门禁）**：本机 OpenViking 0.5.5 真实记忆搜索两轮（10 条/轮）：首轮 on p95 636ms、`toolRefs` 10/10、`degraded=0`；复跑 on p50 449ms / p95 802ms、`toolRefs` 9/10、`degraded=1`（1 条约 800ms 超时）。真实 embedding 延迟与抖动明显，不适合当 CI 门禁，只作发布前人工观测。
-* 复跑：`npm run build && node eval/kb-qa/adapters/federation-latency.mjs --count 30 --mock-delay 200`。
+离线延迟/超时脚本与历史报告已随评测阶段产物移除；真实延迟/超时只做发布前人工观测，不设自动门禁。
 
 ### 11.9 已知风险与限制
 
 | 项 | 状态 / 说明 |
 | :--- | :--- |
-| 默认关闭 | 无质量评测证明收益前不默认开启；开启需配置或请求显式 `true`；“做了但没人用”的风险由 README 配置示例缓解（M1.4 再定是否默认开） |
+| 默认关闭 | 未证明质量收益前不默认开启；开启需配置或请求显式 `true`；“做了但没人用”的风险由 README 配置示例缓解（M1.4 再定是否默认开） |
 | 真实延迟/冷启 | 真实记忆 find 438~528ms、冷启可 >800ms；默认 800ms 超时可能常触发 `federation.degraded`，`timeoutMs` 可调；live 只观测不设门禁 |
 | 跨 peer 串味 | OpenViking 默认 peer scope=all；`scopeMap` 只收窄“目标根”，不做条目级 peer 过滤（M1.3 不实现） |
-| MCP 文本格式漂移 | OpenViking 升级/代理差异可能导致解析失败 → 该源降级（不返回半成品）；HTTP 适配器为首选；M1.4 升级门禁建议加“记忆搜索契约探针” |
+| MCP 文本格式漂移 | OpenViking 升级/代理差异可能导致解析失败 → 该源降级（不返回半成品）；HTTP 适配器为首选；发布前人工回归建议加“记忆搜索契约探针” |
 | 跨工具分数不可比 | `score` 不做跨工具归一化；用 per-tool quota + 总上限 3 控制影响，`toolRefs` 只是补充候选、不作 citation |
 | 答案路径不接联邦 | `/api/answer`、`synaptex_answer`、`synaptex_expand` 仍只看 KB（Q11），避免答案质量/延迟回归 |
 | URL 凭据/敏感信息（S-1，已修） | **配置期**拒绝 `memoryTools[].url` 的 userinfo（`http://user:pass@host` 一律 fail fast，错误只给 `http://***@host/path`）；**运行期** HTTP/MCP 连接/HTTP 状态错误统一脱敏（userinfo→`***`、http(s) URL 收敛为 origin），不把完整 URL 写入 `federation.errors`；`apiKeyEnv` 密钥只进请求 header（不进 body/日志/错误）。测试覆盖：配置拒绝（http/mcp）、适配器脱敏、HTTP 端到端复现“errors 不含 secret” |
 | 原型链键（S-2，已修） | MCP `scopeMap` 查找改为 `Object.hasOwn` + 仅接受非空字符串，与 HTTP 适配器一致；`project=__proto__/constructor/toString` 不命中（零请求/`[]`），不再可能把 `Object.prototype` 成员塞进 `target_uri` |
 | CLI 端到端验证（S-3，已补） | `spawn`（非 `spawnSync`）`dist/src/cli.js search` + 进程内 mock OpenViking/记忆 HTTP server 覆盖 CLI 自建 wrapper 路径（toolRefs/`federation.tried`、请求级关闭零请求、无工具零记忆请求）；启动横幅仍不单测（长驻进程） |
-| 评测边界 | mock 用固定延迟，不覆盖真实 embedding/限流/MCP transport；live 为手工观测 |
 
 ## 12. 约束与已知限制
 
 * **运行环境**：Node `>=24.9.0 <25`；开发机 Node 26 可构建/测试，但 `/api/answer` 建议 Node 24。
 * **DSH 固定版本**：`0.2.2-rc.5` 最小核心；依赖安装约 237MB / 2.5 万文件。
-* **多 KB 已支持、第二真实 KB 未验证**：M1.2 起 `sources[]` 支持多 KB / project / global；本机只有 `mlbb/battle` 一个真实 KB，第二真实 KB 未验证，跨项目 `must_not` 未补（见 §10.6）。live 80 条单 source 回归已于 2026-12-06 跑过并 PASS（docRecall@5 0.851 / sectionRecall@5 0.703 / p95 625ms / 负样本 FP 0%）。默认配置形态仍是单 KB、单项目。
+* **多 KB 已支持、第二真实 KB 未验证**：M1.2 起 `sources[]` 支持多 KB / project / global；本机只有 `mlbb/battle` 一个真实 KB，第二真实 KB 未验证，跨项目 `must_not` 串味验证未补（见 §10.6）。单 source 检索回归已于 2026-12-06 跑通（定性结论见 git 历史）。默认配置形态仍是单 KB、单项目。
 * **记忆工具联邦已支持、默认关闭**：M1.3 起可配置只读记忆工具（HTTP/MCP），检索时作为尾部 `toolRefs`（≤3 条）补充；默认 `federation.enabled=false`、未配置 `memoryTools` 时零网络零输出变化。真实 live 只做手工观测（不设自动门禁）；跨 peer 串味、MCP 文本漂移、真实延迟/冷启见 §11.9。
-* **通用拒答为启发式**：answerability 只按 top1 lexical/score 判断；20 条新负样本 FP 10%，不是模型级“无答案”检测。
-* **citation 支持率**：默认 heuristic 约 82.8%（74 点回放）/ 84.6%（M1 30 条，修复后；修复前 88.9% 含 1 条 missing）；strict 实测 93.9%、missing 0，可回答题平均延迟约 4.6s。
-* **多跳答案质量仍不足**：M1.1b 后 10 条多跳 judge 覆盖 mean 0.57（目标 0.60），旧 80 judge 0.610→0.582；M1.1c 可选，不阻塞 M1.2。
+* **通用拒答为启发式**：answerability 只按 top1 lexical/score 判断，不是模型级“无答案”检测；阈值按当前 KB 口径校准，换 KB/领域需重标。
+* **citation 支持率**：默认 heuristic 为启发式过滤，不承诺 90%；strict 三档分流支持率更高、延迟明显增加（可配置）。
+* **多跳答案质量仍不足**：M1.1b 部分达成、judge 覆盖未达目标；M1.1c 可选（两遍生成/按子问题检索/更强模型），不阻塞 M1.2。
 * **本地服务无鉴权**：只监听 loopback，不要暴露公网。
 
 ## 13. 打包与安装
@@ -754,11 +683,11 @@ MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutd
 * 包体积：`npm pack` 实测 **61 项 / 约 137KB 压缩 / 约 538KB 未压缩**（2026-12-07；M1.4 收口时为 79 项 / 约 152KB / 约 632KB，实验模块移除后减少约 18 项）。
 * 安装形态：开发用 `npm ci` + `npm run build`；发布形态 `npm install -g <tgz 或内网 registry 包>`。安装/升级/回滚/发布步骤见 README 对应章节。
 * 安装冒烟（2026-12-07，本机 Node 26）：干净目录 `npm install <tgz>`（离线 `--offline` 因缓存无 rc 依赖失败、联网成功，490 packages）→ 包内 `dist/src/cli.js` 存在、`node_modules/.bin/synaptex` 链接成功、`--help` 打印用法（当前 exit 2）、`SYNAPTEX_HOME=<dir> init` exit 0、`SYNAPTEX_HOME=<真实索引导出> check` exit 0（真实 OpenViking：197 docs / 2252 sections、`degraded=false results=5`）。Node 24 本机未验证（CI 待首跑）。
-* **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查与门禁脚本见 §14.4。
+* **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查脚本见 §14.4。
 
 ## 14. M1.4 发布、可观测性与升级（2026-12-07）
 
-> 状态：发布面/CI/发布检查/升级门禁/迁移备份/可观测性/文档已交付；**publish、CI 首跑、Node 24 本机验证仍 blocked/partial**（详见 `docs/development-plan.md` §6.4）。本机门禁：`npm run build` exit 0、`npm test` 361/361（25 个测试文件）、`npm run release:check` exit 0、`eval/kb-qa/gate.mjs` 4/4 PASS（exit 0）。
+> 状态：发布面/CI/发布检查/迁移备份/可观测性/文档已交付；**publish、CI 首跑、Node 24 本机验证仍 blocked/partial**（详见 `docs/development-plan.md` §6.4）。本机门禁：`npm run build` exit 0、`npm test` 361/361（25 个测试文件）、`npm run release:check` exit 0。
 
 ### 14.1 `/api/stats`
 
@@ -801,12 +730,11 @@ MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutd
 * **失败策略**：备份失败（复制异常 / 命名 100 次冲突 / checkpoint busy）→ 构造抛错，不执行任何迁移写入；迁移事务失败 → 关句柄、**保留备份**，错误消息追加“（迁移前备份保留在 <path>）”。
 * **回滚**：人工步骤（README「回滚」）：停服务 → 把备份复制回 `index.db` → 删除 `index.db-wal`/`-shm` → `synaptex check`/检索验证。不做自动回滚代码；迁移反复失败会每次生成新备份（不覆盖），需人工清理。
 
-### 14.4 发布检查 / CI / 升级门禁脚本职责
+### 14.4 发布检查 / CI 脚本职责
 
 | 脚本 | 职责 | 边界 |
 | :--- | :--- | :--- |
-| `scripts/release.mjs`（`npm run release:check` / `prepublishOnly`） | 发布前 12 项检查：package.json 合法 JSON、version semver、`private !== true`、`license` 字段、`files` 白名单 7 项、`LICENSE`/`NOTICE` 存在、CHANGELOG 可发布性（规则 A 已发版段 / B Unreleased 有变更；语义需人工确认）、`npm pack --dry-run --json` 清单（必需项 + 禁止 `src/tests/eval/.tmp/.teamagents/node_modules/dist/tests`）、git 状态（dirty WARN，`--strict` FAIL）、build（`--skip-build` 跳过）。`--dry-run` 只打印发布步骤。exit 0 全 PASS / 1 FAIL / 2 参数错误 | **不执行 publish**、不联网（npm 子进程 cache 固定 `<repo>/.tmp/npm-cache`）、递归防护 `SYNAPTEX_RELEASE_ACTIVE`。spawn 的 npm 子进程带该变量；嵌套调用跳过 build/pack |
+| `scripts/release.mjs`（`npm run release:check` / `prepublishOnly`） | 发布前 12 项检查：package.json 合法 JSON、version semver、`private !== true`、`license` 字段、`files` 白名单 7 项、`LICENSE`/`NOTICE` 存在、CHANGELOG 可发布性（规则 A 已发版段 / B Unreleased 有变更；语义需人工确认）、`npm pack --dry-run --json` 清单（必需项 + 禁止 `src/tests/scripts/docs/.github/.tmp/.teamagents/node_modules/dist/tests` 与点文件）、git 状态（dirty WARN，`--strict` FAIL）、build（`--skip-build` 跳过）。`--dry-run` 只打印发布步骤。exit 0 全 PASS / 1 FAIL / 2 参数错误 | **不执行 publish**、不联网（npm 子进程 cache 固定 `<repo>/.tmp/npm-cache`）、递归防护 `SYNAPTEX_RELEASE_ACTIVE`。spawn 的 npm 子进程带该变量；嵌套调用跳过 build/pack |
 | `.github/workflows/ci.yml` | Node 24.x：`npm ci` → `npm run build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录 `npm install <tgz>` 安装冒烟（断言 `dist/src/cli.js`、`node_modules/.bin/synaptex`、`--help` 用法输出且 exit ∈{0,2}、`init` exit 0） | 不引用 secrets、不 publish、不写用户目录（写路径仅 `$RUNNER_TEMP` 与 `SYNAPTEX_HOME=$RUNNER_TEMP/...`）；**不跑 live `synaptex check`**（需 OpenViking/KB，走发布前人工门禁） |
-| `eval/kb-qa/gate.mjs` | 升级门禁：读 `--report`（`score.mjs` JSON）或 `--run`（内部 spawn `score.mjs` 现算）复算 4 项检索门槛（k=5）：docRecall@5 ≥ max(0.79, baseline−0.02)、sectionRecall@5 ≥0.60、p95 ≤1200ms、负样本 FPR ≤10%；degraded 只报告、指标缺失按 FAIL。`--baseline` 缺省取 `eval/kb-qa/reports/product-base-2026-12-04.json`；`--live-checklist` 打印 10 步人工回归清单（bump → build/test → dsh-check → 80 条检索 → 答案/citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run → publish）；`--self-test` 28/28。exit 0 全 PASS / 1 FAIL/评分失败 / 2 参数或输入错误 | 不联网、不启动产品进程、不进 `npm test`/CI 必过集；只判检索门槛，答案质量/citation/迁移计数是人工项；`--run` 临时文件只落 `<repo>/.tmp/gate-*/` 并清理 |
 
 环境要求：Node `>=24.9.0 <25`（发布目标）；开发机 Node 26 可构建/测试，但 npm 会输出 `EBADENGINE` warning。安装冒烟依赖公共 registry（`@deepseek-ai/dsh-* 0.2.2-rc.5` rc 依赖），隔离环境需镜像/内网 registry。
