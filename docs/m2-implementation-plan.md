@@ -12,7 +12,7 @@
 
 ## 0. 需求、限制与决策总表（唯一来源）
 
-> **本文 §0 是 M2 Phase 1 所有需求、限制、已拍板决策的唯一来源。** 新会话开发只需阅读本文件 + [web-console-design.md](web-console-design.md)（产品设计）+ [architecture.md](architecture.md)（现状）+ [AGENTS.md](../AGENTS.md) / [testing-safety.md](testing-safety.md)；不引入未写明的隐含要求。
+> **本文 §0 是 M2 Phase 1 所有需求、限制、已拍板决策的唯一来源。** 新会话开发只需阅读本文件 + [m2-phase1-spec.md](m2-phase1-spec.md)（实现层详细规格）+ [web-console-design.md](web-console-design.md)（产品设计）+ [architecture.md](architecture.md)（现状）+ [AGENTS.md](../AGENTS.md) / [testing-safety.md](testing-safety.md)；不引入未写明的隐含要求。
 > 冲突处理：产品行为以设计文档为准，执行范围与流程以本文为准；两者冲突或无法落地时**先停止并报告**，不得自行降低验收、缩减范围或打补丁。
 
 ### 0.1 产品功能需求
@@ -161,10 +161,18 @@ web/              # index.html（检索）、settings.html、sessions.html
 * **Phase 2**：管理页记忆后端查询开关（只改 OpenViking plugin 的 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，采集恒定）、索引重建高级操作/历史、日志/备份导出。
 * **Phase 3**：`/sessions` 内容（数据源 A：Synaptex 自身 retrieval_log/feedback/stats；不接 DSH/OpenViking 完整会话）。
 
-## 9. 待实现时确认的技术细节（不改变产品决策）
+## 9. 详细规格与实现边界
 
-* 托盘宿主：原生 Windows 实现选 `.NET` 小 exe 还是 PowerShell WinForms/NotifyIcon（优先零/低依赖），需给出启动/守护/单实例/自启方案。
-* DPAPI：实现抽象 `SecretStore`（生产用 DPAPI，非 Windows/测试用临时实现）；只保证 Windows 生产路径。
-* 热应用边界：哪些模块可重建（Gateway/AnswerService/DSH LLM 配置），哪些必须重启（如 DSH 内核无法热更新时）；页面需明确提示。
-* 端口占用/单实例冲突策略；日志目录/轮转的最小实现。
-* 若上述细节影响设计，先报告 Lead 再调整，不擅自降低验收或留下补丁式实现。
+实现层详细规格见 [m2-phase1-spec.md](m2-phase1-spec.md)，已把以下内容定到可执行粒度：
+
+* 当前代码盘点与重构映射（`src/cli.ts`/`http.ts`/`config.ts`/`mcp.ts`/静态 DSH profile 等如何拆/删/替换）；
+* Settings 服务、配置模型、备份/原子写/热应用事务；
+* LLM 设置 → 内嵌 DSH 的 provider profile 生成、`reasoningEffort` 映射、DPAPI 密钥存储、测试连接、citation verifier；
+* OpenViking 源配置的存储形态/校验/测试连接/热应用/索引重建；
+* HTTP API 契约（含 CSRF/Origin/自定义头/错误格式）；
+* Web 控制台页面结构与交互；
+* HTTP MCP（Streamable HTTP 会话/工具/测试）；
+* 无 CLI 的服务入口、托盘宿主具体文件与行为（PowerShell + WinForms + VBS 隐藏启动）、开机自启/单实例/日志；
+* 自动化测试（Linux CI 可跑）与 Windows 手工验收清单、兼容回归要求。
+
+实现时仍需验证并**报告**（不改变产品决策）：`bootDsh` 对运行时 profile 副本的兼容性、目标机 PowerShell 5.1 `ProtectedData` 可用性、`dsh-llm-pi-ai` 的 `api`/`reasoningEffort` 字段拼写、Linux CI 下 Windows-only 能力跳过策略。若验证结果要求调整实现，按规格 §11 的风险处理，不得静默降级或改回最小补丁。

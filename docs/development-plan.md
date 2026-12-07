@@ -358,7 +358,7 @@ MemoryToolSource
 ### 6.5 M2 常驻桌面服务与 Web 控制台（设计定稿，2026-12-07）
 
 > 状态：**设计定稿，待开发**。目标：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**无用户 CLI**；LLM 设置纳入管理页。
-> 设计全文：[web-console-design.md](web-console-design.md)；Phase 1 开发任务清单：[m2-implementation-plan.md](m2-implementation-plan.md)（**该文档 §0 是需求/限制/决策的唯一来源**；按任务顺序执行直到 Phase 1 验收完成）。
+> 设计全文：[web-console-design.md](web-console-design.md)；Phase 1 开发任务清单：[m2-implementation-plan.md](m2-implementation-plan.md)（**该文档 §0 是需求/限制/决策的唯一来源**；按任务顺序执行直到 Phase 1 验收完成）；实现层详细规格：[m2-phase1-spec.md](m2-phase1-spec.md)。
 
 **范围**
 
