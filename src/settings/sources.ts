@@ -455,7 +455,14 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
     let built = false;
     let total = { documents: 0, sections: 0 };
     let rows: Array<{ sourceId: string; documents: number; sections: number }> = [];
-    const store = index.current();
+    let store: IndexStore | undefined;
+    try {
+      // `current()` 会打开 index.db：库损坏时构造抛错（审查 F4 实测），视图必须降级而不是 500。
+      store = index.current();
+    } catch (error) {
+      warnings.push(`索引状态不可读：${sanitizeText(messageOf(error))}`);
+      store = undefined;
+    }
     if (store !== undefined) {
       try {
         total = store.counts();
@@ -687,7 +694,16 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
     rebuildInFlight = true;
     const started = now();
     try {
-      const hadStore = index.current() !== undefined;
+      let hadStore: boolean;
+      try {
+        hadStore = index.current() !== undefined;
+      } catch (error) {
+        // 库损坏时 current() 直接抛（审查 F4）：映射成 EINDEX，而不是裸 Error。
+        throw new SourcesRebuildError(`索引重建失败：无法打开索引数据库。原因：${describeIndexError(error)}`, {
+          code: 'EINDEX',
+          cause: error,
+        });
+      }
       let store: IndexStore;
       try {
         store = index.ensure();

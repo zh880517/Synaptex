@@ -40,8 +40,11 @@ export function createIndexHandle(dir: string): IndexStoreHandle {
   const resolved = path.resolve(dir);
   const file = indexPath(resolved);
   let store: IndexStore | undefined;
+  // close() 之后不得再自动重开（审查 F5）：句柄生命周期属于 startService，关闭即终止。
+  let closed = false;
 
   const open = (): IndexStore => {
+    if (closed) throw new Error('索引句柄已关闭：不能在服务关闭后打开 index.db');
     if (store === undefined) store = new IndexStore(file);
     return store;
   };
@@ -50,6 +53,7 @@ export function createIndexHandle(dir: string): IndexStoreHandle {
     dir: resolved,
     file,
     current() {
+      if (closed) return undefined;
       if (store !== undefined) return store;
       if (!existsSync(file)) return undefined;
       return open();
@@ -60,6 +64,7 @@ export function createIndexHandle(dir: string): IndexStoreHandle {
     close() {
       const current = store;
       store = undefined;
+      closed = true;
       current?.close();
     },
   };
