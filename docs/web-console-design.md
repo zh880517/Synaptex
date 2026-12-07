@@ -136,21 +136,47 @@
 * 兼容：继续支持 `apiKeyEnv` 环境变量（优先级：本地密钥 > 环境变量，或按实现明确并在页面显示来源）。
 * 任何日志、错误、`/api/config` 输出都不包含 key；测试按钮不把 key 发到前端。
 
-### 4.3 检索与知识库
+### 4.3 OpenViking 源配置（本期必须）
 
-* `sources[]` 列表（id/project/scope/enabled/baseUrl 脱敏）；新增/编辑/启停（本期可先只读 + 后续编辑）；
+管理页必须能配置 OpenViking 数据源（兼容旧单源，支持多源）：
+
+**单源（旧配置）**：`openviking.baseUrl` / `kbUri` / `project`，页面显示为默认源；
+**多源**：`sources[]` 每项字段：
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `id` | 源唯一标识（非空、唯一） |
+| `baseUrl` | OpenViking HTTP 地址（http/https，禁止 URL userinfo） |
+| `kbUri` | KB 根 URI（如 `viking://resources/mlbb/battle`） |
+| `project` | 归属项目 |
+| `scope` | `project` / `global` |
+| `enabled` | 是否参与检索 |
+| `defaultProject` | 默认项目（显式或派生；必须匹配某个 enabled project source） |
+
+**操作**
+
+* 新增 / 编辑 / 删除 / 启停源；
+* **校验**：id 非空且唯一、`baseUrl` 合法且不含凭据、`kbUri`/`project` 非空、scope 枚举、同一 `(baseUrl,kbUri)` 不重复、`defaultProject` 必须匹配 enabled project source；
+* **测试连接**：对选中源做一次轻量调用（`/health` + `fs/ls` 或 `find`），显示连通性/延迟/错误；
+* **应用**：热更新进程内 Gateway 的 `sources`（无需重启）；新增/修改 `kbUri`/`baseUrl` 后提示“需重建索引”，并可直接在页面触发重建（按 source 增量/全量，带进度与结果）；
+* 删除源：二次确认；提示索引中该 source 的数据会在重建/prune 时清理；
+* 索引状态按 source 展示 documents/sections；
+* 认证：本地 dev 无鉴权；如未来接远端需要鉴权，规划 `headers`/`apiKeyEnv`（本期至少禁止 URL userinfo，不把 key 发到前端）。
+
+### 4.4 检索与知识库
+
 * 默认 project/scopes；
 * 索引操作：`重建索引`（需确认/进度/结果）、索引状态；
 * 网关参数（topK/candidateLimit/maxPerDoc/globalWeight/globalQuota/sourceTimeoutMs）。
 
-### 4.4 记忆后端（OpenViking）
+### 4.5 记忆后端（OpenViking）
 
 * 显示 OpenViking 插件是否安装、当前 `ovcli.conf` 路径与解析结果；
 * **查询开关**：`query on/off`（仅改 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，**永远不改 `enabled/autoCapture`**，采集始终生效）；
 * 应用时备份 `~/.openviking/ovcli.conf`、原子替换 `plugin.dsh` 四个键，提示“重启 DSH 生效”；
 * 恢复原值/查看备份。
 
-### 4.5 日志 / 诊断 / 备份
+### 4.6 日志 / 诊断 / 备份
 
 * 运行日志尾部、结构化检索日志（`/api/stats` 聚合）；
 * 配置导出（密钥脱敏）、配置导入、数据目录备份/回滚入口（后续）；
@@ -166,6 +192,10 @@
 | `PUT /api/settings/llm` | 保存 HTTP 接口/模型/默认思考强度/答案参数；body 可带新 key；原子写 config + secrets |
 | `POST /api/settings/llm/test` | 测试连接与思考强度是否被模型接受（不落盘、不打印 key） |
 | `POST /api/settings/llm/key` | 更新/清除密钥（或并入 `PUT`） |
+| `GET /api/settings/sources` | OpenViking 源列表（脱敏 baseUrl，不含密钥）+ defaultProject + 索引状态 |
+| `POST /api/settings/sources` | 新增/编辑/删除/启停源（或拆为 PUT/DELETE 子路由）；校验失败 400 |
+| `POST /api/settings/sources/test` | 对指定源做连通性测试（health + ls/find），不落盘 |
+| `POST /api/index/rebuild` | 触发索引重建（按 source 增量/全量，带进度/结果） |
 | `GET /api/settings/openviking-memory` | 当前查询开关状态与配置路径 |
 | `POST /api/settings/openviking-memory` | `{queryAccess:"on"|"off"}`；采集键不动；备份+原子写 |
 | `GET /api/sessions` | 会话页占位数据（本期返回未实现） |
@@ -211,7 +241,8 @@
 
 * 托盘宿主 + 单实例/自启/退出/重启；
 * Web 控制台骨架（导航 + `/settings` + `/sessions` 占位）；
-* **LLM 设置**（连接/模型/key/测试/保存/清除）与答案基础参数；
+* **LLM 设置**（HTTP 接口/模型/默认思考强度/key/测试/保存/清除）与答案基础参数；
+* **OpenViking 源配置**（单源旧配置兼容 + 多 sources 新增/编辑/启停/测试连接；热应用；按 source 重建索引）；
 * HTTP `/mcp`；
 * 产品文档改为“无 CLI”；内部 launcher 仅启动服务。
 
@@ -220,10 +251,11 @@
 1. 双击/自启后托盘出现，无控制台窗口；单击打开 `/settings`；
 2. 关闭页面服务仍运行；右键退出后进程与端口释放；
 3. 管理页可配置 LLM 的 **HTTP 接口（baseUrl/api）**、**模型**、**默认思考强度（reasoningEffort）**与 answer 参数，并测试连接/模型能力；保存后**热生效（无需重启）**、重启后仍在；key 不回显、不落 `config.json` 明文；不支持的思考强度被拒绝并给出可选档位；
-4. `/mcp` 可被 DSH 以 streamable-http 接入并调用 `synaptex_search`；
-5. 全程无需终端命令。
+4. 管理页可新增/编辑/启停 OpenViking 源、测试连接并热应用；旧单源配置兼容；重复/非法配置（重复 id、重复 baseUrl+kbUri、无 project 等）被拒绝；新增/修改源后可触发按 source 重建索引；
+5. `/mcp` 可被 DSH 以 streamable-http 接入并调用 `synaptex_search`；
+6. 全程无需终端命令。
 
-**Phase 2**：索引重建/sources 编辑/记忆查询开关/日志与备份导出。
+**Phase 2**：索引重建高级操作（进度/历史）、记忆查询开关、日志与备份导出。
 
 **Phase 3**：会话页内容（检索/答案/反馈/会话历史，按后续设计扩展）。
 
@@ -236,10 +268,14 @@
 3. 配置应用：**热应用**（进程内重建 Gateway/AnswerService/DSH 调用配置；底层不支持时才回退重启并提示）；
 4. 默认端口：**4318**；开机自启：默认关闭（安装时可选）。
 
+**需求补充（2026-12-07）**
+
+* 管理页必须可配置 **OpenViking 源**：单源旧配置兼容 + 多 `sources[]` 新增/编辑/启停/测试连接/热应用，新增或修改源后可按 source 重建索引（见 §4.3）；这不是待拍板项，已纳入 Phase 1 范围。
+
 **待拍板**
 
 5. **会话页数据来源**：
    * A. Synaptex 自身请求记录（`retrieval_log` / `feedback` / `/api/stats`）：按 queryId/时间/项目展示“一次检索/答案”的 query、命中 section、答案要点、延迟、反馈；已有数据、隐私面小，但看不到对话上下文；
    * B. DSH/OpenViking 会话历史（`dsh-<session-id>` 的消息/工具调用/结果）：能看到完整对话，但涉及用户会话数据与跨产品存储读取（页面服务端读取 ≠ Agent 查询），需要额外边界设计；
    * C. 先做 A，后续在请求中带 DSH session id 再关联 B（推荐渐进路线）。
-   * 另需确认 2b/2c：默认思考强度缺省 `auto` 还是固定 `medium`；本期是否做按 answer.mode 分档（建议先单一默认值）。
+6. 默认思考强度缺省：`auto`（推荐）还是固定 `medium`；本期是否按 answer.mode 分档（建议先单一默认值，后续再加）。
