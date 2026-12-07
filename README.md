@@ -9,7 +9,7 @@
 * [架构说明](docs/architecture.md)：组件、数据模型、索引/检索/答案流程图、接口与限制。
 * [后续开发计划](docs/development-plan.md)：M1 答案质量、多 KB/范围、记忆工具联邦、发布；M2 常驻桌面服务与 Web 控制台（设计）。
 * [M2 设计：常驻桌面服务与 Web 控制台](docs/web-console-design.md)：托盘图标、管理页/会话页、HTTP MCP、LLM 设置、无 CLI 化（设计定稿）。
-* [M2 Phase 1 实施任务清单](docs/m2-implementation-plan.md)：任务/写域/依赖/门禁/验收，按本文开发到完成。
+* [M2 Phase 1 实施任务清单](docs/m2-implementation-plan.md)：**§0 为全部需求/限制/决策的唯一来源**；任务/写域/依赖/门禁/验收，按本文开发到完成。
 
 ## 要求
 
