@@ -71,6 +71,7 @@ flowchart LR
 ## 3. 运行形态
 
 > 目标形态（M2，设计草案）：Windows 常驻托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**不再提供面向用户的 CLI**；详见 [web-console-design.md](web-console-design.md)。以下 §3.1~§3.2 为当前过渡实现。
+> 进程模型：HTTP/MCP/控制台与内嵌 DSH 在**同一 Node 进程**内；DSH 由 `src/dsh/boot.ts` 进程内 boot，检索/答案通过 `AnswerService`/`DshAnswerer` 接口调用，**不 spawn 独立 DSH 进程**；M2 托盘宿主只启动/守护这一个服务进程。
 
 ### 3.1 当前过渡入口（CLI，M2 将移除）
 

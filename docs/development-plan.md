@@ -363,6 +363,7 @@ MemoryToolSource
 **范围**
 
 * 托盘宿主：任务栏右下角图标、单击打开管理页、右键菜单（管理页/会话页/复制地址/重启/退出）、单实例、可选开机自启、无控制台窗口；具体宿主实现（原生 Windows / Electron / Node 托盘库）待拍板（推荐原生宿主）。
+* 进程模型：**单 Node 服务进程**——HTTP/控制台、MCP、Gateway、AnswerService 与内嵌 DSH 同进程；DSH 通过 `src/dsh/boot.ts` 进程内启动、经接口调用，不 spawn 独立 DSH 进程；托盘宿主只守护该进程。
 * 管理页 `/settings`：服务状态、**LLM 设置**（baseUrl/model/api/apiKeyEnv/key、测试连接、保存/清除、答案参数）、检索与 sources、索引状态与重建、OpenViking 记忆查询开关（采集恒定）、日志/诊断/备份。
 * 会话页 `/sessions`：先占位与 API 契约，后续扩展。
 * HTTP MCP：`/mcp` Streamable HTTP，复用 `synaptex_search/answer/expand` 工具定义；DSH 通过 `dsh-mcp-client` 的 `streamable-http` 接入。

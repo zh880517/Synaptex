@@ -31,12 +31,15 @@
 └───────────────────────────────┬─────────────────────────────────────────────┘
                                 │ 启动/守护
 ┌───────────────────────────────▼─────────────────────────────────────────────┐
-│  Synaptex 常驻服务（Node，绑定 127.0.0.1:<port>）                            │
+│  Synaptex 常驻服务（Node，绑定 127.0.0.1:<port>，单进程）                    │
 │  ├─ /            检索页（现有能力，后续可并入控制台导航）                    │
 │  ├─ /settings    管理页：状态 / LLM / 检索 / 记忆后端 / 日志 / 备份          │
 │  ├─ /sessions    会话页（占位，后续扩展）                                    │
 │  ├─ /mcp         MCP 查询接口（Streamable HTTP）                             │
-│  └─ /api/*       控制台 JSON API（设置读写、测试、诊断、统计）               │
+│  ├─ /api/*       控制台 JSON API（设置读写、测试、诊断、统计）               │
+│  ├─ Gateway / AnswerService                                                  │
+│  └─ 内嵌 DSH Runtime（同进程，`src/dsh/boot.ts` 进程内 boot；                │
+│       经 `AnswerService` / `DshAnswerer` 接口调用，不 spawn 独立进程）       │
 │                                                                             │
 │  数据目录（SYNAPTEX_HOME / %APPDATA%\Synaptex）：config.json、secrets、     │
 │  index.db、日志、备份                                                       │
@@ -44,6 +47,13 @@
                                 │
                     OpenViking HTTP / MCP（KB 索引、记忆、可选联邦）
 ```
+
+### 2.0 进程模型（关键约束）
+
+* **只有一个业务进程**：HTTP 服务、Web 控制台、MCP `/mcp`、Gateway、AnswerService、**内嵌 DSH Runtime** 全部在同一个 Node 进程内。
+* DSH 以**库/运行时**方式嵌入：由 `src/dsh/boot.ts` 在进程内 boot，检索与答案通过 `AnswerService` / `DshAnswerer` 等接口调用；**不启动独立 DSH 进程/CLI，也不通过跨进程 IPC 调 DSH**。
+* 托盘宿主只负责启动/守护这**一个**服务进程、打开页面、退出；它不承载业务，也不单独启动 DSH。
+* 因此：管理页改 LLM 配置就是改本进程内 AnswerService/DSH 使用的配置；测试连接也在本进程内发起；`/mcp` 工具调用直接走进程内 Gateway/AnswerService。
 
 ### 2.1 托盘宿主实现选型（待拍板）
 
@@ -59,7 +69,7 @@
 
 * 单实例：命名互斥/命名管道；第二次启动只唤起已有实例并打开管理页。
 * 端口：默认 `4318`，可配置；被占用时管理页可见错误并可切换端口。
-* 启动：托盘宿主启动 `node dist/src/cli.js start`（内部 launcher，不对用户暴露命令），等待 `/health` 通过后显示托盘图标。
+* 启动：托盘宿主启动 Synaptex 常驻服务（当前过渡实现为 `synaptex start`/内部 launcher；M2 由托盘宿主直接启动同一服务入口），该进程内已包含内嵌 DSH，**不额外启动 DSH 子进程**；等待 `/health` 通过后显示托盘图标。
 * 关闭：右键“退出” → 先 `POST /api/shutdown`（或信号）优雅关闭 HTTP/DB/内嵌 DSH，再退托盘宿主。
 * 崩溃：托盘宿主监测子进程退出，自动重启并保留日志；连续失败在托盘菜单提示。
 * 开机自启：可选（启动文件夹/注册表 Run，默认关闭，安装时询问）。
@@ -108,7 +118,7 @@
 
 **操作**
 
-* **测试连接**：调用一次极轻量请求（如 `GET {baseUrl}/models` 或最小 chat completion），超时 10s；结果只显示成功/失败原因，不打印 key。
+* **测试连接**：在本服务进程内调用一次极轻量请求（如 `GET {baseUrl}/models` 或最小 chat completion），超时 10s；不 spawn 子进程，结果只显示成功/失败原因，不打印 key。
 * **保存并应用**：写 `config.json`（原子替换）+ 密钥安全存储；尽量热应用（重建 `AnswerService`/DSH 配置），需要重启时在页面明确提示“重启服务生效”。
 * **清除密钥**：删除本地密钥，仅保留 `apiKeyEnv`。
 * **状态**：当前模型、是否具备 key、最近一次测试结果/时间；`/api/answer` 是否可用（无 key 时按现有逻辑 503）。
@@ -160,7 +170,7 @@
 
 ## 6. MCP 接口与 Agent 接入
 
-* `/mcp` 使用 MCP Streamable HTTP，复用 `src/mcp.ts` 的 `createMcpServer()` 工具定义（`synaptex_search / synaptex_answer / synaptex_expand`），与 stdio 共用同一份契约。
+* `/mcp` 使用 MCP Streamable HTTP，复用 `src/mcp.ts` 的 `createMcpServer()` 工具定义（`synaptex_search / synaptex_answer / synaptex_expand`），与 stdio 共用同一份契约；工具调用直接走**本进程内**的 Gateway/AnswerService，`synaptex_answer` 经内嵌 DSH 接口执行，不 spawn 独立 DSH 进程。
 * DSH 接入用 `@deepseek-ai/dsh-mcp-client`：`transport: streamable-http`、`url: http://127.0.0.1:4318/mcp`、`serverName: synaptex`。
 * 过渡期 stdio 入口保留为内部兼容，但**不再作为产品文档入口**；M2 实施完成后评估移除。
 * 若同时使用 OpenViking 插件：建议在管理页把“查询”关掉（§4.4），保留其采集；Agent 只看到 Synaptex 的 3 个工具，避免上下文膨胀。
