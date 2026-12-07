@@ -364,6 +364,7 @@ MemoryToolSource
 
 * 托盘宿主：**已拍板采用原生 Windows 宿主**（.NET/WinForms 或 PowerShell + NotifyIcon）；任务栏右下角图标、单击打开管理页、右键菜单（管理页/会话页/复制地址/重启/退出）、单实例、开机自启默认关闭、无控制台窗口。
 * 进程模型：**单 Node 服务进程**——HTTP/控制台、MCP、Gateway、AnswerService 与内嵌 DSH 同进程；DSH 通过 `src/dsh/boot.ts` 进程内启动、经接口调用，不 spawn 独立 DSH 进程；托盘宿主只守护该进程。
+* **实现原则（用户明确要求）**：允许并鼓励重构现有 CLI-first 实现；**禁止为了最小改动在原有代码上打补丁**（禁止 `if (m2)` 旁路、新旧双 bootstrap/双配置/双路由并存、留死代码）。行为兼容靠测试锁定 API/MCP/配置/索引契约；详见 [web-console-design.md](web-console-design.md) §10。
 * 管理页 `/settings`：服务状态、**LLM 设置**（HTTP 接口 `baseUrl`/`api`、模型 `model`、默认思考强度 `reasoningEffort`、`apiKeyEnv`/key、测试连接、保存/清除、答案参数）、**OpenViking 源配置**（单源兼容 + 多 `sources[]` 新增/编辑/启停/测试连接、热应用、按 source 重建索引）、索引状态、OpenViking 记忆查询开关（采集恒定）、日志/诊断/备份。
 * 会话页 `/sessions`：先占位与 API 契约，后续扩展。
 * HTTP MCP：`/mcp` Streamable HTTP，复用 `synaptex_search/answer/expand` 工具定义；DSH 通过 `dsh-mcp-client` 的 `streamable-http` 接入。
