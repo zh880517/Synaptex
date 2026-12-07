@@ -1,28 +1,27 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
-import path from 'node:path';
-import { dataDir, ensureDataDir, initConfig, loadConfig, resolveDefaultProject, resolveMemoryTools, resolveSources } from './config.js';
-import { AnswerService } from './answer/service.js';
-import { CitationVerifier } from './answer/citation-verifier.js';
-import { DshAnswerer } from './answer/dsh-answerer.js';
+import { dataDir, ensureDataDir, initConfig, loadConfig, resolveSources } from './config.js';
 import { runMcpStdio } from './mcp.js';
 import { checkDsh } from './dsh/boot.js';
-import { Gateway } from './gateway.js';
-import { createHttpServer } from './http.js';
+import {
+  buildAnswerService,
+  buildClientForSource,
+  buildFederatedSearchGateway,
+  buildGateway,
+  indexPath,
+  logFederationBanner,
+  openIndex,
+  resolveGatewayScope,
+  startService,
+  waitForShutdownSignals,
+} from './service/index.js';
+import type { ServiceHandle } from './service/index.js';
 import { buildIndex } from './index/build.js';
 import type { BuildIndexResult } from './index/build.js';
 import { IndexStore } from './index/store.js';
-import { OpenVikingClient } from './kb/openviking.js';
-import { buildFederatedGateway, closeMemoryTools, createMemoryTools } from './sources/index.js';
+import { closeMemoryTools, createMemoryTools } from './sources/index.js';
 import type {
   AnswerMode,
-  AppConfig,
-  GatewayRunner,
-  KbSource,
-  KbSourceConfig,
-  MemoryToolSource,
   SearchContext,
-  SectionStore,
   SearchResponse,
   SourceScope,
 } from './types.js';
@@ -41,57 +40,6 @@ const USAGE = `用法: synaptex <命令> [参数...]
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-function indexPath(): string {
-  return path.join(dataDir(), 'index.db');
-}
-
-function openIndex(): IndexStore | undefined {
-  const file = indexPath();
-  if (!existsSync(file)) return undefined;
-  return new IndexStore(file);
-}
-
-/** 按 source 构造独立 client：多 source 索引各自连自己的 baseUrl/kbUri。 */
-function buildClientForSource(source: KbSourceConfig): OpenVikingClient {
-  return new OpenVikingClient({ baseUrl: source.baseUrl, kbUri: source.kbUri });
-}
-
-interface GatewayScope {
-  sources: KbSource[];
-  defaultProject?: string;
-}
-
-/**
- * 由配置派生运行期 sources + defaultProject。
- * 必须用 `sources` 构造 Gateway：legacy `client` 分支忽略 context.project/scopes，
- * 继续用会让 project/scopes 过滤静默失效。只有 global source 时 defaultProject 为空并打 warning。
- */
-function resolveGatewayScope(config: AppConfig): GatewayScope {
-  const configured = resolveSources(config);
-  const resolved = resolveDefaultProject(config, configured);
-  if (resolved.warning) console.error(`[config] ${resolved.warning}`);
-  return {
-    sources: configured.map((source) => ({
-      id: source.id,
-      project: source.project,
-      scope: source.scope,
-      client: buildClientForSource(source),
-      // 显式传 enabled：Gateway 缺省把漏传视为启用，disabled source 会被误调用。
-      enabled: source.enabled,
-    })),
-    defaultProject: resolved.project,
-  };
-}
-
-function buildGateway(config: AppConfig, scope: GatewayScope, sections?: SectionStore): Gateway {
-  return new Gateway({
-    sources: scope.sources,
-    defaultProject: scope.defaultProject,
-    config: config.gateway,
-    sections,
-  });
 }
 
 /**
@@ -132,109 +80,6 @@ function toSearchContext(
   };
 }
 
-/**
- * 构造检索用网关：只有配置了记忆工具（tools 非空）才包 FederatedGateway。
- * `enabled` 取 config.federation.enabled；命令行的 --federation/--no-federation 通过
- * `context.federation` 覆盖（请求显式值优先，见 plan §2.3）。
- */
-function buildFederatedSearchGateway(
-  config: AppConfig,
-  gateway: GatewayRunner,
-  tools: readonly MemoryToolSource[],
-  defaultProject: string | undefined,
-): GatewayRunner {
-  if (tools.length === 0) return gateway;
-  const resolved = resolveMemoryTools(config);
-  return buildFederatedGateway(gateway, tools, {
-    enabled: resolved.enabled,
-    maxRefs: resolved.maxRefs,
-    perToolLimit: resolved.perToolLimit,
-    timeoutMs: resolved.timeoutMs,
-    ...(defaultProject === undefined ? {} : { defaultProject }),
-    warn: (message) => console.error(message),
-  });
-}
-
-/** 配置了记忆工具才多打一行诊断（关闭态无新日志；JSON 命令不打印到 stdout）。 */
-function logFederationBanner(
-  config: AppConfig,
-  tools: readonly MemoryToolSource[],
-  log: (message: string) => void,
-): void {
-  if (tools.length === 0) return;
-  const resolved = resolveMemoryTools(config);
-  const transportById = new Map(resolved.tools.map((tool) => [tool.id, tool.transport ?? 'http']));
-  const list = tools.map((tool) => `${tool.id}:${transportById.get(tool.id) ?? 'http'}`).join(',');
-  log(`[federation] tools=${list} enabled=${resolved.enabled}`);
-}
-
-function buildAnswerService(
-  config: AppConfig,
-  sections: SectionStore | undefined,
-  gateway: Gateway,
-): AnswerService | undefined {
-  if (!sections || !config.llm) return undefined;
-  const apiKey = process.env[config.llm.apiKeyEnv]?.trim();
-  if (!apiKey) return undefined;
-  const answerConfig = config.answer ?? {
-    mode: 'auto' as const,
-    candidateTopK: 15,
-    timeoutMs: 30_000,
-    verifyCitations: false,
-    citationCheck: 'heuristic' as const,
-    citationMinSupport: 0.45,
-    citationKeepSupport: 0.8,
-    answerability: 'heuristic' as const,
-    answerabilityMinLexical: 0.045,
-    answerabilityMinScore: 0.355,
-    sectionTextLimit: 2_400,
-    promptCharLimit: 40_000,
-    maxAnswerChars: 900,
-    multiHopPrompt: true,
-    budget: { maxToolCalls: 6, maxSearchCalls: 4, maxExpandCalls: 2 },
-  };
-  const log = (message: string) => console.error(`[answer] ${message}`);
-  const common = {
-    model: config.llm.model,
-    gateway,
-    sections,
-    budget: answerConfig.budget,
-    timeoutMs: answerConfig.timeoutMs,
-    sectionTextLimit: answerConfig.sectionTextLimit,
-    promptCharLimit: answerConfig.promptCharLimit,
-    maxAnswerChars: answerConfig.maxAnswerChars,
-    multiHopPrompt: answerConfig.multiHopPrompt,
-    log,
-  };
-  const fastAnswerer = new DshAnswerer({ ...common, useTools: false });
-  const deepAnswerer = new DshAnswerer({ ...common, useTools: true });
-  // strict 需要 verifier；verifyCitations=true 保持向后兼容（config 已映射为 strict）。
-  const verifier = (answerConfig.citationCheck === 'strict' || answerConfig.verifyCitations) && config.llm
-    ? new CitationVerifier({
-      baseUrl: config.llm.baseUrl,
-      model: config.llm.model,
-      apiKey,
-      timeoutMs: Math.min(30_000, answerConfig.timeoutMs),
-    })
-    : undefined;
-  return new AnswerService({
-    gateway,
-    sections,
-    fastAnswerer,
-    deepAnswerer,
-    verifier,
-    mode: answerConfig.mode,
-    candidateTopK: answerConfig.candidateTopK,
-    citationCheck: answerConfig.citationCheck,
-    citationMinSupport: answerConfig.citationMinSupport,
-    citationKeepSupport: answerConfig.citationKeepSupport,
-    answerability: answerConfig.answerability,
-    answerabilityMinLexical: answerConfig.answerabilityMinLexical,
-    answerabilityMinScore: answerConfig.answerabilityMinScore,
-    log,
-  });
-}
-
 function commandInit(): number {
   const { created, path: file } = initConfig();
   console.log(`配置路径: ${file}`);
@@ -251,9 +96,9 @@ async function commandIndex(): Promise<number> {
     console.error('配置没有 enabled source，索引未执行');
     return 1;
   }
-  const store = new IndexStore(indexPath());
+  const store = new IndexStore(indexPath(dataDir()));
   const multi = sources.length > 1;
-  console.log(`索引文件: ${indexPath()}`);
+  console.log(`索引文件: ${indexPath(dataDir())}`);
   if (!multi) {
     // 旧单 KB 配置：输出与 M1.1 保持一致。
     console.log(`KB: ${enabled[0]?.kbUri}`);
@@ -327,75 +172,19 @@ async function commandIndex(): Promise<number> {
 }
 
 async function commandStart(): Promise<number> {
-  ensureDataDir();
-  const config = loadConfig();
-  // 只有 global source 时无 project 上下文：resolveGatewayScope 会显式 warning，不静默。
-  const scope = resolveGatewayScope(config);
-  const store = openIndex();
-  const gateway = buildGateway(config, scope, store);
-  // 记忆工具由配置派生：非空时 HTTP 层自动包 FederatedGateway（/api/search）；answer 仍用裸 gateway。
-  const memoryTools = createMemoryTools(config);
-  const answer = buildAnswerService(config, store, gateway);
-  const server = createHttpServer({
-    gateway,
-    config,
-    index: store,
-    answer,
-    memoryTools,
-    ...(scope.defaultProject === undefined ? {} : { defaultProject: scope.defaultProject }),
-  });
-
-  const listenError = await new Promise<Error | null>((resolve) => {
-    server.once('error', (err: Error) => resolve(err));
-    server.listen(config.server.port, config.server.host, () => resolve(null));
-  });
-  if (listenError) {
-    store?.close();
-    await closeMemoryTools(memoryTools);
-    console.error(`服务启动失败: ${errorMessage(listenError)}`);
+  // 唯一装配路径：与 `node dist/src/server/main.js` 共用 startService（无第二套 bootstrap）。
+  let service: ServiceHandle;
+  try {
+    service = await startService({
+      info: (message) => console.log(message),
+      error: (message) => console.error(message),
+    });
+  } catch (err) {
+    console.error(errorMessage(err));
     return 1;
   }
-
-  const address = server.address();
-  const boundHost =
-    typeof address === 'object' && address !== null ? address.address : config.server.host;
-  const boundPort =
-    typeof address === 'object' && address !== null ? address.port : config.server.port;
-  const displayHost = boundHost === '::' || boundHost === '0.0.0.0' ? '127.0.0.1' : boundHost;
-
-  console.log(`Synaptex 已启动: http://${displayHost}:${boundPort}`);
-  console.log(
-    `OpenViking: ${config.openviking.baseUrl} (kbUri=${config.openviking.kbUri}, project=${config.openviking.project})`,
-  );
-  console.log(`索引: ${store ? `${store.counts().documents} docs / ${store.counts().sections} sections` : '未构建（实时查 OpenViking）'}`);
-  console.log(`LLM answer: ${answer ? `on (DSH/${config.llm?.model ?? 'unknown'})` : 'off（/api/answer 需要 LLM key）'}`);
-  logFederationBanner(config, memoryTools, (message) => console.log(message));
   console.log('按 Ctrl+C 停止');
-
-  return await new Promise<number>((resolve) => {
-    let closing = false;
-    const shutdown = (signal: string): void => {
-      if (closing) return;
-      closing = true;
-      console.log(`\n收到 ${signal}，正在关闭服务…`);
-      server.close((err?: Error) => {
-        void (async () => {
-          try { store?.close(); } catch { /* ignore */ }
-          // 关闭记忆工具适配器（MCP Client/子进程）；server 'close' 事件也会触发，幂等。
-          await closeMemoryTools(memoryTools);
-          try { await answer?.dispose(); } catch { /* ignore */ }
-          if (err) {
-            console.error(`关闭失败: ${errorMessage(err)}`);
-            resolve(1);
-            return;
-          }
-          resolve(0);
-        })();
-      });
-    };
-    process.once('SIGINT', () => shutdown('SIGINT'));
-    process.once('SIGTERM', () => shutdown('SIGTERM'));
-  });
+  return waitForShutdownSignals(service.close, { info: (message) => console.log(message) });
 }
 
 async function commandSearch(args: string[]): Promise<number> {
@@ -449,7 +238,7 @@ async function commandSearch(args: string[]): Promise<number> {
   const context = toSearchContext(project, scopes, federation);
   const config = loadConfig();
   const scope = resolveGatewayScope(config);
-  const store = openIndex();
+  const store = openIndex(dataDir());
   const bareGateway = buildGateway(config, scope, store);
   const memoryTools = createMemoryTools(config);
   const gateway = buildFederatedSearchGateway(config, bareGateway, memoryTools, scope.defaultProject);
@@ -521,7 +310,7 @@ async function commandAnswer(args: string[]): Promise<number> {
   const context = toSearchContext(project, scopes);
   const config = loadConfig();
   const scope = resolveGatewayScope(config);
-  const store = openIndex();
+  const store = openIndex(dataDir());
   if (!store) {
     console.error('没有章节索引，请先运行 synaptex index');
     return 1;
@@ -549,7 +338,7 @@ async function commandAnswer(args: string[]): Promise<number> {
 async function commandMcp(): Promise<number> {
   const config = loadConfig();
   const scope = resolveGatewayScope(config);
-  const store = openIndex();
+  const store = openIndex(dataDir());
   if (!store) {
     console.error('没有章节索引，请先运行 synaptex index');
     return 1;
@@ -619,7 +408,7 @@ async function commandCheck(): Promise<number> {
     : `失败${healthError ? `: ${healthError}` : ''}`;
   console.log(`OpenViking 健康检查: ${healthDetail} (${base}/health)`);
 
-  const store = openIndex();
+  const store = openIndex(dataDir());
   if (store) {
     const counts = store.counts();
     console.log(`索引: ${counts.documents} documents / ${counts.sections} sections`);

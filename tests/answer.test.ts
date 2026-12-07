@@ -10,7 +10,7 @@ import { ToolState } from '../src/answer/tool-state.js';
 import { CitationVerifier } from '../src/answer/citation-verifier.js';
 import { AnswerService } from '../src/answer/service.js';
 import { defaultConfig, initConfig, loadConfig } from '../src/config.js';
-import { createHttpServer } from '../src/http.js';
+import { createHttpServer } from '../src/server/index.js';
 import type {
   AnswerDigest,
   GatewayRunner,

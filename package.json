@@ -24,6 +24,7 @@
     "test": "npm run build && node --test dist/tests",
     "check": "node dist/src/cli.js check",
     "start": "node dist/src/cli.js start",
+    "serve": "node dist/src/server/main.js",
     "search": "node dist/src/cli.js search",
     "index": "node dist/src/cli.js index",
     "probe:cli": "node scripts/cli-probe.mjs",

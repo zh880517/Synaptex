@@ -107,6 +107,17 @@ flowchart LR
 
 默认 `127.0.0.1:4318`，无鉴权、无 CORS，只面向本机。`answer` 依赖 `config.llm` 与对应 `apiKeyEnv` 环境变量；没有 key 时检索仍可用。
 
+#### 3.2.1 M2 T1 装配结构（唯一装配路径）
+
+M2 T1 起，服务装配只有一条路径：CLI `start` 与 `node dist/src/server/main.js` 都调用同一个 `startService`，不存在第二套 bootstrap。
+
+* `src/service/`：`startService(options)` 依次装配 config → 单实例锁 → IndexStore → Gateway（含单层联邦）→ AnswerService（内嵌 DSH 懒启动，启动阶段不 boot）→ HTTP server → listen，返回 `{ url, host, port, dataDir, server, close() }`。
+* `close()` 幂等且不抛：按 HTTP → AnswerService/DSH → IndexStore → memoryTools → 锁 的顺序释放；端口随之释放。
+* `src/server/`：`createHttpServer` 与路由、静态页、请求校验、访问日志、错误响应；联邦 wrapper 只在 `createHttpServer` 内安装一次（装配层只传裸 gateway + memoryTools）。
+* `src/server/main.ts`：进程入口，只解析 `SYNAPTEX_HOME`/`SYNAPTEX_PORT`、等 SIGINT/SIGTERM、给出退出码（0 优雅退出 / 1 启动失败 / 2 env 非法）；import 无副作用。
+* 单实例：`<dataDir>/synaptex.lock` 独占创建 + pid 存活判定 + 陈旧锁回收；第二个实例在 listen 前抛 `ServiceAlreadyRunningError`（含 pid/地址/锁文件），**不换端口**、不影响已运行实例。
+* 只 bind 回环地址（127.0.0.1 / ::1 / localhost）：非回环 `server.host` 直接报可见错误（安全边界 S1）。
+
 ### 3.3 数据目录与配置
 
 数据目录优先级：`$SYNAPTEX_HOME` > `%APPDATA%\Synaptex` > `~/.synaptex`。
@@ -396,12 +407,32 @@ DSH 只允许输出一个 JSON 对象：
 
 ```text
 src/
-├─ cli.ts                 # 命令入口与对象组装
+├─ cli.ts                 # 内部维护命令入口（start 走 service.startService）
 ├─ config.ts              # 数据目录、默认配置、读写
 ├─ types.ts               # 对外类型与接口
 ├─ gateway.ts             # 候选召回 → rankSections → 指针
 ├─ federation.ts          # M1.3：Federation 合并 + FederatedGateway 外层 wrapper（默认关闭）
-├─ http.ts                # HTTP 路由、检索日志/反馈、本地页
+├─ server/                # HTTP：createHttpServer / 路由 / 静态页 / 请求校验 / 访问日志
+│  ├─ index.ts            #   稳定导出面（createHttpServer + Http* 类型）
+│  ├─ main.ts             #   进程入口：env / 信号 / 退出码（import 无副作用）
+│  ├─ http.ts             #   node:http server + 单层联邦包装 + memoryTools 关闭钩子
+│  ├─ router.ts           #   路由表 + 兜底错误
+│  ├─ request.ts          #   请求体读取与入参校验
+│  ├─ respond.ts          #   JSON / HTML / 405 响应原语
+│  ├─ log.ts              #   结构化访问日志
+│  ├─ static.ts           #   本地检索页读取
+│  ├─ federated.ts        #   /api/search 的联邦接线（委托 service/federated）
+│  ├─ errors.ts           #   HttpError
+│  └─ types.ts            #   HttpServerOptions / HttpIndex / 日志条目类型
+├─ service/               # 单进程服务装配：startService / 单实例锁 / 关闭 / 信号 / 装配 helper
+│  ├─ service.ts          #   startService + ServiceHandle + close 顺序
+│  ├─ instance-lock.ts    #   <dataDir>/synaptex.lock 单实例
+│  ├─ assemble.ts         #   Gateway scope / Gateway / AnswerService 装配（CLI 与 service 共用）
+│  ├─ federated.ts        #   联邦 wrapper 的唯一实现
+│  ├─ index-store.ts      #   index.db 路径与打开
+│  ├─ signals.ts          #   SIGINT/SIGTERM 优雅退出 helper
+│  ├─ endpoint.ts         #   回环判定与展示 URL
+│  └─ errors.ts           #   ServiceStartError / ServiceAlreadyRunningError
 ├─ mcp.ts                 # MCP stdio 三个工具
 ├─ sources/
 │  ├─ timeout.ts          # 共享超时 / 真中止工具

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { defaultConfig } from '../src/config.js';
-import { createHttpServer, type HttpIndex } from '../src/http.js';
+import { createHttpServer, type HttpIndex } from '../src/server/index.js';
 import type { AppConfig, GatewayRunner, SearchContext, SearchResponse } from '../src/types.js';
 
 function fakeGateway(): GatewayRunner {

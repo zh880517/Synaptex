@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
 import { defaultConfig } from '../src/config.js';
-import { createHttpServer, type HttpLogEntry } from '../src/http.js';
+import { createHttpServer, type HttpLogEntry } from '../src/server/index.js';
 import { IndexStore } from '../src/index/store.js';
 import type { AnswerRunner, GatewayRunner, SearchContext } from '../src/types.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';

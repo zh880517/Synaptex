@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { defaultConfig } from '../src/config.js';
-import { createHttpServer } from '../src/http.js';
+import { createHttpServer } from '../src/server/index.js';
 import type {
   AnswerMode,
   AnswerRunner,

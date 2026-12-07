@@ -1,0 +1,20 @@
+/**
+ * `src/service` 的稳定导出面：CLI 与进程入口只 import 这里。
+ */
+export {
+  buildAnswerService,
+  buildClientForSource,
+  buildGateway,
+  resolveGatewayScope,
+} from './assemble.js';
+export type { GatewayScope } from './assemble.js';
+export { displayHost, formatServiceUrl, isLoopbackHost } from './endpoint.js';
+export { ServiceAlreadyRunningError, ServiceStartError } from './errors.js';
+export type { ServiceErrorCode } from './errors.js';
+export { buildFederatedSearchGateway, logFederationBanner } from './federated.js';
+export { indexPath, openIndex } from './index-store.js';
+export { LOCK_FILE_NAME, acquireInstanceLock, isProcessAlive } from './instance-lock.js';
+export type { InstanceLock, InstanceLockEndpoint, InstanceLockOptions } from './instance-lock.js';
+export { startService } from './service.js';
+export type { AssembleInput, DisposableAnswer, ServiceHandle, StartServiceOptions } from './service.js';
+export { waitForShutdownSignals } from './signals.js';

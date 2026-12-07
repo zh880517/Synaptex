@@ -24,8 +24,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { defaultConfig, resolveMemoryTools } from '../src/config.js';
 import { buildFederatedGateway, closeMemoryTools, wrapMemoryTool } from '../src/sources/index.js';
-import { createHttpServer } from '../src/http.js';
-import type { HttpServerOptions } from '../src/http.js';
+import { createHttpServer } from '../src/server/index.js';
+import type { HttpServerOptions } from '../src/server/index.js';
 import { createMcpServer } from '../src/mcp.js';
 import {
   createMemoryToolSource,
