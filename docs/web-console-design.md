@@ -103,7 +103,7 @@
 | `baseUrl` | LLM 的 HTTP 接口地址（OpenAI 兼容端点） | 现有默认（`https://llm.moontontech.net/v1`） |
 | `api` | HTTP 协议：`chat-completions`（预留 responses） | `chat-completions` |
 | `model` | 模型名 | `deepseek-flash` |
-| **`reasoningEffort`** | **默认思考强度**：`auto`（跟随模型/服务端默认）或模型支持的档位（如 `off/low/medium/high`） | 待拍板；建议 `auto` |
+| **`reasoningEffort`** | **默认思考强度**：`auto`（跟随模型/服务端默认）或模型支持的档位（如 `off/low/medium/high`） | **`auto`（已拍板）**，后台可配置 |
 | `apiKeyEnv` | 读取密钥的环境变量名 | `LITLLM_API_KEY` |
 | API Key | 页面输入/更新/清除；**不回显**，只显示“已配置/未配置” | 空 |
 
@@ -257,25 +257,21 @@
 
 **Phase 2**：索引重建高级操作（进度/历史）、记忆查询开关、日志与备份导出。
 
-**Phase 3**：会话页内容（检索/答案/反馈/会话历史，按后续设计扩展）。
+**Phase 3**：会话页（数据源 **A**，已拍板）——展示 Synaptex 自身的检索/答案/反馈请求记录：queryId、时间、project、命中 section、答案要点、延迟、反馈；DSH/OpenViking 的完整会话历史（数据源 B）不在本期，若后续需要另立设计。
 
-## 10. 已拍板 / 待拍板
+## 10. 已拍板事项
 
 **已拍板（2026-12-07）**
 
 1. 托盘宿主：**A. Windows 原生宿主**（.NET/WinForms 或 PowerShell + NotifyIcon）；
 2. LLM key 存储：**Windows DPAPI 本地加密**（`dataDir/secrets/llm.bin`，仅当前用户可读）；
 3. 配置应用：**热应用**（进程内重建 Gateway/AnswerService/DSH 调用配置；底层不支持时才回退重启并提示）；
-4. 默认端口：**4318**；开机自启：默认关闭（安装时可选）。
+4. 默认端口：**4318**；开机自启：默认关闭（安装时可选）；
+5. 会话页数据来源：**A**——展示 Synaptex 自身请求记录（`retrieval_log` / `feedback` / `/api/stats`）：按 queryId/时间/project 展示一次检索/答案的 query、命中 section、答案要点、延迟、反馈；不接 DSH/OpenViking 完整会话（B 后续如需另立项）；
+6. 默认思考强度：缺省 **`auto`**，后台可配置；本期不做按 answer.mode 分档（后续再加）。
 
 **需求补充（2026-12-07）**
 
-* 管理页必须可配置 **OpenViking 源**：单源旧配置兼容 + 多 `sources[]` 新增/编辑/启停/测试连接/热应用，新增或修改源后可按 source 重建索引（见 §4.3）；这不是待拍板项，已纳入 Phase 1 范围。
+* 管理页必须可配置 **OpenViking 源**：单源旧配置兼容 + 多 `sources[]` 新增/编辑/启停/测试连接/热应用，新增或修改源后可按 source 重建索引（见 §4.3）；已纳入 Phase 1 范围。
 
-**待拍板**
-
-5. **会话页数据来源**：
-   * A. Synaptex 自身请求记录（`retrieval_log` / `feedback` / `/api/stats`）：按 queryId/时间/项目展示“一次检索/答案”的 query、命中 section、答案要点、延迟、反馈；已有数据、隐私面小，但看不到对话上下文；
-   * B. DSH/OpenViking 会话历史（`dsh-<session-id>` 的消息/工具调用/结果）：能看到完整对话，但涉及用户会话数据与跨产品存储读取（页面服务端读取 ≠ Agent 查询），需要额外边界设计；
-   * C. 先做 A，后续在请求中带 DSH session id 再关联 B（推荐渐进路线）。
-6. 默认思考强度缺省：`auto`（推荐）还是固定 `medium`；本期是否按 answer.mode 分档（建议先单一默认值，后续再加）。
+> 至此设计无阻塞待拍板项；实现细节（如托盘宿主选用 .NET 还是 PowerShell、热应用的重建边界）在实现计划中确定，不改变上述产品决策。

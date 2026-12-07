@@ -377,7 +377,7 @@ MemoryToolSource
 4. 全程无需终端命令；退出托盘后端口与进程释放。
 
 **已拍板（2026-12-07）**：托盘宿主=原生 Windows 宿主；LLM key=DPAPI 本地加密；配置=热应用；默认端口=4318、开机自启默认关闭。
-**待拍板**：会话页数据来源（Synaptex 请求记录 / DSH-OpenViking 会话历史 / 先 A 后 B）；默认思考强度缺省（建议 `auto`）与是否按 answer.mode 分档（建议先单一默认值）。
+**已拍板（2026-12-07 补充）**：会话页数据来源=**A**（Synaptex 自身检索/答案/反馈请求记录，不接 DSH/OpenViking 完整会话）；默认思考强度=**`auto`**，后台可配置；本期不做按 answer.mode 分档。
 
 ## 7. 实验 backlog（不阻塞 M1）
 
