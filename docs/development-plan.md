@@ -362,7 +362,7 @@ MemoryToolSource
 
 **范围**
 
-* 托盘宿主：任务栏右下角图标、单击打开管理页、右键菜单（管理页/会话页/复制地址/重启/退出）、单实例、可选开机自启、无控制台窗口；具体宿主实现（原生 Windows / Electron / Node 托盘库）待拍板（推荐原生宿主）。
+* 托盘宿主：**已拍板采用原生 Windows 宿主**（.NET/WinForms 或 PowerShell + NotifyIcon）；任务栏右下角图标、单击打开管理页、右键菜单（管理页/会话页/复制地址/重启/退出）、单实例、开机自启默认关闭、无控制台窗口。
 * 进程模型：**单 Node 服务进程**——HTTP/控制台、MCP、Gateway、AnswerService 与内嵌 DSH 同进程；DSH 通过 `src/dsh/boot.ts` 进程内启动、经接口调用，不 spawn 独立 DSH 进程；托盘宿主只守护该进程。
 * 管理页 `/settings`：服务状态、**LLM 设置**（HTTP 接口 `baseUrl`/`api`、模型 `model`、默认思考强度 `reasoningEffort`、`apiKeyEnv`/key、测试连接、保存/清除、答案参数）、检索与 sources、索引状态与重建、OpenViking 记忆查询开关（采集恒定）、日志/诊断/备份。
 * 会话页 `/sessions`：先占位与 API 契约，后续扩展。
@@ -376,7 +376,8 @@ MemoryToolSource
 3. `/mcp` 可被 DSH 以 streamable-http 接入并调用工具；现有 stdio 暂留为内部兼容。
 4. 全程无需终端命令；退出托盘后端口与进程释放。
 
-**待拍板**：托盘宿主选型；LLM key 存储（推荐 DPAPI）；配置热应用 vs 重启服务；默认端口与开机自启默认值；会话页数据来源。
+**已拍板（2026-12-07）**：托盘宿主=原生 Windows 宿主；LLM key=DPAPI 本地加密；配置=热应用；默认端口=4318、开机自启默认关闭。
+**待拍板**：会话页数据来源（Synaptex 请求记录 / DSH-OpenViking 会话历史 / 先 A 后 B）；默认思考强度缺省（建议 `auto`）与是否按 answer.mode 分档（建议先单一默认值）。
 
 ## 7. 实验 backlog（不阻塞 M1）
 
