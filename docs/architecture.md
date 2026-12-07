@@ -3,7 +3,7 @@
 > 状态：M0/M1.1/M1.2/M1.3 已完成；M1.4 部分完成（publish、CI 首跑、Node 24 本机验证待外部条件）。评测工具与历史已移除，保留设计与开发门禁。
 > 对应代码：`src/`、`profiles/synaptex/`、`web/index.html`
 > 后续计划：见 [development-plan.md](development-plan.md)
-> 目标产品形态（M2，设计草案）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)。当前 CLI 仅为过渡实现。
+> 目标产品形态（M2，设计定稿）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)，开发任务见 [m2-implementation-plan.md](m2-implementation-plan.md)。当前 CLI 仅为过渡实现。
 
 ## 1. 定位与边界
 

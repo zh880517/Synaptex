@@ -1,6 +1,7 @@
-# Synaptex 常驻桌面服务与 Web 控制台设计（M2 · 草案）
+# Synaptex 常驻桌面服务与 Web 控制台设计（M2 · 设计定稿）
 
-> 状态：**设计草案，未实现**（2026-12-07）。本文定义目标产品形态；当前仓库仍是 CLI-first + stdio MCP 的过渡实现。
+> 状态：**设计定稿，待开发**（2026-12-07）。本文定义目标产品形态；当前仓库仍是 CLI-first + stdio MCP 的过渡实现。
+> 开发任务清单见 [m2-implementation-plan.md](m2-implementation-plan.md)；按其任务顺序开发到 Phase 1 验收完成。
 > 目标一句话：Synaptex 作为 **Windows 常驻后台服务**运行，任务栏右下角有托盘图标；点击打开 **Web 控制台**（管理页 / 检索页 / 会话页），AI Agent 通过 **HTTP MCP** 查询；**不再提供面向用户的 CLI**。
 
 ## 1. 目标与不做什么

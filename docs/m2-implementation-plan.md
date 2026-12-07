@@ -1,0 +1,93 @@
+# Synaptex M2 Phase 1 实施任务清单（开发用）
+
+> 状态：**设计已定稿，等待按本文开发**（2026-12-07）。
+> 完成定义：本文 §6 的 Phase 1 验收全部通过，且门禁、独立审查、独立测试、文档同步、本地提交均完成。
+> 输入文档（必须按序读）：
+> 1. [web-console-design.md](web-console-design.md)（产品设计，已定稿；§10 允许重构、禁止最小补丁）
+> 2. [architecture.md](architecture.md)（现状架构：CLI-first + HTTP + stdio MCP + 内嵌 DSH）
+> 3. [development-plan.md](development-plan.md) §6.5（M2 范围/验收）
+> 4. [AGENTS.md](../AGENTS.md)、[testing-safety.md](testing-safety.md)（测试/探针安全规则）
+>
+> 当前基线：HEAD `4118612`（仅文档提交），代码基线 `1755aa4`/`21323ad`；工作区应干净；`npm run build` exit 0、`npm test` **361/361**、`release.mjs --check` PASS。若基线不符，先报告再开发。
+
+## 1. 硬约束（不可偏离）
+
+* **单进程**：HTTP/控制台、MCP、Gateway/AnswerService、内嵌 DSH 在同一 Node 进程；DSH 经 `src/dsh/boot.ts` 进程内启动、通过 `AnswerService`/`DshAnswerer` 接口调用，**不 spawn 独立 DSH 进程/CLI、不走跨进程 IPC**。
+* **允许重构、禁止最小补丁**：不得 `if (m2)` 旁路；不得新旧双 bootstrap/双配置加载/双路由/双 MCP 注册并存；不得复制逻辑留旧实现；旧用户可见 CLI 与旧装配路径应删除或替换（见设计 §10）。
+* **无用户 CLI**：产品入口=托盘 + Web + HTTP `/mcp`；内部 launcher 可保留。
+* **行为兼容靠测试锁定**：现有 `/api/*` JSON、MCP 工具契约、`config.json` 兼容、`index.db` schema/迁移语义不变（除非设计明确）。
+* **安全**：只 bind `127.0.0.1`；LLM key 用 Windows DPAPI 加密存 `dataDir/secrets/llm.bin`、不回显/不进日志/不落 `config.json` 明文；写配置前备份、原子替换；管理页写操作同源/确认；测试不得写 `C:\Users\admin`、`~/.dsh`、`~/.openviking`；测试临时文件只放 `<repo>/.tmp/`；用户配置只在用户显式“应用”时写。
+* **工程纪律**：不改版本号；不 `npm install`（新增依赖先报告）；不 push；每个任务完成后跑门禁并更新对应文档；收口提交只由 Lead 做。
+
+## 2. 目标模块结构（建议；以设计 §10 为准）
+
+```text
+src/
+├─ server/        # HTTP server、路由、静态页、请求校验、CSRF/只读边界
+├─ settings/      # 配置模型、持久化、备份、热应用、LLM key/DPAPI、源配置校验
+├─ mcp-http/      # MCP Streamable HTTP 传输（复用 mcp.ts 工具定义）
+├─ dsh-runtime/   # 内嵌 DSH 生命周期管理（封装 boot.ts，进程内接口）
+├─ tray-host/     # 原生 Windows 托盘宿主（可 PowerShell/.NET，随仓库发布）
+├─ gateway/ answer/ index/ kb/ ...   # 现有核心，按需要重组
+cli.ts            # 仅保留内部 launcher/维护入口（用户不可见）
+web/              # index.html（检索）、settings.html、sessions.html
+```
+
+## 3. 任务清单
+
+> 每个任务都要：先读现有实现 → 完成实现 + 测试 → `npm run build`、`npm test`、相关手工/集成验证 → 更新指定文档 → 报告。写域重叠时按依赖顺序串行。
+
+| # | 任务 | 依赖 | 写域（建议，互不重叠） | 验收/测试 |
+| :-- | :--- | :--- | :--- | :--- |
+| T1 | **服务骨架与启动重构**：把 CLI-first 装配拆成单进程 service composition；`http.ts` 拆 server/路由；服务可被内部 launcher/托盘启动；不改变现有 API 行为；删除旧重复 bootstrap | — | `src/server/**`、`src/service/**`、`src/cli.ts`、`src/http.ts`、`package.json`（仅 scripts/bin 内部化） | 现有 HTTP/MCP/answer 测试全过；新增 server 启动/关闭/单实例测试；`npm test` 不减少 |
+| T2 | **Settings 服务**：统一配置模型（LLM、sources、answer、记忆开关预留）、加载/校验/备份/原子写/热应用接口；错误与 diff 可观测；无用户配置写入的测试路径 | T1 | `src/settings/**`、`src/config.ts`、`tests/settings*.test.ts` | 配置校验/备份/原子写/热应用集成测试；旧 config 兼容测试（现有配置仍可加载） |
+| T3 | **LLM 设置**：管理页/API 的 `baseUrl`、`api`、`model`、`reasoningEffort`（缺省 auto）、`apiKeyEnv`/key；DPAPI 密钥存储；测试连接；热应用重建 AnswerService/DSH 调用配置；思考强度按模型元数据校验，失败给可选档位 | T1,T2 | `src/settings/llm*`、`src/answer/**`（仅接线）、`tests/llm-settings*.test.ts` | key 不落明文/不回显；DPAPI 读回；测试连接 mock；思考强度合法/非法用例；热应用后新请求使用新配置；重启后保留 |
+| T4 | **OpenViking 源配置**：旧单源兼容 + `sources[]` CRUD/启停/校验；测试连接（health+ls/find）；热更新 Gateway sources；按 source 重建索引（基础版，复用现有 index build）；按 source 展示索引状态 | T1,T2 | `src/settings/sources*`、`src/kb/**`（接线）、`src/index/build.ts`（接线）、`tests/sources-settings*.test.ts` | 单源兼容、多源增删改、重复/非法拒绝；测试连接 mock；热应用后 Gateway 使用新源；索引重建真实写入临时 index.db；旧 API 回归 |
+| T5 | **Web 控制台**：`/settings` 管理页（服务状态、LLM、OpenViking 源、索引/日志入口）、`/sessions` 占位、`/` 检索页保留；统一导航；设置表单→API→热应用/提示；XSS/CSRF 防护 | T1,T2,T3,T4 | `web/**`、`src/server/routes*`、`tests/web-console*.test.ts` | 页面路由 200/正确资源；API 表单提交真实生效；非法输入显示错误；旧检索页可用；无内联密钥 |
+| T6 | **HTTP MCP**：`/mcp` Streamable HTTP；复用 `createMcpServer()` 工具定义；与 stdio 共享契约；DSH 可用 `dsh-mcp-client` streamable-http 接入；进程内调用 Gateway/AnswerService/DSH | T1 | `src/mcp-http/**`、`src/mcp.ts`、`tests/mcp-http*.test.ts` | MCP client 初始化/工具列表/`synaptex_search` 调用；stdio 并发兼容；关闭释放连接；旧 stdio 测试不回归 |
+| T7 | **无 CLI 迁移**：按设计 §7 迁移表处理现有命令；删除用户可见 bin/README 命令/启动说明；保留内部 launcher；配置/索引/自检迁入页面/API；清理旧 CLI 代码与分支 | T1,T5 | `src/cli.ts`、`package.json`、`README.md`、`docs/architecture.md`、`tests/*`（CLI 相关） | `package.json` 无用户 CLI bin；README 无用户命令；旧命令不再作为产品入口；内部启动正常；构建/测试全过 |
+| T8 | **原生 Windows 托盘宿主**：任务栏右下角图标、单击打开 `/settings`、右键菜单（管理页/会话页/复制地址/重启/退出）、单实例、无控制台、开机自启默认关闭；只启动/守护唯一业务进程；支持优雅退出与崩溃重启 | T1,T7 | `tray-host/**`（或 `scripts/tray/**`）、`docs/README` | 手工验收：图标出现、点击打开、关页面服务仍在、退出释放端口/进程；重启/单实例；无控制台窗口；PowerShell/.NET 语法检查 |
+| T9 | **回归/安全/文档/收口**：全量回归（旧 API/MCP/config/index）；安全测试（DPAPI、key 脱敏、CSRF、只绑回环）；`npm run build`/`npm test`/`release.mjs --check`；补 CHANGELOG；更新 architecture/plan/README/设计文档；独立审查+独立测试；Lead 本地提交 | T1-T8 | 文档、测试；不新增功能 | Phase 1 验收矩阵全过；用例只增；文档与实现一致；无用户目录写入；工作区仅预期改动 |
+
+## 4. 并行与写域规则
+
+* T1 完成后，T2 先做；T3/T4/T5 可并行（写域按上表拆分），T6 可与 T3/T4 并行（只依赖 T1）。
+* T5 依赖 T3/T4 的 API 形态稳定后再接页面；T7 在 T5 路由/文档确定后做；T8 最后接启动链。
+* 并行期间避免同时跑 `npm run build`/`npm test`（会抢 `dist/`）；用 `node ./node_modules/typescript/bin/tsc --noEmit` 做类型检查，最终由 Lead/测试角色统一跑全量。
+
+## 5. 测试与门禁
+
+* 每个任务至少：`npm run build` exit 0；`npm test` 全过（用例只增，不允许删除既有用例；如确需替换须说明等价覆盖）；相关集成测试/手工冒烟。
+* 新增测试使用 `tests/helpers/tmp.ts` 的 `makeTempDir/cleanupTempDir`；不写用户目录；DPAPI 测试用临时 `dataDir` 与真实当前用户加密（仅 Windows）。
+* 最终必跑：`npm run build`、`npm test`、`node scripts/release.mjs --check`、`node scripts/cli-probe.mjs --self-test`（若被环境 guard 拦截需说明并做等价验证）。
+* 手工验收：托盘图标/点击打开/关闭页面服务仍在/退出释放；管理页 LLM 测试连接/保存/热生效；OpenViking 源新增/测试/重建索引；DSH streamable-http 接入 `/mcp`。
+
+## 6. Phase 1 验收矩阵（完成定义）
+
+| # | 验收 | 证据 |
+| :-- | :--- | :--- |
+| 1 | 启动后托盘图标常驻、无控制台窗口；单击打开 `/settings`；关闭页面服务仍运行；退出后端口/进程释放 | 手工验收记录 |
+| 2 | 管理页可配置 LLM 的 HTTP 接口、模型、默认思考强度、DPAPI key，并测试连接；保存热生效、重启后仍在；key 不回显/不落明文 | 测试 + 手工 |
+| 3 | 管理页可配置 OpenViking 源（单源兼容/多源、测试连接、热应用、按 source 重建索引）；非法/重复配置被拒绝 | 测试 + 手工 |
+| 4 | `/mcp` 可被 DSH streamable-http 接入并调用 `synaptex_search`；stdio 仅内部兼容 | 集成测试 + 手工 |
+| 5 | 全程无需用户 CLI；`npm test` 全过且用例只增；现有 API/MCP/配置/索引行为零回归 | 门禁记录 + 回归测试 |
+| 6 | 文档（architecture/plan/README/CHANGELOG/设计）与实现一致；独立审查 PASS、独立测试 PASS | 报告 + commit |
+
+## 7. 收口与交付
+
+* 每个任务完成时更新对应文档；T9 统一回填数字/状态。
+* 提交：本地 commit（不 push、不改版本号）；建议每完成一个里程碑组提交一次（T1；T2-T4；T5-T7；T8-T9），由 Lead 执行。
+* 交付物：代码、测试、`docs/web-console-design.md`、本任务清单状态、README/architecture/plan/CHANGELOG 更新、托盘宿主产物与启动说明。
+
+## 8. 后续阶段（不在本次范围）
+
+* **Phase 2**：管理页记忆后端查询开关（只改 OpenViking plugin 的 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，采集恒定）、索引重建高级操作/历史、日志/备份导出。
+* **Phase 3**：`/sessions` 内容（数据源 A：Synaptex 自身 retrieval_log/feedback/stats；不接 DSH/OpenViking 完整会话）。
+
+## 9. 待实现时确认的技术细节（不改变产品决策）
+
+* 托盘宿主：原生 Windows 实现选 `.NET` 小 exe 还是 PowerShell WinForms/NotifyIcon（优先零/低依赖），需给出启动/守护/单实例/自启方案。
+* DPAPI：实现抽象 `SecretStore`（生产用 DPAPI，非 Windows/测试用临时实现）；只保证 Windows 生产路径。
+* 热应用边界：哪些模块可重建（Gateway/AnswerService/DSH LLM 配置），哪些必须重启（如 DSH 内核无法热更新时）；页面需明确提示。
+* 端口占用/单实例冲突策略；日志目录/轮转的最小实现。
+* 若上述细节影响设计，先报告 Lead 再调整，不擅自降低验收或留下补丁式实现。

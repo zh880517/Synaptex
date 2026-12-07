@@ -355,10 +355,10 @@ MemoryToolSource
 
 **结论**：M1.4 的发布面（元数据/License/CI/发布检查脚本）、迁移备份、可观测性与安装/升级/回滚/发布文档已交付，并通过本机门禁（build 0、361/361、release check exit 0、安装冒烟 + 真实 OpenViking `check` exit 0）；**实际 publish、CI 首跑、Node 24 本机验证仍 blocked/partial**，因此 M1.4 整体记 **部分完成（发布 blocked）**。下一步：Lead 决定 bump 版本并折 CHANGELOG → push 触发 CI 首跑 → 内网 registry 人工 publish → 新机器按 README 安装并 `synaptex check` 复验。
 
-### 6.5 M2 常驻桌面服务与 Web 控制台（设计，2026-12-07）
+### 6.5 M2 常驻桌面服务与 Web 控制台（设计定稿，2026-12-07）
 
-> 状态：**设计草案，未实现**。目标：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**无用户 CLI**；LLM 设置纳入管理页。
-> 设计全文：[web-console-design.md](web-console-design.md)。
+> 状态：**设计定稿，待开发**。目标：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**无用户 CLI**；LLM 设置纳入管理页。
+> 设计全文：[web-console-design.md](web-console-design.md)；Phase 1 开发任务清单：[m2-implementation-plan.md](m2-implementation-plan.md)（按任务顺序执行直到 Phase 1 验收完成）。
 
 **范围**
 
