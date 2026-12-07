@@ -47,6 +47,7 @@ flowchart LR
 | M1.2 | 部分完成 | 代码/接口/单测完成，真实旧库迁移 + 单 source 检索回归 PASS（2026-12-06）；第二真实 KB 与跨项目 `must_not` blocked（§4.4） |
 | M1.3 | 完成 | 6 任务全完成；独立审查 3 条 should-fix 已修；live 延迟不设自动门禁（§5.5） |
 | M1.4 | 部分完成 / 发布 blocked | 6 任务交付：发布面/CI/发布检查/迁移备份/可观测性/文档；publish、CI 首跑、Node 24 本机验证未完成（§6.4） |
+| M2 | 设计中 | 常驻 Windows 托盘服务 + Web 控制台（管理页/检索页/会话页，含 LLM 设置）+ HTTP `/mcp`；无用户 CLI（§6.5，设计见 [web-console-design.md](web-console-design.md)） |
 
 ## 3. M1.1 答案质量与引用可信度
 
@@ -353,6 +354,28 @@ MemoryToolSource
 **审查修复（2026-12-07，M1.4 整体审查 PASS_WITH_MINOR：0 must-fix / 2 should-fix / 13 nit）：** S-1 release 检查顺序（build 先于 pack，干净 checkout 不再误报 pack 缺 dist）、S-2 CI 补 manifest 断言（`release.mjs --check --skip-build`）已修；高价值 nit 一并处理：byScopes 顺序/去重归一化、release CHANGELOG 规则收紧、pack 禁止面扩展（src/tests/scripts/docs/.github 等）。修复后 `npm test` **361/361**（M1.4 新增 19 例；实验模块移除后 -9 例），`release.mjs --check` 10 PASS/2 WARN/0 FAIL。
 
 **结论**：M1.4 的发布面（元数据/License/CI/发布检查脚本）、迁移备份、可观测性与安装/升级/回滚/发布文档已交付，并通过本机门禁（build 0、361/361、release check exit 0、安装冒烟 + 真实 OpenViking `check` exit 0）；**实际 publish、CI 首跑、Node 24 本机验证仍 blocked/partial**，因此 M1.4 整体记 **部分完成（发布 blocked）**。下一步：Lead 决定 bump 版本并折 CHANGELOG → push 触发 CI 首跑 → 内网 registry 人工 publish → 新机器按 README 安装并 `synaptex check` 复验。
+
+### 6.5 M2 常驻桌面服务与 Web 控制台（设计，2026-12-07）
+
+> 状态：**设计草案，未实现**。目标：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**无用户 CLI**；LLM 设置纳入管理页。
+> 设计全文：[web-console-design.md](web-console-design.md)。
+
+**范围**
+
+* 托盘宿主：任务栏右下角图标、单击打开管理页、右键菜单（管理页/会话页/复制地址/重启/退出）、单实例、可选开机自启、无控制台窗口；具体宿主实现（原生 Windows / Electron / Node 托盘库）待拍板（推荐原生宿主）。
+* 管理页 `/settings`：服务状态、**LLM 设置**（baseUrl/model/api/apiKeyEnv/key、测试连接、保存/清除、答案参数）、检索与 sources、索引状态与重建、OpenViking 记忆查询开关（采集恒定）、日志/诊断/备份。
+* 会话页 `/sessions`：先占位与 API 契约，后续扩展。
+* HTTP MCP：`/mcp` Streamable HTTP，复用 `synaptex_search/answer/expand` 工具定义；DSH 通过 `dsh-mcp-client` 的 `streamable-http` 接入。
+* 无 CLI 化：产品入口只有托盘 + Web + `/mcp`；现有 CLI 子命令按设计 §7 迁移表逐步页面化/内部化。
+
+**验收（Phase 1）**
+
+1. 启动后托盘图标常驻、无控制台窗口；单击打开 `/settings`；关闭页面服务仍在。
+2. 管理页可配置 LLM 并测试连接，保存后生效/重启后仍在；key 不回显、不落 `config.json` 明文。
+3. `/mcp` 可被 DSH 以 streamable-http 接入并调用工具；现有 stdio 暂留为内部兼容。
+4. 全程无需终端命令；退出托盘后端口与进程释放。
+
+**待拍板**：托盘宿主选型；LLM key 存储（推荐 DPAPI）；配置热应用 vs 重启服务；默认端口与开机自启默认值；会话页数据来源。
 
 ## 7. 实验 backlog（不阻塞 M1）
 

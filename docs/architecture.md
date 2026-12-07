@@ -3,6 +3,7 @@
 > 状态：M0/M1.1/M1.2/M1.3 已完成；M1.4 部分完成（publish、CI 首跑、Node 24 本机验证待外部条件）。评测工具与历史已移除，保留设计与开发门禁。
 > 对应代码：`src/`、`profiles/synaptex/`、`web/index.html`
 > 后续计划：见 [development-plan.md](development-plan.md)
+> 目标产品形态（M2，设计草案）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)。当前 CLI 仅为过渡实现。
 
 ## 1. 定位与边界
 
@@ -69,7 +70,9 @@ flowchart LR
 
 ## 3. 运行形态
 
-### 3.1 CLI
+> 目标形态（M2，设计草案）：Windows 常驻托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**不再提供面向用户的 CLI**；详见 [web-console-design.md](web-console-design.md)。以下 §3.1~§3.2 为当前过渡实现。
+
+### 3.1 当前过渡入口（CLI，M2 将移除）
 
 | 命令 | 作用 |
 | :--- | :--- |
@@ -83,6 +86,8 @@ flowchart LR
 | `synaptex dsh-check` | 启动/释放内嵌 DSH，检查关键服务 |
 
 ### 3.2 服务启动与关闭
+
+> 目标形态由托盘宿主启动/守护本服务（单实例、自启、退出、崩溃重启），见设计 §2.2；当前仍由 `synaptex start` 手动启动。
 
 ```mermaid
 flowchart LR
@@ -351,6 +356,8 @@ DSH 只允许输出一个 JSON 对象：
 ## 7. 对外接口
 
 ### 7.1 HTTP
+
+> M2 目标新增：`/settings` 管理页、`/sessions` 会话页（占位）、`/mcp`（Streamable HTTP MCP）以及设置读写 API（LLM/检索/记忆后端），见 [web-console-design.md](web-console-design.md)；下表为当前已实现端点。
 
 | 方法 / 路径 | 请求 | 返回 |
 | :--- | :--- | :--- |

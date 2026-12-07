@@ -1,0 +1,220 @@
+# Synaptex 常驻桌面服务与 Web 控制台设计（M2 · 草案）
+
+> 状态：**设计草案，未实现**（2026-12-07）。本文定义目标产品形态；当前仓库仍是 CLI-first + stdio MCP 的过渡实现。
+> 目标一句话：Synaptex 作为 **Windows 常驻后台服务**运行，任务栏右下角有托盘图标；点击打开 **Web 控制台**（管理页 / 检索页 / 会话页），AI Agent 通过 **HTTP MCP** 查询；**不再提供面向用户的 CLI**。
+
+## 1. 目标与不做什么
+
+**目标**
+
+* 常驻后台服务：开机自启（可选）、单实例、无控制台窗口、崩溃自动恢复、日志可查。
+* 托盘图标：任务栏右下角常驻；单击打开后台管理页；右键菜单：打开管理页 / 打开会话页 / 复制服务地址 / 重启服务 / 退出。
+* Web 控制台：管理页、检索页、会话页（会话页先占位，后续扩展）。
+* MCP 查询接口：同一个 Web 服务上提供 Streamable HTTP `/mcp`，供 Agent 直接连接。
+* **LLM 设置在管理页内完成**：连接、模型、API key、答案参数，可测试连接、保存、应用、清除。
+* 所有配置与状态都可在管理页看到；不再需要用户打开终端。
+
+**不做什么（本阶段）**
+
+* 不做多用户/云端/公网访问；服务只绑定 `127.0.0.1`。
+* 不做 CLI 产品入口（内部开发脚本除外）；不要求用户安装终端命令。
+* 不改变 OpenViking 的采集逻辑；记忆采集保持后台运行（详见 §6）。
+* 不做会话页的完整内容（仅保留入口与 API 契约，后续迭代）。
+
+## 2. 运行架构
+
+```text
+┌─────────────────────────────── Windows 桌面 ───────────────────────────────┐
+│  托盘宿主（Tray Host）                                                      │
+│   · 托盘图标 / 右键菜单 / 开机自启 / 单实例 / 守护子进程                     │
+│   · 单击 → 打开 http://127.0.0.1:<port>/settings                            │
+└───────────────────────────────┬─────────────────────────────────────────────┘
+                                │ 启动/守护
+┌───────────────────────────────▼─────────────────────────────────────────────┐
+│  Synaptex 常驻服务（Node，绑定 127.0.0.1:<port>）                            │
+│  ├─ /            检索页（现有能力，后续可并入控制台导航）                    │
+│  ├─ /settings    管理页：状态 / LLM / 检索 / 记忆后端 / 日志 / 备份          │
+│  ├─ /sessions    会话页（占位，后续扩展）                                    │
+│  ├─ /mcp         MCP 查询接口（Streamable HTTP）                             │
+│  └─ /api/*       控制台 JSON API（设置读写、测试、诊断、统计）               │
+│                                                                             │
+│  数据目录（SYNAPTEX_HOME / %APPDATA%\Synaptex）：config.json、secrets、     │
+│  index.db、日志、备份                                                       │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                │
+                    OpenViking HTTP / MCP（KB 索引、记忆、可选联邦）
+```
+
+### 2.1 托盘宿主实现选型（待拍板）
+
+| 方案 | 优点 | 代价 |
+| :--- | :--- | :--- |
+| A. Windows 原生托盘宿主（轻量 .NET/WinForms 或 PowerShell + NotifyIcon，启动/守护 node 服务） | 仅 Windows、无控制台窗口、无 Electron 体积；无新增 Node 依赖 | 需维护一小段原生/脚本宿主；跨平台要另做 |
+| B. Electron 壳 | 托盘/菜单/窗口成熟，跨平台 | 体积与内存大，引入新依赖与打包链 |
+| C. 第三方 Node 托盘库（如 systray） | 纯 Node 生态 | 新增原生依赖/编译风险，Windows 体验不如原生 |
+
+推荐 **A（Windows 优先）**：产品当前是 Windows 本地工具；托盘宿主只做“启动/守护/打开页面”，业务逻辑全部留在 Node 服务内。
+
+### 2.2 生命周期
+
+* 单实例：命名互斥/命名管道；第二次启动只唤起已有实例并打开管理页。
+* 端口：默认 `4318`，可配置；被占用时管理页可见错误并可切换端口。
+* 启动：托盘宿主启动 `node dist/src/cli.js start`（内部 launcher，不对用户暴露命令），等待 `/health` 通过后显示托盘图标。
+* 关闭：右键“退出” → 先 `POST /api/shutdown`（或信号）优雅关闭 HTTP/DB/内嵌 DSH，再退托盘宿主。
+* 崩溃：托盘宿主监测子进程退出，自动重启并保留日志；连续失败在托盘菜单提示。
+* 开机自启：可选（启动文件夹/注册表 Run，默认关闭，安装时询问）。
+
+## 3. 页面与导航
+
+| 路由 | 页面 | 本期状态 |
+| :--- | :--- | :--- |
+| `/` | 检索页（现有 `web/index.html`） | 保留；顶部导航加入口 |
+| `/settings` | 管理页（默认由托盘打开） | **本期实现骨架 + LLM 设置** |
+| `/sessions` | 会话页 | 占位（导航 + “后续版本提供”），API 返回空/未实现 |
+| `/mcp` | MCP（Streamable HTTP） | 本期实现 |
+
+统一导航：`检索` / `管理` / `会话`；管理页为托盘单击默认页。
+
+## 4. 管理页设计
+
+### 4.1 服务状态
+
+* 版本、运行时长、端口、数据目录、单实例/托盘状态；
+* OpenViking 连通性（`/health` 与一次轻量 find）；
+* 索引状态（documents/sections/source）、`/api/stats` 摘要（检索量、degraded、p50/p95、反馈）；
+* 最近错误/日志入口。
+
+### 4.2 LLM 设置（本设计新增，必须包含）
+
+当前实现已有 `config.llm`（`src/config.ts` 的 `DEFAULT_LLM`）与答案参数，但从未有 UI。管理页的 LLM 区块包含：
+
+**连接**
+
+| 字段 | 说明 | 默认 |
+| :--- | :--- | :--- |
+| `baseUrl` | OpenAI 兼容端点 | 现有默认（`https://llm.moontontech.net/v1`） |
+| `model` | 模型名 | `deepseek-flash` |
+| `api` | 协议：`chat-completions`（预留 responses） | `chat-completions` |
+| `apiKeyEnv` | 读取密钥的环境变量名 | `LITLLM_API_KEY` |
+| API Key | 页面输入/更新/清除；**不回显**，只显示“已配置/未配置” | 空 |
+
+**答案参数（可折叠高级项）**
+
+* `answer.mode`：`auto|fast|deep`（默认 auto）；
+* `answer.candidateTopK`、`answer.timeoutMs`；
+* `citationCheck`（`off|heuristic|strict`）、`citationMinSupport`、`citationKeepSupport`；
+* `answerability`（`off|heuristic`）与阈值；
+* 工具预算（`maxToolCalls/maxSearchCalls/maxExpandCalls`）——只读展示或高级编辑。
+
+**操作**
+
+* **测试连接**：调用一次极轻量请求（如 `GET {baseUrl}/models` 或最小 chat completion），超时 10s；结果只显示成功/失败原因，不打印 key。
+* **保存并应用**：写 `config.json`（原子替换）+ 密钥安全存储；尽量热应用（重建 `AnswerService`/DSH 配置），需要重启时在页面明确提示“重启服务生效”。
+* **清除密钥**：删除本地密钥，仅保留 `apiKeyEnv`。
+* **状态**：当前模型、是否具备 key、最近一次测试结果/时间；`/api/answer` 是否可用（无 key 时按现有逻辑 503）。
+
+**密钥安全（必须）**
+
+* `config.json` **不存明文 key**。
+* 推荐：Windows DPAPI（按当前用户加密）保存到 `dataDir/secrets/llm.bin`，文件 ACL 仅当前用户；页面只回显“已配置”。
+* 兼容：继续支持 `apiKeyEnv` 环境变量（优先级：本地密钥 > 环境变量，或按实现明确并在页面显示来源）。
+* 任何日志、错误、`/api/config` 输出都不包含 key；测试按钮不把 key 发到前端。
+
+### 4.3 检索与知识库
+
+* `sources[]` 列表（id/project/scope/enabled/baseUrl 脱敏）；新增/编辑/启停（本期可先只读 + 后续编辑）；
+* 默认 project/scopes；
+* 索引操作：`重建索引`（需确认/进度/结果）、索引状态；
+* 网关参数（topK/candidateLimit/maxPerDoc/globalWeight/globalQuota/sourceTimeoutMs）。
+
+### 4.4 记忆后端（OpenViking）
+
+* 显示 OpenViking 插件是否安装、当前 `ovcli.conf` 路径与解析结果；
+* **查询开关**：`query on/off`（仅改 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，**永远不改 `enabled/autoCapture`**，采集始终生效）；
+* 应用时备份 `~/.openviking/ovcli.conf`、原子替换 `plugin.dsh` 四个键，提示“重启 DSH 生效”；
+* 恢复原值/查看备份。
+
+### 4.5 日志 / 诊断 / 备份
+
+* 运行日志尾部、结构化检索日志（`/api/stats` 聚合）；
+* 配置导出（密钥脱敏）、配置导入、数据目录备份/回滚入口（后续）；
+* 诊断：OpenViking 连通性、索引完整性、DSH 内嵌运行时、MCP `/mcp` 自检。
+
+## 5. 接口草案
+
+| 方法/路径 | 用途 |
+| :--- | :--- |
+| `GET /health` | 存活/版本（已有） |
+| `GET /api/stats` | 检索量/延迟/degraded/反馈（已有） |
+| `GET /api/settings/llm` | 返回 LLM 设置（key 只返回 `configured: true/false`） |
+| `PUT /api/settings/llm` | 保存连接/答案参数；body 可带新 key；原子写 config + secrets |
+| `POST /api/settings/llm/test` | 测试连接（不落盘、不打印 key） |
+| `POST /api/settings/llm/key` | 更新/清除密钥（或并入 `PUT`） |
+| `GET /api/settings/openviking-memory` | 当前查询开关状态与配置路径 |
+| `POST /api/settings/openviking-memory` | `{queryAccess:"on"|"off"}`；采集键不动；备份+原子写 |
+| `GET /api/sessions` | 会话页占位数据（本期返回未实现） |
+| `POST /mcp` | MCP Streamable HTTP 查询接口（search/answer/expand） |
+| `POST /api/shutdown` | 托盘/页面请求优雅退出（本地回环 + 同源保护） |
+
+所有写接口要求：仅回环地址、同源/自定义头校验（防 CSRF）、JSON 校验失败原样拒绝、错误不泄漏密钥。
+
+## 6. MCP 接口与 Agent 接入
+
+* `/mcp` 使用 MCP Streamable HTTP，复用 `src/mcp.ts` 的 `createMcpServer()` 工具定义（`synaptex_search / synaptex_answer / synaptex_expand`），与 stdio 共用同一份契约。
+* DSH 接入用 `@deepseek-ai/dsh-mcp-client`：`transport: streamable-http`、`url: http://127.0.0.1:4318/mcp`、`serverName: synaptex`。
+* 过渡期 stdio 入口保留为内部兼容，但**不再作为产品文档入口**；M2 实施完成后评估移除。
+* 若同时使用 OpenViking 插件：建议在管理页把“查询”关掉（§4.4），保留其采集；Agent 只看到 Synaptex 的 3 个工具，避免上下文膨胀。
+
+## 7. 无 CLI 化与迁移
+
+目标产品入口只有：托盘图标、Web 控制台、HTTP `/mcp`。现有 CLI 子命令的迁移：
+
+| 现有 CLI | 目标形态 |
+| :--- | :--- |
+| `synaptex init` | 首次启动自动创建；或管理页“初始化/修复配置” |
+| `synaptex index` | 管理页“重建索引”（带进度/结果） |
+| `synaptex check` | 管理页“自检”/服务状态 |
+| `synaptex search/answer` | 检索页、`/api/search`、`/api/answer`、MCP 工具 |
+| `synaptex start` | 托盘宿主启动（内部 launcher） |
+| `synaptex mcp` | HTTP `/mcp`（stdio 仅内部兼容） |
+| `synaptex dsh-check` | 管理页“内嵌 DSH 自检” |
+
+实施后 `package.json` 的 `bin`/CLI 文档退出产品面；开发/CI 仍可用 npm scripts/内部脚本，但不对用户宣传。
+
+## 8. 安全与边界
+
+* 仅绑定 `127.0.0.1`，不监听公网；托盘/页面不提供远程访问开关（如未来需要另设计鉴权）。
+* 管理页写配置需要显式“应用”；写前备份（config.json、ovcli.conf），失败不部分写入。
+* LLM key：DPAPI 加密存储，页面/日志/错误不泄漏；支持清除与来源显示。
+* OpenViking 采集：只改查询键，绝不改 `enabled/autoCapture`；`~/.openviking` 写入前备份。
+* 与 OpenViking 插件的关系：M2 只做“查询开关”管理，不接管其采集；插件仍由 DSH 加载。
+
+## 9. 分期与验收
+
+**Phase 1（最小可用）**
+
+* 托盘宿主 + 单实例/自启/退出/重启；
+* Web 控制台骨架（导航 + `/settings` + `/sessions` 占位）；
+* **LLM 设置**（连接/模型/key/测试/保存/清除）与答案基础参数；
+* HTTP `/mcp`；
+* 产品文档改为“无 CLI”；内部 launcher 仅启动服务。
+
+验收：
+
+1. 双击/自启后托盘出现，无控制台窗口；单击打开 `/settings`；
+2. 关闭页面服务仍运行；右键退出后进程与端口释放；
+3. 管理页配置 LLM 后可测试连接、保存、重启后仍生效；key 不回显、不落 `config.json` 明文；
+4. `/mcp` 可被 DSH 以 streamable-http 接入并调用 `synaptex_search`；
+5. 全程无需终端命令。
+
+**Phase 2**：索引重建/sources 编辑/记忆查询开关/日志与备份导出。
+
+**Phase 3**：会话页内容（检索/答案/反馈/会话历史，按后续设计扩展）。
+
+## 10. 待拍板项
+
+1. 托盘宿主选型：A 原生 Windows 宿主（推荐）/ B Electron / C Node 托盘库；
+2. LLM key 存储：DPAPI 本地密钥（推荐）vs 仅环境变量；
+3. 配置应用方式：热应用 vs 统一“重启服务”；
+4. 默认端口与开机自启默认值；
+5. 会话页数据来源（Synaptex 自身检索/答案日志 vs DSH 会话历史）——后续设计。

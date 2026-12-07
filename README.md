@@ -2,10 +2,13 @@
 
 本地知识检索网关：把知识库（当前为 OpenViking resources）转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
+> **目标形态（M2，设计中）**：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页，LLM 设置也在管理页）+ HTTP `/mcp`，**不提供用户 CLI**。设计见 [web-console-design.md](docs/web-console-design.md)。下方安装/CLI 为当前过渡版本，M2 将移除用户可见 CLI。
+
 ## 文档
 
 * [架构说明](docs/architecture.md)：组件、数据模型、索引/检索/答案流程图、接口与限制。
-* [后续开发计划](docs/development-plan.md)：M1 答案质量、多 KB/范围、记忆工具联邦、发布。
+* [后续开发计划](docs/development-plan.md)：M1 答案质量、多 KB/范围、记忆工具联邦、发布；M2 常驻桌面服务与 Web 控制台（设计）。
+* [M2 设计草案：常驻桌面服务与 Web 控制台](docs/web-console-design.md)：托盘图标、管理页/会话页、HTTP MCP、LLM 设置、无 CLI 化。
 
 ## 要求
 
@@ -14,6 +17,8 @@
 * `/api/answer` 需要 LLM key（默认环境变量 `LITLLM_API_KEY`）；纯检索不需要 DSH/LLM。
 
 ## 安装
+
+> 当前为过渡版本：仍以 CLI 启动（下文）；M2 目标由托盘服务启动，无需终端。设计见 [web-console-design.md](docs/web-console-design.md)。
 
 ### 从源码（开发）
 
