@@ -109,6 +109,9 @@ export interface AnswerDigest {
 
 export type AnswerMode = 'fast' | 'deep' | 'auto';
 
+/** LLM 默认思考强度（D6）：`auto` = 省略、交适配器默认；显式档位由模型目录校验（T3）。 */
+export type ReasoningEffort = 'auto' | 'off' | 'low' | 'medium' | 'high';
+
 /** citation 校验档位：off 不校验；heuristic 纯启发式；strict 启发式 + LLM 三档分流。 */
 export type CitationCheckMode = 'off' | 'heuristic' | 'strict';
 
@@ -194,6 +197,8 @@ export interface LlmConfig {
   model: string;
   apiKeyEnv: string;
   api: 'chat-completions';
+  /** D6：默认思考强度；缺省/旧配置无该字段时 = 'auto'。 */
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface AppConfig {

@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { serializeConfig, writeConfigAtomic } from './settings/config-store.js';
+import type { FileOps, TimerApi } from './settings/types.js';
 import type {
   AnswerConfig,
   AppConfig,
@@ -10,8 +12,27 @@ import type {
   LlmConfig,
   MemoryToolConfig,
   MemoryTransport,
+  ReasoningEffort,
   SourceScope,
 } from './types.js';
+
+/**
+ * 配置校验错误：`message` 与历史 `new Error(...)` 逐字一致（既有测试用 regex 断言），
+ * 额外携带 `path`（配置路径，如 `llm.reasoningEffort`；整份文档非法时为空串），
+ * 供 settings 层做字段级错误与 HTTP `{error:{fields}}` 映射。
+ */
+export class ConfigValidationError extends Error {
+  readonly path: string | undefined;
+
+  constructor(message: string, path?: string) {
+    super(message);
+    this.name = 'ConfigValidationError';
+    this.path = path;
+  }
+}
+
+/** `llm.reasoningEffort` 合法值域（默认 `auto`）。 */
+export const REASONING_EFFORTS = ['auto', 'off', 'low', 'medium', 'high'] as const;
 
 const DEFAULT_GATEWAY: GatewayConfig = {
   topK: 5,
@@ -36,6 +57,8 @@ const DEFAULT_LLM: LlmConfig = {
   model: 'deepseek-flash',
   apiKeyEnv: 'LITLLM_API_KEY',
   api: 'chat-completions',
+  // D6：默认思考强度 auto（省略则交适配器默认）；显式档位由模型目录校验（T3）。
+  reasoningEffort: 'auto',
 };
 
 const DEFAULT_ANSWER: AnswerConfig = {
@@ -110,7 +133,7 @@ export function resolveSources(config: AppConfig): KbSourceConfig[] {
   const raw = config.sources;
   // 显式 sources 必须是数组（`sources: null`/'x' 等不得静默忽略）；空数组仍按旧配置派生。
   if (raw !== undefined && !Array.isArray(raw)) {
-    throw new Error('配置 sources 需为数组');
+    throw new ConfigValidationError('配置 sources 需为数组', 'sources');
   }
   if (Array.isArray(raw) && raw.length > 0) return validateSources(raw);
   // 旧配置（无 sources）：派生 default source，行为与 M1.1 一致。
@@ -132,23 +155,23 @@ export function validateSources(input: readonly KbSourceConfig[]): KbSourceConfi
   const endpoints = new Set<string>();
   return input.map((raw, index) => {
     const label = `sources[${index}]`;
-    if (typeof raw !== 'object' || raw === null) throw new Error(`配置 ${label} 非法：应为对象`);
+    if (typeof raw !== 'object' || raw === null) throw new ConfigValidationError(`配置 ${label} 非法：应为对象`, label);
     const id = requireString(raw.id, `${label}.id`);
     const baseUrl = requireString(raw.baseUrl, `${label}.baseUrl`);
     const kbUri = requireString(raw.kbUri, `${label}.kbUri`);
     const project = requireString(raw.project, `${label}.project`);
     const scope = raw.scope;
     if (scope !== 'project' && scope !== 'global') {
-      throw new Error(`配置 ${label}.scope 需为 project/global，实际: ${String(scope)}`);
+      throw new ConfigValidationError(`配置 ${label}.scope 需为 project/global，实际: ${String(scope)}`, `${label}.scope`);
     }
     const enabled = raw.enabled === undefined ? true : raw.enabled;
-    if (typeof enabled !== 'boolean') throw new Error(`配置 ${label}.enabled 需为布尔值`);
-    if (ids.has(id)) throw new Error(`配置 sources 存在重复 id: ${id}`);
+    if (typeof enabled !== 'boolean') throw new ConfigValidationError(`配置 ${label}.enabled 需为布尔值`, `${label}.enabled`);
+    if (ids.has(id)) throw new ConfigValidationError(`配置 sources 存在重复 id: ${id}`, `${label}.id`);
     ids.add(id);
     // baseUrl 尾斜杠不影响指向同一个 KB，比较前归一化。
     const endpoint = `${baseUrl.replace(/\/+$/, '')}\u0000${kbUri}`;
     if (endpoints.has(endpoint)) {
-      throw new Error(`配置 sources 存在重复 KB（baseUrl+kbUri）: ${baseUrl} ${kbUri}`);
+      throw new ConfigValidationError(`配置 sources 存在重复 KB（baseUrl+kbUri）: ${baseUrl} ${kbUri}`, `${label}.baseUrl`);
     }
     endpoints.add(endpoint);
     return { id, baseUrl, kbUri, project, scope, enabled };
@@ -177,11 +200,11 @@ export interface ResolvedMemoryTools {
 export function resolveMemoryTools(config: AppConfig): ResolvedMemoryTools {
   const rawFederation = config.federation;
   if (rawFederation !== undefined && !isPlainObject(rawFederation)) {
-    throw new Error('配置 federation 需为对象');
+    throw new ConfigValidationError('配置 federation 需为对象', 'federation');
   }
   const rawTools = config.memoryTools;
   if (rawTools !== undefined && !Array.isArray(rawTools)) {
-    throw new Error('配置 memoryTools 需为数组');
+    throw new ConfigValidationError('配置 memoryTools 需为数组', 'memoryTools');
   }
   const federation = (rawFederation ?? {}) as FederationConfig;
   const enabled = optionalBoolean(federation.enabled, 'federation.enabled') ?? DEFAULT_FEDERATION.enabled;
@@ -230,13 +253,13 @@ export function validateMemoryTools(
   const perToolLimitDefault = defaults.perToolLimit ?? DEFAULT_FEDERATION.perToolLimit;
   const timeoutDefault = defaults.timeoutMs ?? DEFAULT_FEDERATION.timeoutMs;
   // `memoryTools: null` 等类型错误不得静默当空数组；由 resolveMemoryTools 先行检查。
-  if (!Array.isArray(input)) throw new Error('配置 memoryTools 需为数组');
+  if (!Array.isArray(input)) throw new ConfigValidationError('配置 memoryTools 需为数组', 'memoryTools');
   const ids = new Set<string>();
   return input.map((raw, index) => {
     const label = `memoryTools[${index}]`;
-    if (!isPlainObject(raw)) throw new Error(`配置 ${label} 非法：应为对象`);
+    if (!isPlainObject(raw)) throw new ConfigValidationError(`配置 ${label} 非法：应为对象`, label);
     const id = requireString(raw.id, `${label}.id`);
-    if (ids.has(id)) throw new Error(`配置 memoryTools 存在重复 id: ${id}`);
+    if (ids.has(id)) throw new ConfigValidationError(`配置 memoryTools 存在重复 id: ${id}`, `${label}.id`);
     ids.add(id);
 
     const transport = memoryTransportOf(raw.transport, `${label}.transport`);
@@ -269,12 +292,12 @@ export function validateMemoryTools(
     if (url !== undefined) assertUrlHasNoCredentials(url, `${label}.url`);
 
     if (transport === 'http') {
-      if (url === undefined) throw new Error(`配置 ${label}.url 不能为空`);
-      if (command !== undefined) throw new Error(`配置 ${label} transport=http 时不能提供 command`);
-      if (raw.args !== undefined) throw new Error(`配置 ${label} transport=http 时不能提供 args`);
-      if (raw.env !== undefined) throw new Error(`配置 ${label} transport=http 时不能提供 env`);
+      if (url === undefined) throw new ConfigValidationError(`配置 ${label}.url 不能为空`, `${label}.url`);
+      if (command !== undefined) throw new ConfigValidationError(`配置 ${label} transport=http 时不能提供 command`, `${label}.command`);
+      if (raw.args !== undefined) throw new ConfigValidationError(`配置 ${label} transport=http 时不能提供 args`, `${label}.args`);
+      if (raw.env !== undefined) throw new ConfigValidationError(`配置 ${label} transport=http 时不能提供 env`, `${label}.env`);
       if (raw.tool !== undefined) {
-        throw new Error(`配置 ${label} transport=http 时不能提供 tool`);
+        throw new ConfigValidationError(`配置 ${label} transport=http 时不能提供 tool`, `${label}.tool`);
       }
       const normalized: MemoryToolConfig = {
         id,
@@ -296,13 +319,13 @@ export function validateMemoryTools(
 
     // transport === 'mcp'：url（streamable HTTP）与 command/args/env（stdio）二选一。
     if (url !== undefined && command !== undefined) {
-      throw new Error(`配置 ${label} transport=mcp 时不能同时提供 url 和 command`);
+      throw new ConfigValidationError(`配置 ${label} transport=mcp 时不能同时提供 url 和 command`, label);
     }
     if (url === undefined && command === undefined) {
-      throw new Error(`配置 ${label} transport=mcp 时需提供 url 或 command（二选一）`);
+      throw new ConfigValidationError(`配置 ${label} transport=mcp 时需提供 url 或 command（二选一）`, label);
     }
     if (scoreThreshold !== undefined) {
-      throw new Error(`配置 ${label} transport=mcp 时不能提供 scoreThreshold`);
+      throw new ConfigValidationError(`配置 ${label} transport=mcp 时不能提供 scoreThreshold`, `${label}.scoreThreshold`);
     }
     const tool = raw.tool === undefined ? DEFAULT_MEMORY_TOOL : requireString(raw.tool, `${label}.tool`);
     const args = optionalStringArray(raw.args, `${label}.args`);
@@ -345,14 +368,15 @@ export function resolveDefaultProject(
   // defaultProject 存在即必须是字符串；数字/null 等不得静默当作未设置。
   const rawDefault = config.defaultProject;
   if (rawDefault !== undefined && typeof rawDefault !== 'string') {
-    throw new Error('配置 defaultProject 需为字符串');
+    throw new ConfigValidationError('配置 defaultProject 需为字符串', 'defaultProject');
   }
   const explicit = typeof rawDefault === 'string' ? rawDefault.trim() : '';
   if (explicit) {
     if (!projectSources.some((source) => source.project === explicit)) {
       const available = projectSources.map((source) => source.project).join(', ');
-      throw new Error(
+      throw new ConfigValidationError(
         `配置 defaultProject='${explicit}' 不匹配任何 enabled project source（可用: ${available || '无'}）`,
+        'defaultProject',
       );
     }
     return { project: explicit };
@@ -369,7 +393,7 @@ export function resolveDefaultProject(
 
 function requireString(value: unknown, label: string): string {
   if (typeof value !== 'string' || value.trim() === '') {
-    throw new Error(`配置 ${label} 不能为空`);
+    throw new ConfigValidationError(`配置 ${label} 不能为空`, label);
   }
   return value.trim();
 }
@@ -385,7 +409,7 @@ function optionalTrimmedString(value: unknown, label: string): string | undefine
 
 function optionalBoolean(value: unknown, label: string): boolean | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'boolean') throw new Error(`配置 ${label} 需为布尔值`);
+  if (typeof value !== 'boolean') throw new ConfigValidationError(`配置 ${label} 需为布尔值`, label);
   return value;
 }
 
@@ -398,10 +422,10 @@ function optionalIntInRange(
 ): number {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value)) {
-    throw new Error(`配置 ${label} 需为 ${min}..${max} 的整数`);
+    throw new ConfigValidationError(`配置 ${label} 需为 ${min}..${max} 的整数`, label);
   }
   if (value < min || value > max) {
-    throw new Error(`配置 ${label} 需为 ${min}..${max} 的整数，实际: ${value}`);
+    throw new ConfigValidationError(`配置 ${label} 需为 ${min}..${max} 的整数，实际: ${value}`, label);
   }
   return value;
 }
@@ -409,7 +433,7 @@ function optionalIntInRange(
 function optionalIntAtLeast(value: unknown, label: string, min: number, fallback: number): number {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min) {
-    throw new Error(`配置 ${label} 需为 >= ${min} 的整数`);
+    throw new ConfigValidationError(`配置 ${label} 需为 >= ${min} 的整数`, label);
   }
   return value;
 }
@@ -417,7 +441,7 @@ function optionalIntAtLeast(value: unknown, label: string, min: number, fallback
 function optionalNumberInRange(value: unknown, label: string, min: number, max: number): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
-    throw new Error(`配置 ${label} 需为 ${min}..${max} 的数值`);
+    throw new ConfigValidationError(`配置 ${label} 需为 ${min}..${max} 的数值`, label);
   }
   return value;
 }
@@ -425,7 +449,7 @@ function optionalNumberInRange(value: unknown, label: string, min: number, max: 
 function optionalStringArray(value: unknown, label: string): string[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
-    throw new Error(`配置 ${label} 需为 string[]`);
+    throw new ConfigValidationError(`配置 ${label} 需为 string[]`, label);
   }
   return [...value];
 }
@@ -433,11 +457,11 @@ function optionalStringArray(value: unknown, label: string): string[] | undefine
 /** 环境变量 / 请求头映射：键非空、值为字符串（保留原值，不 trim）。 */
 function optionalStringRecord(value: unknown, label: string): Record<string, string> | undefined {
   if (value === undefined) return undefined;
-  if (!isPlainObject(value)) throw new Error(`配置 ${label} 需为字符串映射`);
+  if (!isPlainObject(value)) throw new ConfigValidationError(`配置 ${label} 需为字符串映射`, label);
   const out: Record<string, string> = {};
   for (const [key, item] of Object.entries(value)) {
     if (key.trim() === '' || typeof item !== 'string') {
-      throw new Error(`配置 ${label} 需为字符串映射`);
+      throw new ConfigValidationError(`配置 ${label} 需为字符串映射`, label);
     }
     out[key] = item;
   }
@@ -448,13 +472,13 @@ function optionalStringRecord(value: unknown, label: string): Record<string, str
 function optionalScopeMap(value: unknown, label: string): Record<string, string> | undefined {
   if (value === undefined) return undefined;
   const message = `配置 ${label} 需为 project→targetUri 的字符串映射`;
-  if (!isPlainObject(value)) throw new Error(message);
+  if (!isPlainObject(value)) throw new ConfigValidationError(message, label);
   const out: Record<string, string> = {};
   for (const [key, item] of Object.entries(value)) {
-    if (typeof item !== 'string') throw new Error(message);
+    if (typeof item !== 'string') throw new ConfigValidationError(message, label);
     const project = key.trim();
     const targetUri = item.trim();
-    if (project === '' || targetUri === '') throw new Error(message);
+    if (project === '' || targetUri === '') throw new ConfigValidationError(message, label);
     out[project] = targetUri;
   }
   return out;
@@ -475,15 +499,16 @@ function assertUrlHasNoCredentials(value: string, label: string): void {
   }
   if (parsed.username === '' && parsed.password === '') return;
   const redacted = `${parsed.protocol}//***@${parsed.host}${parsed.pathname}`;
-  throw new Error(
+  throw new ConfigValidationError(
     `配置 ${label} 不能包含 URL 凭据（userinfo），请改用 apiKeyEnv/环境变量鉴权：${redacted}`,
+    label,
   );
 }
 
 function memoryTransportOf(value: unknown, label: string): MemoryTransport {
   const transport = value === undefined ? 'http' : value;
   if (transport !== 'http' && transport !== 'mcp') {
-    throw new Error(`配置 ${label} 需为 http/mcp，实际: ${String(value)}`);
+    throw new ConfigValidationError(`配置 ${label} 需为 http/mcp，实际: ${String(value)}`, label);
   }
   return transport;
 }
@@ -508,6 +533,179 @@ export function ensureDataDir(): string {
   return dir;
 }
 
+/**
+ * `llm` 段整体校验（单一入口：默认值与用户配置都经过这里）。
+ * T2 只做「合法旧值能存能读 + reasoningEffort 值域」；key/模型目录属 T3。
+ */
+function validateLlmSection(llm: LlmConfig): LlmConfig {
+  const baseUrl = requireString(llm.baseUrl, 'llm.baseUrl');
+  // S7/S-1：凭据不得进日志/错误/配置文件（错误消息只给半脱敏 URL）。
+  assertUrlHasNoCredentials(baseUrl, 'llm.baseUrl');
+  if (llm.api !== 'chat-completions') {
+    throw new ConfigValidationError(
+      `配置 llm.api 需为 chat-completions（Phase 1 固定），实际: ${String(llm.api)}`,
+      'llm.api',
+    );
+  }
+  const model = requireString(llm.model, 'llm.model');
+  const apiKeyEnv = requireString(llm.apiKeyEnv, 'llm.apiKeyEnv');
+  const effort = llm.reasoningEffort ?? 'auto';
+  if (!(REASONING_EFFORTS as readonly string[]).includes(effort)) {
+    throw new ConfigValidationError(
+      `配置 llm.reasoningEffort 需为 ${REASONING_EFFORTS.join('/')} 之一，实际: ${String(effort)}`,
+      'llm.reasoningEffort',
+    );
+  }
+  return {
+    baseUrl,
+    api: 'chat-completions',
+    model,
+    apiKeyEnv,
+    reasoningEffort: effort as ReasoningEffort,
+  };
+}
+
+/** 有限数值校验（拒绝 NaN/Infinity/非数字/字符串数字）。 */
+function requireFiniteNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new ConfigValidationError(`配置 ${label} 需为有限数值，实际: ${String(value)}`, label);
+  }
+  return value;
+}
+
+function requireIntegerAtLeast(value: unknown, label: string, min: number): number {
+  const num = requireFiniteNumber(value, label);
+  if (!Number.isInteger(num) || num < min) {
+    throw new ConfigValidationError(`配置 ${label} 需为 >= ${min} 的整数，实际: ${String(value)}`, label);
+  }
+  return num;
+}
+
+function requireUnitInterval(value: unknown, label: string): number {
+  const num = requireFiniteNumber(value, label);
+  if (num < 0 || num > 1) {
+    throw new ConfigValidationError(`配置 ${label} 需在 [0,1] 区间，实际: ${String(value)}`, label);
+  }
+  return num;
+}
+
+function requireBooleanValue(value: unknown, label: string): boolean {
+  if (typeof value !== 'boolean') {
+    throw new ConfigValidationError(`配置 ${label} 需为布尔值，实际: ${String(value)}`, label);
+  }
+  return value;
+}
+
+const ANSWER_MODES = ['auto', 'fast', 'deep'] as const;
+const CITATION_CHECK_MODES = ['off', 'heuristic', 'strict'] as const;
+const ANSWERABILITY_MODES = ['off', 'heuristic'] as const;
+
+/**
+ * `openviking` 段整体校验（旧单源配置）：字段非空、baseUrl 不含凭据。
+ * 多源 `sources[]` 的校验在 `validateSources`（`resolveSources` 调用）。
+ */
+function validateOpenvikingSection(openviking: AppConfig['openviking']): AppConfig['openviking'] {
+  const baseUrl = requireString(openviking.baseUrl, 'openviking.baseUrl');
+  // S7：凭据不得进配置文件/日志（错误消息只给半脱敏 URL）。
+  assertUrlHasNoCredentials(baseUrl, 'openviking.baseUrl');
+  return {
+    baseUrl,
+    kbUri: requireString(openviking.kbUri, 'openviking.kbUri'),
+    project: requireString(openviking.project, 'openviking.project'),
+  };
+}
+
+/** `server` 段：host 非空、port 为 1..65535 整数（回环限制在 startService 判定）。 */
+function validateServerSection(server: AppConfig['server']): AppConfig['server'] {
+  const host = requireString(server.host, 'server.host');
+  const port = requireIntegerAtLeast(server.port, 'server.port', 1);
+  if (port > 65535) {
+    throw new ConfigValidationError(`配置 server.port 需在 1..65535，实际: ${String(server.port)}`, 'server.port');
+  }
+  return { host, port };
+}
+
+/** `gateway` 段：计数为整数、权重为 [0,1]（非法段不得“写盘成功但加载静默默认”）。 */
+function validateGatewaySection(gateway: GatewayConfig): GatewayConfig {
+  return {
+    topK: requireIntegerAtLeast(gateway.topK, 'gateway.topK', 1),
+    candidateLimit: requireIntegerAtLeast(gateway.candidateLimit, 'gateway.candidateLimit', 1),
+    maxPerDoc: requireIntegerAtLeast(gateway.maxPerDoc, 'gateway.maxPerDoc', 1),
+    docWeight: requireUnitInterval(gateway.docWeight, 'gateway.docWeight'),
+    lexWeight: requireUnitInterval(gateway.lexWeight, 'gateway.lexWeight'),
+    headingBonus: requireUnitInterval(gateway.headingBonus, 'gateway.headingBonus'),
+    bodyBonus: requireUnitInterval(gateway.bodyBonus, 'gateway.bodyBonus'),
+    existenceCoverage: requireUnitInterval(gateway.existenceCoverage, 'gateway.existenceCoverage'),
+    minLexical: requireUnitInterval(gateway.minLexical, 'gateway.minLexical'),
+    globalWeight: requireUnitInterval(gateway.globalWeight, 'gateway.globalWeight'),
+    globalQuota: requireIntegerAtLeast(gateway.globalQuota, 'gateway.globalQuota', 0),
+    sourceTimeoutMs: requireIntegerAtLeast(gateway.sourceTimeoutMs, 'gateway.sourceTimeoutMs', 1),
+  };
+}
+
+/** `answer` 段：枚举严格校验（避免 `citationCheck:'bogus'` 落进 strict 分支）+ 数值区间。 */
+function validateAnswerSection(answer: AnswerConfig): AnswerConfig {
+  const mode = answer.mode;
+  if (!(ANSWER_MODES as readonly string[]).includes(mode)) {
+    throw new ConfigValidationError(`配置 answer.mode 需为 ${ANSWER_MODES.join('/')} 之一，实际: ${String(mode)}`, 'answer.mode');
+  }
+  const citationCheck = answer.citationCheck;
+  if (!(CITATION_CHECK_MODES as readonly string[]).includes(citationCheck)) {
+    throw new ConfigValidationError(
+      `配置 answer.citationCheck 需为 ${CITATION_CHECK_MODES.join('/')} 之一，实际: ${String(citationCheck)}`,
+      'answer.citationCheck',
+    );
+  }
+  const answerability = answer.answerability;
+  if (!(ANSWERABILITY_MODES as readonly string[]).includes(answerability)) {
+    throw new ConfigValidationError(
+      `配置 answer.answerability 需为 ${ANSWERABILITY_MODES.join('/')} 之一，实际: ${String(answerability)}`,
+      'answer.answerability',
+    );
+  }
+  return {
+    ...answer,
+    mode,
+    citationCheck,
+    answerability,
+    candidateTopK: requireIntegerAtLeast(answer.candidateTopK, 'answer.candidateTopK', 1),
+    timeoutMs: requireIntegerAtLeast(answer.timeoutMs, 'answer.timeoutMs', 1),
+    verifyCitations: requireBooleanValue(answer.verifyCitations, 'answer.verifyCitations'),
+    multiHopPrompt: requireBooleanValue(answer.multiHopPrompt, 'answer.multiHopPrompt'),
+    citationMinSupport: requireUnitInterval(answer.citationMinSupport, 'answer.citationMinSupport'),
+    citationKeepSupport: requireUnitInterval(answer.citationKeepSupport, 'answer.citationKeepSupport'),
+    answerabilityMinLexical: requireFiniteNumber(answer.answerabilityMinLexical, 'answer.answerabilityMinLexical'),
+    answerabilityMinScore: requireFiniteNumber(answer.answerabilityMinScore, 'answer.answerabilityMinScore'),
+    sectionTextLimit: requireIntegerAtLeast(answer.sectionTextLimit, 'answer.sectionTextLimit', 0),
+    promptCharLimit: requireIntegerAtLeast(answer.promptCharLimit, 'answer.promptCharLimit', 0),
+    maxAnswerChars: requireIntegerAtLeast(answer.maxAnswerChars, 'answer.maxAnswerChars', 0),
+    budget: {
+      maxToolCalls: requireIntegerAtLeast(answer.budget?.maxToolCalls, 'answer.budget.maxToolCalls', 0),
+      maxSearchCalls: requireIntegerAtLeast(answer.budget?.maxSearchCalls, 'answer.budget.maxSearchCalls', 0),
+      maxExpandCalls: requireIntegerAtLeast(answer.budget?.maxExpandCalls, 'answer.budget.maxExpandCalls', 0),
+    },
+  };
+}
+
+/** 已知配置段必须是对象：`gateway: 5` 这类值不得被 spread 静默丢弃后“写入成功”。 */
+const SECTION_KEYS = ['openviking', 'server', 'gateway', 'llm', 'answer'] as const;
+
+function assertSectionObjects(input: Record<string, unknown>): void {
+  for (const key of SECTION_KEYS) {
+    const value = input[key];
+    if (value === undefined || value === null) continue;
+    if (!isPlainObject(value)) {
+      throw new ConfigValidationError(`配置 ${key} 需为对象`, key);
+    }
+  }
+  if (input.answer !== undefined && isPlainObject(input.answer)) {
+    const budget = (input.answer as Record<string, unknown>).budget;
+    if (budget !== undefined && budget !== null && !isPlainObject(budget)) {
+      throw new ConfigValidationError('配置 answer.budget 需为对象', 'answer.budget');
+    }
+  }
+}
+
 function mergeConfig(input: Partial<AppConfig>): AppConfig {
   const base = defaultConfig();
   const baseAnswer = base.answer ?? DEFAULT_ANSWER;
@@ -520,11 +718,11 @@ function mergeConfig(input: Partial<AppConfig>): AppConfig {
   mergedAnswer.citationCheck = input.answer?.citationCheck
     ?? (mergedAnswer.verifyCitations === true ? 'strict' : 'heuristic');
   return {
-    openviking: { ...base.openviking, ...(input.openviking ?? {}) },
-    server: { ...base.server, ...(input.server ?? {}) },
-    gateway: { ...base.gateway, ...(input.gateway ?? {}) },
-    llm: { ...(base.llm ?? DEFAULT_LLM), ...(input.llm ?? {}) },
-    answer: mergedAnswer,
+    openviking: validateOpenvikingSection({ ...base.openviking, ...(input.openviking ?? {}) }),
+    server: validateServerSection({ ...base.server, ...(input.server ?? {}) }),
+    gateway: validateGatewaySection({ ...base.gateway, ...(input.gateway ?? {}) }),
+    llm: validateLlmSection({ ...(base.llm ?? DEFAULT_LLM), ...(input.llm ?? {}) }),
+    answer: validateAnswerSection(mergedAnswer),
     // sources/defaultProject 缺省不落盘：保持旧配置语义（由 openviking 派生）；
     // 元素保持原样（含 null/非法 enabled），交给 resolveSources/validateSources fail fast。
     ...(Array.isArray(input.sources) ? { sources: [...input.sources] } : {}),
@@ -535,33 +733,55 @@ function mergeConfig(input: Partial<AppConfig>): AppConfig {
   };
 }
 
-export function loadConfig(file = configPath()): AppConfig {
-  if (!existsSync(file)) return defaultConfig();
-  const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<AppConfig>;
-  // 类型错误的 sources/defaultProject 不能先被 merge 静默丢弃：fail fast（设计 §2）。
-  if (raw.sources !== undefined && !Array.isArray(raw.sources)) {
-    throw new Error('配置 sources 需为数组');
+/**
+ * **唯一配置校验入口**：`loadConfig` 与 settings 写路径都调用它。
+ * `raw` 是 `JSON.parse` 结果或 patch 合并后的原始文档；返回完整有效配置（含默认值物化）。
+ * 失败抛 `ConfigValidationError`（message 与历史 `loadConfig` 逐字一致）。
+ */
+export function parseConfig(raw: unknown): AppConfig {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ConfigValidationError('配置需为 JSON 对象', '');
   }
-  if (raw.defaultProject !== undefined && typeof raw.defaultProject !== 'string') {
-    throw new Error('配置 defaultProject 需为字符串');
+  const input = raw as Partial<AppConfig>;
+  // 已知段必须是对象：否则 spread 会静默丢弃，导致“写入成功但加载回默认值”（审查 I-2）。
+  assertSectionObjects(raw as Record<string, unknown>);
+  // 类型错误的 sources/defaultProject 不能先被 merge 静默丢弃：fail fast（设计 §2）。
+  if (input.sources !== undefined && !Array.isArray(input.sources)) {
+    throw new ConfigValidationError('配置 sources 需为数组', 'sources');
+  }
+  if (input.defaultProject !== undefined && typeof input.defaultProject !== 'string') {
+    throw new ConfigValidationError('配置 defaultProject 需为字符串', 'defaultProject');
   }
   // memoryTools/federation 类型错误同样不能先被 merge 静默丢弃。
-  if (raw.memoryTools !== undefined && !Array.isArray(raw.memoryTools)) {
-    throw new Error('配置 memoryTools 需为数组');
+  if (input.memoryTools !== undefined && !Array.isArray(input.memoryTools)) {
+    throw new ConfigValidationError('配置 memoryTools 需为数组', 'memoryTools');
   }
-  if (raw.federation !== undefined && !isPlainObject(raw.federation)) {
-    throw new Error('配置 federation 需为对象');
+  if (input.federation !== undefined && !isPlainObject(input.federation)) {
+    throw new ConfigValidationError('配置 federation 需为对象', 'federation');
   }
-  const config = mergeConfig(raw);
+  const config = mergeConfig(input);
   // fail fast：非法 sources / defaultProject / memoryTools 在加载期报错，而不是等检索时静默空结果。
   resolveDefaultProject(config, resolveSources(config));
   resolveMemoryTools(config);
   return config;
 }
 
-export function saveConfig(config: AppConfig, file = configPath()): void {
-  ensureDataDir();
-  writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+export function loadConfig(file = configPath()): AppConfig {
+  if (!existsSync(file)) return defaultConfig();
+  const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  return parseConfig(raw);
+}
+
+/**
+ * 保存配置：**唯一写路径** = 备份（settings 服务负责）+ 同目录临时文件 + fsync + rename。
+ * `config.ts` 只保留原子写实现（不再有第二条 `writeFileSync` 路径）；目录由原子写自动创建。
+ */
+export function saveConfig(
+  config: AppConfig,
+  file = configPath(),
+  options: { fs?: FileOps; timers?: TimerApi } = {},
+): void {
+  writeConfigAtomic(file, serializeConfig(config), options);
 }
 
 /**

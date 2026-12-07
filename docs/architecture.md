@@ -162,6 +162,32 @@ M2 T1 起，服务装配只有一条路径：CLI `start` 与 `node dist/src/serv
 | `federation.maxRefs` / `perToolLimit` | 3 / 3 | `toolRefs` 总上限 / 每工具候选条数（1..10） |
 | `federation.timeoutMs` | 800 | 默认单源超时（50..10000，可被工具级 `timeoutMs` 覆盖） |
 | 工具级 `timeoutMs` / `quota` / `snippetChars` | 800 / =perToolLimit / 240 | 单个记忆工具的覆盖值（M1.3，§11.2） |
+| `llm.reasoningEffort` | `auto` | 默认思考强度（`auto/off/low/medium/high`，M2 T2；未知值加载/保存都拒绝） |
+
+#### 3.3.1 配置读写（M2 T2 Settings 服务）
+
+`src/settings/**` 是配置的唯一写入口；`src/config.ts` 只保留类型/默认值/校验（`parseConfig`）与原子写委托，
+不再存在第二条写路径（旧的 `writeFileSync` 已删除）。
+
+* **单一校验入口**：`loadConfig` 与 settings 写路径都调用 `parseConfig(raw)`，因此「能存不能读 / 能读不能存」不可能出现；
+  校验失败抛 `ConfigValidationError`（`message` 文本与历史一致，新增 `path` 字段给字段级错误）。
+* **双视图**：`SettingsSnapshot.raw` 是磁盘 JSON 原样（未知顶层/嵌套键全部保留），`config` 是完整校验后的有效配置；
+  写入 = `mergeDocument(raw, patch)`（对象递归合并、数组整体替换、`null` 删键）→ `parseConfig` → 原子写。
+* **备份**：写前生成同目录 `config.json.bak-<UTC yyyyMMddHHmmss>`（同秒冲突追加 `-2`…`-100`，绝不覆盖；
+  文件不存在时不造备份；不自动清理，`listBackups()` 只读暴露）。
+* **原子写**：同目录临时文件（`.tmp-config-<pid>-<8hex>`，`wx` + 0o600）→ write → **fsync** → rename 覆盖；
+  rename 对 `EPERM/EBUSY/EACCES` 重试 3 次（25/50/100ms）；失败只清理本次临时文件，目标文件与备份不变；
+  Windows 不做目录 fsync（实测 `EPERM`），启动时清扫「本前缀 + 死 pid」的残留临时文件。
+* **热应用事务**：`build(新配置) → beforePersist(伴随写，T3) → 备份 → 原子写 → 读回校验 → swap → dispose(旧组件)`；
+  落盘前任一步失败：配置不变、旧组件保留；落盘后失败：用**内存快照字节**原子回滚（优先于备份）并标注 `rolledBack`；
+  旧组件 dispose 失败/超时**不回滚**（新配置已生效），结果标注 `disposeTimedOut/disposeError`。
+  进程内 FIFO 串行 + `expectedDigest` 乐观锁；写前复核发现外部修改返回 `ECONFLICT`。引擎与业务无关
+  （`createHotApply<H>`），T3/T4 只提供句柄构造与释放。
+* **可观测**：`ApplySettingsResult.diff` 字段级、脱敏（`apiKey/secret/token` 等键、`memoryTools[*].{headers,env}.*`、
+  URL userinfo）、上限 50 条 + `truncated`；日志只打配置路径与已脱敏值。
+* **兼容**：旧 `config.json`（无 `llm.reasoningEffort`）加载为 `auto`；`initConfig` 语义不变（已存在不改、新文件显式写
+  `reasoningEffort: "auto"`）；`openviking/sources/defaultProject/gateway/answer/memoryTools/federation` 原样保留。
+  `reasoningEffort` 只是配置字段与校验，映射到 DSH/密钥存储/模型目录校验属 T3。
 
 ## 4. 数据模型
 
@@ -408,7 +434,17 @@ DSH 只允许输出一个 JSON 对象：
 ```text
 src/
 ├─ cli.ts                 # 内部维护命令入口（start 走 service.startService）
-├─ config.ts              # 数据目录、默认配置、读写
+├─ config.ts              # 数据目录、默认配置、默认值/校验（parseConfig）、原子写委托
+├─ settings/              # M2 T2：配置快照/校验/备份/原子写/热应用事务（唯一写入口）
+│  ├─ types.ts            #   快照/patch/diff/FileOps/TimerApi/句柄槽类型
+│  ├─ errors.ts           #   SettingsError（EINVALID/ECONFLICT/EBACKUP/EWRITE/EBUILD/EAPPLY/ERESTORE）
+│  ├─ config-store.ts     #   文档读取/备份/原子写/陈旧临时文件清扫/备份列表
+│  ├─ validate.ts         #   mergeDocument/findSecretFields/validateDocument/readConfigSnapshot
+│  ├─ diff.ts             #   字段级 diff + 脱敏 + 上限
+│  ├─ drain.ts            #   带超时的等待/释放
+│  ├─ hot-apply.ts        #   通用热应用事务引擎（build→beforeSwap→swap→dispose）
+│  ├─ service.ts          #   createSettingsService（唯一配置所有者；T3/T4 复用）
+│  └─ index.ts            #   稳定导出面
 ├─ types.ts               # 对外类型与接口
 ├─ gateway.ts             # 候选召回 → rankSections → 指针
 ├─ federation.ts          # M1.3：Federation 合并 + FederatedGateway 外层 wrapper（默认关闭）
