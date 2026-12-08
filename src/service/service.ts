@@ -2,8 +2,9 @@
  * 单进程服务组装：config → 单实例锁 → 运行时 DSH profile → 密钥注入 → IndexStore → Gateway（含单层联邦）
  * → AnswerService（DSH 懒启动，这里不 boot）→ Settings 服务（热应用）→ HTTP server → listen。
  *
- * 这是 T1 之后**唯一**的服务装配路径：CLI `start` 与 `src/server/main.ts` 都调用它，
- * 不存在第二套 bootstrap；T3 起"启动"与"热应用"共用 `assembleComponents()`（同一条构造路径）。
+ * 这是**唯一**的服务装配路径：服务入口 `src/server/main.ts`（`npm run serve`）调用它；
+ * T7 已删除 CLI `start`，不存在第二个启动入口。T3 起"启动"与"热应用"共用 `assembleComponents()`
+ * （同一条构造路径）。
  *
  * `close()` 幂等、不抛，顺序（F-1/I-7）：HTTP（停止接收新请求并等在途请求）→ settings（拒绝新事务 +
  * 等待队列中/在途事务结束）→ answer/DSH → IndexStore → memoryTools → 锁 → 撤销 env 里的密钥注入。
@@ -207,7 +208,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       config = loadConfig(configPath);
     } catch (err) {
       throw new ServiceStartError(
-        `服务启动失败：配置无法加载（${configPath}）。原因：${messageOf(err)}。请检查 config.json，或用 synaptex init 重建默认配置。`,
+        `服务启动失败：配置无法加载（${configPath}）。原因：${messageOf(err)}。请检查 config.json，或删除 config.json 后由内置默认配置重建（管理页保存会重新写入）。`,
         { code: 'ECONFIG', cause: err },
       );
     }

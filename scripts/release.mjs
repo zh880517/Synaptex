@@ -796,9 +796,9 @@ function renderPlan(ctx, exitCode) {
   lines.push('     再次确认打包清单（只读，不产 tgz）');
   lines.push('  4. npm pack --pack-destination .tmp/release-pack');
   lines.push('     产出本地 tgz 供安装冒烟（写入 <repo>/.tmp/，不入库）');
-  lines.push('  5. 干净目录安装 + synaptex check（plan §6.3）');
-  lines.push('     新机器/临时目录 npm install <tgz>（或 npm i -g @synaptex/cli）后跑 synaptex check；' +
-    '真实 KB 的 check 需 live OpenViking，属发布前人工门禁');
+  lines.push('  5. 干净目录安装 + 服务入口冒烟（plan §6.3）');
+  lines.push('     新机器/临时目录安装 tgz（维护者操作；T7 起包内无用户 bin，不做全局安装）后跑' +
+    ' node dist/src/server/main.js 并检查 /health 200；真实 KB 冒烟需 live OpenViking，属发布前人工门禁');
   lines.push('  6. npm publish --dry-run --registry <内网 registry>');
   lines.push('     人工：需要内网 registry 地址与凭据（仓库未配置；403/OTP 由人处理）');
   lines.push('  7. npm publish --registry <内网 registry>');

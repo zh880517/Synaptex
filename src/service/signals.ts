@@ -1,5 +1,5 @@
 /**
- * 入口共享的优雅退出等待（CLI `start` 与 `src/server/main.ts` 复用）。
+ * 入口共享的优雅退出等待（服务入口 `src/server/main.ts` 使用；T7 已删除 CLI `start`）。
  *
  * 首次 SIGINT/SIGTERM → 打印一行 → 移除两个监听器 → await close() → resolve(0)。
  * close 由调用方保证幂等且不抛（`startService().close()` 逐段容错）。

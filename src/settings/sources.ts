@@ -292,7 +292,7 @@ function indexShapeChanged(previous: AppConfig, next: AppConfig): boolean {
 function describeIndexError(error: unknown): string {
   const message = sanitizeText(messageOf(error));
   if (/SQLITE_BUSY|database is locked/i.test(message)) {
-    return '索引数据库被其它进程占用（SQLITE_BUSY）。请稍后重试；重建期间不要并行运行 `synaptex index`。';
+    return '索引数据库被其它进程占用（SQLITE_BUSY）。请稍后重试；重建期间不要并行触发索引重建（管理页「重建索引」或内部 `node dist/src/cli.js index`）。';
   }
   return message;
 }

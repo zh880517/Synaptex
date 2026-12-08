@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { dataDir, defaultConfig, ensureDataDir, initConfig, loadConfig, resolveSources } from './config.js';
+import { dataDir, defaultConfig, ensureDataDir, loadConfig, resolveSources } from './config.js';
 import { runMcpStdio } from './mcp.js';
 import { checkDsh } from './dsh/boot.js';
 import { prepareDshRuntime } from './settings/llm-profile.js';
@@ -12,10 +12,7 @@ import {
   logFederationBanner,
   openIndex,
   resolveGatewayScope,
-  startService,
-  waitForShutdownSignals,
 } from './service/index.js';
-import type { ServiceHandle } from './service/index.js';
 import { isMultiSourceRun, rebuildIndexForSources } from './index/build.js';
 import { IndexStore } from './index/store.js';
 import { closeMemoryTools, createMemoryTools } from './sources/index.js';
@@ -23,20 +20,17 @@ import type {
   AnswerMode,
   AppConfig,
   SearchContext,
-  SearchResponse,
   SourceScope,
 } from './types.js';
 
-const USAGE = `用法: synaptex <命令> [参数...]
+const USAGE = `用法: node dist/src/cli.js <命令> [参数...]
+（内部维护入口，非用户产品面；用户入口见托盘宿主 / Web 控制台 / POST /mcp）
 
 命令:
-  init               初始化配置文件（已存在则不改动）
   index              从 OpenViking 增量构建/刷新本地章节索引
-  start              启动本地 HTTP 检索服务
-  mcp                以 stdio MCP server 运行（供 Agent 接入）
   search <query...>  检索知识库并以 JSON 输出（--project <p>，--scopes project,global，--federation|--no-federation）
   answer <query...>  生成最小关键点答案（--mode fast|deep|auto，--top-k N，--project <p>，--scopes project,global）
-  check              检查 OpenViking、索引与检索网关
+  mcp                以 stdio MCP server 运行（internal compatibility only）
   dsh-check          启动/释放内嵌 DSH 最小核心并列出关键服务`;
 
 function errorMessage(err: unknown): string {
@@ -79,13 +73,6 @@ function toSearchContext(
     ...(scopes === undefined ? {} : { scopes }),
     ...(federation === undefined ? {} : { federation }),
   };
-}
-
-function commandInit(): number {
-  const { created, path: file } = initConfig();
-  console.log(`配置路径: ${file}`);
-  console.log(`状态: ${created ? '已新建默认配置' : '已存在，未改动'}`);
-  return 0;
 }
 
 async function commandIndex(): Promise<number> {
@@ -168,22 +155,6 @@ async function commandIndex(): Promise<number> {
   }
 }
 
-async function commandStart(): Promise<number> {
-  // 唯一装配路径：与 `node dist/src/server/main.js` 共用 startService（无第二套 bootstrap）。
-  let service: ServiceHandle;
-  try {
-    service = await startService({
-      info: (message) => console.log(message),
-      error: (message) => console.error(message),
-    });
-  } catch (err) {
-    console.error(errorMessage(err));
-    return 1;
-  }
-  console.log('按 Ctrl+C 停止');
-  return waitForShutdownSignals(service.close, { info: (message) => console.log(message) });
-}
-
 /**
  * 准备运行时 DSH profile（渲染 + `Config()` 校验）：CLI `answer`/`mcp`/`dsh-check` 与 `startService`
  * 共用同一事实源（I-6：不再回落到包内 profile）。`llm` 缺省时用内置默认配置兜底。
@@ -238,7 +209,7 @@ async function commandSearch(args: string[]): Promise<number> {
   const query = words.join(' ').trim();
   if (!query) {
     console.error(
-      '用法: synaptex search <query...> [--project <p>] [--scopes project,global] [--federation|--no-federation]',
+      '用法: node dist/src/cli.js search <query...> [--project <p>] [--scopes project,global] [--federation|--no-federation]',
     );
     return 2;
   }
@@ -310,7 +281,7 @@ async function commandAnswer(args: string[]): Promise<number> {
   const query = words.join(' ').trim();
   if (!query) {
     console.error(
-      '用法: synaptex answer <query...> [--mode fast|deep|auto] [--top-k N] [--project <p>] [--scopes project,global]',
+      '用法: node dist/src/cli.js answer <query...> [--mode fast|deep|auto] [--top-k N] [--project <p>] [--scopes project,global]',
     );
     return 2;
   }
@@ -319,7 +290,7 @@ async function commandAnswer(args: string[]): Promise<number> {
   const scope = resolveGatewayScope(config);
   const store = openIndex(dataDir());
   if (!store) {
-    console.error('没有章节索引，请先运行 synaptex index');
+    console.error('没有章节索引，请先重建索引（/settings 或 POST /api/index/rebuild）');
     return 1;
   }
   const gateway = buildGateway(config, scope, store);
@@ -358,7 +329,7 @@ async function commandMcp(): Promise<number> {
   const scope = resolveGatewayScope(config);
   const store = openIndex(dataDir());
   if (!store) {
-    console.error('没有章节索引，请先运行 synaptex index');
+    console.error('没有章节索引，请先重建索引（/settings 或 POST /api/index/rebuild）');
     return 1;
   }
   const bareGateway = buildGateway(config, scope, store);
@@ -405,69 +376,6 @@ async function commandMcp(): Promise<number> {
   }
 }
 
-async function commandCheck(): Promise<number> {
-  const config = loadConfig();
-  const scope = resolveGatewayScope(config);
-  const base = config.openviking.baseUrl.replace(/\/+$/, '');
-
-  let healthOk = false;
-  let healthError: string | undefined;
-  let healthStatus: string | undefined;
-  try {
-    const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
-    if (res.ok) {
-      healthOk = true;
-      const text = await res.text();
-      try {
-        const json = JSON.parse(text) as { status?: unknown };
-        if (typeof json.status === 'string') healthStatus = json.status;
-      } catch {
-        // 非 JSON 响应也算健康，只是不展示 status
-      }
-    } else {
-      healthError = `HTTP ${res.status}`;
-    }
-  } catch (err) {
-    healthError = errorMessage(err);
-  }
-  const healthDetail = healthOk
-    ? `ok${healthStatus ? ` (status=${healthStatus})` : ''}`
-    : `失败${healthError ? `: ${healthError}` : ''}`;
-  console.log(`OpenViking 健康检查: ${healthDetail} (${base}/health)`);
-
-  const store = openIndex(dataDir());
-  if (store) {
-    const counts = store.counts();
-    console.log(`索引: ${counts.documents} documents / ${counts.sections} sections`);
-  } else {
-    console.log(`索引: 未构建（将实时查 OpenViking）；可先运行 synaptex index`);
-  }
-
-  let response: SearchResponse | undefined;
-  let gatewayError: string | undefined;
-  try {
-    response = await buildGateway(config, scope, store).search('技能施法主链路');
-  } catch (err) {
-    gatewayError = errorMessage(err);
-  } finally {
-    store?.close();
-  }
-
-  if (!response) {
-    console.log(`Gateway 检索: 失败: ${gatewayError ?? 'unknown error'}`);
-    return 1;
-  }
-  console.log(
-    `Gateway 检索: degraded=${response.degraded} results=${response.results.length} latency=${response.latencyMs}ms`,
-  );
-  if (response.error) console.log(`Gateway 错误: ${response.error}`);
-
-  if (!healthOk) return 1;
-  if (response.degraded) return 1;
-  console.log('检查通过');
-  return 0;
-}
-
 async function commandDshCheck(): Promise<number> {
   const config = loadConfig();
   // I-6：显式用运行时渲染的 profile（与 startService 同一事实源），不再用包内 profile。
@@ -504,20 +412,14 @@ async function commandDshCheck(): Promise<number> {
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   switch (command) {
-    case 'init':
-      return commandInit();
     case 'index':
       return await commandIndex();
-    case 'start':
-      return await commandStart();
     case 'mcp':
       return await commandMcp();
     case 'search':
       return await commandSearch(rest);
     case 'answer':
       return await commandAnswer(rest);
-    case 'check':
-      return await commandCheck();
     case 'dsh-check':
       return await commandDshCheck();
     case undefined:

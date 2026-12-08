@@ -61,7 +61,7 @@ flowchart LR
 
 | 层 | 组件 | 职责 |
 | :--- | :--- | :--- |
-| 接入 | `src/cli.ts`、`src/http.ts`、`src/mcp.ts` | 命令、HTTP、MCP stdio；组装核心对象 |
+| 接入 | `src/cli.ts`（内部维护命令）、`src/server/`（HTTP）、`src/mcp.ts`（MCP 工具与 stdio） | 命令、HTTP、MCP stdio；组装核心对象 |
 | 检索 | `src/gateway.ts`、`src/kb/section.ts` | OpenViking 候选 → section 重排 → 指针 |
 | 索引 | `src/index/build.ts`、`src/index/store.ts` | KB 增量同步、章节索引、检索日志、反馈 |
 | 来源 | `src/kb/openviking.ts` | `find` / `fs/ls` / `content/read` |
@@ -70,30 +70,51 @@ flowchart LR
 
 ## 3. 运行形态
 
-> 目标形态（M2，设计草案）：Windows 常驻托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**不再提供面向用户的 CLI**；详见 [web-console-design.md](web-console-design.md)。以下 §3.1~§3.2 为当前过渡实现。
+> 目标形态（M2）：Windows 常驻托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**不提供面向用户的 CLI**；详见 [web-console-design.md](web-console-design.md)。现状：T5 已落地 Web 控制台与 HTTP API、T6 已落地 `/mcp`、T7 已落地用户面退出（包内无 `bin`、无用户 CLI），仅托盘宿主（T8）待交付；§3.1 为当前用户面/内部面清单。
 > 进程模型：HTTP/MCP/控制台与内嵌 DSH 在**同一 Node 进程**内；DSH 由 `src/dsh/boot.ts` 进程内 boot，检索/答案通过 `AnswerService`/`DshAnswerer` 接口调用，**不 spawn 独立 DSH 进程**；M2 托盘宿主只启动/守护这一个服务进程。
 > 实现原则：M2 允许重构现有 CLI-first 实现，**禁止最小改动打补丁**（详见 [web-console-design.md](web-console-design.md) §10）；行为兼容通过 API/MCP/配置/索引契约测试锁定。
 
-### 3.1 当前过渡入口（CLI，M2 将移除）
+### 3.1 用户面与内部面（M2 T7，2026-12-08）
 
-| 命令 | 作用 |
+**用户面**（面向使用者；不得在任何用户文档里写成裸命令）：
+
+| 入口 | 形态 / 落点 |
 | :--- | :--- |
-| `synaptex init` | 创建默认 `config.json`（已存在不改） |
-| `synaptex index` | 从 OpenViking 全量/增量刷新 `index.db` |
-| `synaptex search <query>` | 检索并输出 section 指针 JSON；`--project <p>`、`--scopes project,global` |
-| `synaptex answer <query>` | 生成最小答案；`--mode fast\|deep\|auto`、`--top-k N`、`--project <p>`、`--scopes project,global` |
-| `synaptex start` | 启动本地 HTTP 服务 |
-| `synaptex mcp` | 以 stdio MCP server 运行 |
-| `synaptex check` | OpenViking / 索引 / Gateway 自检 |
-| `synaptex dsh-check` | 启动/释放内嵌 DSH，检查关键服务 |
+| 托盘宿主 | T8 交付：启动/守护本服务（单实例、自启、退出、崩溃重启），双击即启、无需终端 |
+| Web 控制台 | `GET /`（检索页）、`GET /settings`（管理：LLM / OpenViking 源 / 索引 / 状态）、`GET /sessions`（占位） |
+| MCP | `POST /mcp`（Streamable HTTP，无状态 + JSON 响应，§18） |
+| 健康检查 | `GET /health` |
+
+**内部维护面**（开发者 / 维护者；非用户入口）：
+
+| 入口 | 形态 |
+| :--- | :--- |
+| 服务入口（**唯一**） | `src/server/main.ts` → `node dist/src/server/main.js`（`npm run serve`）。T7 已删除 CLI `start`，不存在第二个启动入口 |
+| 内部命令 | `node dist/src/cli.js {index,search,answer,mcp,dsh-check}`；`package.json` 无 `bin`，`dist/src/cli.js` 仅为内部产物（`scripts/release.mjs` 的打包断言仍要求它存在） |
+| 门禁 / 发布脚本 | `scripts/release.mjs`（`npm run release:check`）、`scripts/cli-probe.mjs`（`npm run probe:cli`）、`npm run build/test/serve` |
+
+**命令迁移表（8 → 5）**：
+
+| 旧命令 | 处置 | 替代 |
+| :--- | :--- | :--- |
+| `synaptex init` | **删除** | 首次运行/缺 `config.json` 时用内置默认配置；管理页保存写回 |
+| `synaptex index` | 降为内部 | 页面「重建索引」（`POST /api/index/rebuild`）；内部 `node dist/src/cli.js index` |
+| `synaptex start` | **删除** | `npm run serve`（`node dist/src/server/main.js`）；T8 起由托盘宿主启动 |
+| `synaptex search` | 降为内部 | `POST /api/search` / `GET /` 检索页；内部命令保留 |
+| `synaptex answer` | 降为内部 | `POST /api/answer`；内部命令保留（需 LLM key） |
+| `synaptex mcp` | 降为内部 | `POST /mcp`（Streamable HTTP，§18）；stdio 仅内部兼容 |
+| `synaptex check` | **删除** | `/settings` 概览 + `POST /api/settings/sources/test` + `POST /api/search` 抽检 |
+| `synaptex dsh-check` | 降为内部 | 内部命令保留（DSH 自检） |
+
+详见 §19。
 
 ### 3.2 服务启动与关闭
 
-> 目标形态由托盘宿主启动/守护本服务（单实例、自启、退出、崩溃重启），见设计 §2.2；当前仍由 `synaptex start` 手动启动。
+> 目标形态由托盘宿主启动/守护本服务（单实例、自启、退出、崩溃重启），见设计 §2.2；当前由开发者 `npm run serve`（`node dist/src/server/main.js`）手动启动，T8 起由托盘宿主启动。
 
 ```mermaid
 flowchart LR
-    S["synaptex start"] --> C["loadConfig()"]
+    S["node dist/src/server/main.js<br/>(npm run serve)"] --> C["loadConfig()"]
     C --> I["打开 index.db（如存在）"]
     I --> G["构建 Gateway"]
     G --> A{"LLM key 存在？"}
@@ -109,7 +130,7 @@ flowchart LR
 
 #### 3.2.1 M2 T1 装配结构（唯一装配路径）
 
-M2 T1 起，服务装配只有一条路径：CLI `start` 与 `node dist/src/server/main.js` 都调用同一个 `startService`，不存在第二套 bootstrap。
+**服务入口唯一**：`node dist/src/server/main.js`（`npm run serve`）调用 `startService`；T7 已删除 CLI `start`，不存在第二个启动入口，也不存在「两个入口共用装配」的命题。
 
 * `src/service/`：`startService(options)` 依次装配 config → 单实例锁 → 运行时 DSH profile → 密钥注入（M2 T3）→ IndexStore → Gateway（含单层联邦）→ AnswerService（内嵌 DSH 懒启动，启动阶段不 boot）→ Settings 服务（热应用）→ HTTP server → listen，返回 `{ url, host, port, dataDir, server, settings, llm, close() }`。
 * 启动与热应用共用 `assembleComponents()`（`src/service/assemble.ts`）这一条构造路径：不存在「启动一套、热应用另一套」。
@@ -213,7 +234,7 @@ M2 T1 起，服务装配只有一条路径：CLI `start` 与 `node dist/src/serv
 
 ```mermaid
 flowchart TD
-    S["synaptex index"] --> L["OpenViking fs/ls 递归列文件<br/>过滤目录、非 .md、.abstract/.overview"]
+    S["POST /api/index/rebuild<br/>(页面「重建索引」/ 内部 cli index)"] --> L["OpenViking fs/ls 递归列文件<br/>过滤目录、非 .md、.abstract/.overview"]
     L --> W["并发 4 个 worker"]
     W --> Q{"已有文档且 modTime + size 未变？"}
     Q -->|是| Skip["跳过（不读正文）"]
@@ -433,7 +454,7 @@ DSH 只允许输出一个 JSON 对象：
 
 ### 7.2 MCP 工具（stdio 与 `POST /mcp` 共用同一工厂）
 
-> 工具定义的唯一来源是 `src/mcp.ts` 的 `createMcpServer()`：stdio（`synaptex mcp`）与 HTTP `POST /mcp`（§18）共用，schema 与文案逐字一致；下表是两个入口共同的工具面。
+> 工具定义的唯一来源是 `src/mcp.ts` 的 `createMcpServer()`：stdio（内部 `node dist/src/cli.js mcp`，非用户入口）与 HTTP `POST /mcp`（§18）共用，schema 与文案逐字一致；下表是两个入口共同的工具面。
 
 | 工具 | 输入 | 输出 |
 | :--- | :--- | :--- |
@@ -558,7 +579,7 @@ codegraph explore "answer service fallback"
 * `validateSources`：id 唯一；`(baseUrl,kbUri)` 唯一（baseUrl 去尾斜杠后比较）；id/baseUrl/kbUri/project 非空；scope 枚举；`enabled` 缺省 `true`、非布尔抛错；**baseUrl 禁止 userinfo 凭据**（T4 闭合 F-6，见 §16.2）（`src/config.ts:153-183`）。
 * `resolveDefaultProject`：显式 `defaultProject` → 旧 `openviking.project`（仅当匹配 enabled project source）→ 首个 enabled project source；显式值不匹配任何 enabled project source 抛错；只有 global source 时返回 `undefined` + warning（`src/config.ts:366-395`）。`loadConfig` 在加载期执行它做 fail fast（`src/config.ts:790-794`）。
 * 非法 shape（`sources` 非数组、`defaultProject` 非字符串）在 merge 前抛错（`src/config.ts:771-777`）；`enabled:null` 等元素级非法值由 `validateSources` 抛错（`src/config.ts:167-169`）。
-* `synaptex init` 仍只写 `openviking`（`src/config.ts:817-827`）；用户添加 `sources` 后旧字段作为兼容/缺省。
+* 默认配置（首次运行、无 `config.json` 时使用）仍只写 `openviking`（`src/config.ts:817-827`）；用户添加 `sources` 后旧字段作为兼容/缺省。
 
 Gateway 构造时 `client` 与 `sources` 严格二选一：都给、都不给、`sources: []` 均抛错（`src/gateway.ts:70-88`）；运行期 `KbSource` 结构见 `src/types.ts:28-34`。
 
@@ -617,10 +638,10 @@ Answer（`src/answer/`）：
 
 * 旧配置（无 `sources`）：派生单 `default` project source；旧 CLI/HTTP/MCP 调用不带 project/scopes 时按默认项目 + project/global 检索；单 source 响应与 M1.1 逐字一致（旧 125 例零回归 + 新增精确断言）。
 * 旧 `index.db`：首次打开自动补列/索引，旧文档 `source_id='default'`、`project=''`，旧 `retrieval_log` 行 `project/scopes_json` 为 NULL；重复打开幂等（A 审查用真实 `user_version=0` 旧库独立验证）。
-* 真实旧库迁移（2026-12-06 已做）：真实 `user_version=0` 旧库（197 docs / 2252 sections、无 `source_id` 列）在 `synaptex start` 启动时自动迁移到 `user_version=2`；迁移后 197/2252 计数不变、197 篇全部 `source_id='default'`/`project=''`，`retrieval_log` 新增请求行，未手工重建索引（取证细节与数字随历史产物移除，结论保留在 git 历史）。
-* 首次升级后运行 `synaptex index` 可能打印 `清理未配置 source: 删除 N 文档`（旧库中已不在配置里的 source 文档被 prune，属数据迁移事件）。
+* 真实旧库迁移（2026-12-06 已做）：真实 `user_version=0` 旧库（197 docs / 2252 sections、无 `source_id` 列）在服务启动（当时为 `synaptex start`，T7 后为 `npm run serve`）时自动迁移到 `user_version=2`；迁移后 197/2252 计数不变、197 篇全部 `source_id='default'`/`project=''`，`retrieval_log` 新增请求行，未手工重建索引（取证细节与数字随历史产物移除，结论保留在 git 历史）。
+* 首次升级后重建索引（页面「重建索引」或内部 `node dist/src/cli.js index`）可能打印 `清理未配置 source: 删除 N 文档`（旧库中已不在配置里的 source 文档被 prune，属数据迁移事件）。
 * 单 source 逐字不变只对旧 project source 成立：单显式 global source 会乘 `globalWeight`（见 §10.6）。
-* `synaptex init` 不写 `sources/defaultProject`。
+* 默认配置不写 `sources`/`defaultProject`。
 
 ### 10.6 已知限制与待办
 
@@ -633,7 +654,7 @@ Answer（`src/answer/`）：
 | 单 global source 权重 | 单显式 global source 也乘 `globalWeight=0.9`；因此“单 source 逐字不变”只对旧 project source 成立（B 报告 §3.5、B 审查 P7） |
 | 配置兼容边缘 | 旧配置 `openviking.project=''` 现在会在派生/校验时报错（M1.1 不报；默认配置与仓库示例无此形态，A 审查 M5） |
 | `AnswerResult` 字段 | 不携带 `partial` 标志（也不携带 `sources`）；但 `partial:true + error` 时透传 `error`——弃权、空结果、fast/deep 正常结果路径同样透传，`degraded`/`abstain` 语义不变（C 审查 SF-2 已修，task-9；`tests/answer.test.ts` 锁定） |
-| 多 source 诊断面 | `synaptex start` 横幅与 `/health` 仍只报旧 `openviking` 字段，`/api/config` 不含 `defaultProject`（C 审查 N-6，nit；单 source 旧 JSON 不变） |
+| 多 source 诊断面 | 服务启动横幅与 `/health` 仍只报旧 `openviking` 字段，`/api/config` 不含 `defaultProject`（C 审查 N-6，nit；单 source 旧 JSON 不变） |
 | 超时 | 只 `Promise.race` 忽略结果，不 abort 底层 HTTP 请求（B 审查 M-2） |
 | `sources` 语义 | partial/degraded 时 `sources` 含失败 source（“尝试过”而非“成功”） |
 | disabled source | 索引保留 disabled source 的文档不 prune；`/api/index/status` 的 `sources` 计数含这些文档（A 审查 I2、C 报告 §3.1） |
@@ -674,7 +695,7 @@ Answer（`src/answer/`）：
 | `src/config.ts:543-563` | `loadConfig` 加载期 fail fast（非法 `memoryTools`/`federation` 直接报错，不返回半成品） |
 | `src/config.ts:273-274,474-486` | **URL 凭据拒绝（S-1）**：http/mcp 的 `url` 含 userinfo（`new URL(url).username/password` 非空）一律 fail fast，`loadConfig`/`resolveMemoryTools` 同源生效；错误消息只给半脱敏 URL（`http://***@host/path`），不回显用户名/密码；非法格式 URL 不在此拦截，由运行期适配器给稳定脱敏错误 |
 
-`synaptex init` 不写任何新字段；旧配置（无 `memoryTools/federation`）行为不变。
+`config.json` 默认配置（无文件时使用内置默认值）与管理页保存都不写任何新字段；旧配置（无 `memoryTools/federation`）行为不变。
 
 ### 11.3 开关优先级（三层，默认关闭）
 
@@ -744,7 +765,7 @@ CLI search ────────────┘        │
 | `src/sources/index.ts:127-136` | `closeMemoryTools`：逐个 `close?.()`（`Promise.allSettled`），幂等、单源失败不抛 |
 | `src/sources/index.ts:142-158` | `buildFederatedGateway`：`tools.length===0` 返回裸 gateway，否则包 `FederatedGateway` |
 
-MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutdown、`synaptex search` 的 `finally` 中关闭；HTTP server `close` 事件也会触发关闭（幂等）。
+MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（内部 `node dist/src/cli.js mcp`）的 shutdown、内部 `search` 的 `finally` 中关闭；HTTP server `close` 事件也会触发关闭（幂等）。
 
 ### 11.7 接口接线（关闭态逐字兼容）
 
@@ -788,10 +809,10 @@ MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutd
 
 ## 13. 打包与安装
 
-* 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。
-* 包体积：`npm pack` 实测 **61 项 / 约 137KB 压缩 / 约 538KB 未压缩**（2026-12-07；M1.4 收口时为 79 项 / 约 152KB / 约 632KB，实验模块移除后减少约 18 项）。
-* 安装形态：开发用 `npm ci` + `npm run build`；发布形态 `npm install -g <tgz 或内网 registry 包>`。安装/升级/回滚/发布步骤见 README 对应章节。
-* 安装冒烟（2026-12-07，本机 Node 26）：干净目录 `npm install <tgz>`（离线 `--offline` 因缓存无 rc 依赖失败、联网成功，490 packages）→ 包内 `dist/src/cli.js` 存在、`node_modules/.bin/synaptex` 链接成功、`--help` 打印用法（当前 exit 2）、`SYNAPTEX_HOME=<dir> init` exit 0、`SYNAPTEX_HOME=<真实索引导出> check` exit 0（真实 OpenViking：197 docs / 2252 sections、`degraded=false results=5`）。Node 24 本机未验证（CI 待首跑）。
+* 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
+* 包体积：`npm pack` 实测 **154 项 / 273131 B**（2026-12-08；T7 删 3 个命令后 `dist/src/cli.js` 变小、README 重写后回增。此前 2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩，M1.4 收口时为 79 项）。
+* 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`；发布形态由部署方按发布流程安装 tgz（本仓库不执行全局安装）。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 对应章节。
+* 安装冒烟（T7 起，CI）：干净目录安装 tgz → 断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、**无** `node_modules/.bin/synaptex` → 启动服务入口 → 轮询 `/health` 200 → SIGTERM 后退出码 0 → 端口可重绑。本地等价验证由 `tests/server-entry.test.ts` 覆盖（真实 spawn 服务入口 + `/health` 200）。
 * **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查脚本见 §14.4。
 
 ## 14. M1.4 发布、可观测性与升级（2026-12-07）
@@ -837,14 +858,14 @@ MCP 连接/子进程在 `synaptex start` 的 shutdown、`synaptex mcp` 的 shutd
 * **命名**：同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`（如 `index.db.bak-20261207112359`；UTC，定宽，字典序=时间序）；同秒冲突用 `COPYFILE_EXCL` 触发 EEXIST 后追加 `-2`、`-3`…（上限 100，绝不覆盖既有备份）。
 * **WAL 处理**：WAL 库先 `PRAGMA wal_checkpoint(TRUNCATE)` 把已提交页写回主文件并清空 WAL，再只复制主文件 → 备份是自洽单文件（不复制易失的 `-wal`/`-shm`）。checkpoint `busy != 0` 时**不复制、直接抛错**（宁可不启动也不产出缺数据备份）。
 * **失败策略**：备份失败（复制异常 / 命名 100 次冲突 / checkpoint busy）→ 构造抛错，不执行任何迁移写入；迁移事务失败 → 关句柄、**保留备份**，错误消息追加“（迁移前备份保留在 <path>）”。
-* **回滚**：人工步骤（README「回滚」）：停服务 → 把备份复制回 `index.db` → 删除 `index.db-wal`/`-shm` → `synaptex check`/检索验证。不做自动回滚代码；迁移反复失败会每次生成新备份（不覆盖），需人工清理。
+* **回滚**：人工步骤（README「回滚」）：停服务 → 把备份复制回 `index.db` → 删除 `index.db-wal`/`-shm` → 打开 `/settings` 概览 + 小样本 `POST /api/search` 验证。不做自动回滚代码；迁移反复失败会每次生成新备份（不覆盖），需人工清理。
 
 ### 14.4 发布检查 / CI 脚本职责
 
 | 脚本 | 职责 | 边界 |
 | :--- | :--- | :--- |
 | `scripts/release.mjs`（`npm run release:check` / `prepublishOnly`） | 发布前 12 项检查：package.json 合法 JSON、version semver、`private !== true`、`license` 字段、`files` 白名单 7 项、`LICENSE`/`NOTICE` 存在、CHANGELOG 可发布性（规则 A 已发版段 / B Unreleased 有变更；语义需人工确认）、`npm pack --dry-run --json` 清单（必需项 + 禁止 `src/tests/scripts/docs/.github/.tmp/.teamagents/node_modules/dist/tests` 与点文件）、git 状态（dirty WARN，`--strict` FAIL）、build（`--skip-build` 跳过）。`--dry-run` 只打印发布步骤。exit 0 全 PASS / 1 FAIL / 2 参数错误 | **不执行 publish**、不联网（npm 子进程 cache 固定 `<repo>/.tmp/npm-cache`）、递归防护 `SYNAPTEX_RELEASE_ACTIVE`。spawn 的 npm 子进程带该变量；嵌套调用跳过 build/pack |
-| `.github/workflows/ci.yml` | Node 24.x：`npm ci` → `npm run build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录 `npm install <tgz>` 安装冒烟（断言 `dist/src/cli.js`、`node_modules/.bin/synaptex`、`--help` 用法输出且 exit ∈{0,2}、`init` exit 0） | 不引用 secrets、不 publish、不写用户目录（写路径仅 `$RUNNER_TEMP` 与 `SYNAPTEX_HOME=$RUNNER_TEMP/...`）；**不跑 live `synaptex check`**（需 OpenViking/KB，走发布前人工门禁） |
+| `.github/workflows/ci.yml` | Node 24.x：`npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录安装 tgz 冒烟（断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、无 `node_modules/.bin/synaptex`、启动服务入口后 `/health` 200、SIGTERM 退出码 0、端口可重绑） | 不引用 secrets、不 publish、不写用户目录（写路径仅 `$RUNNER_TEMP` 与 `SYNAPTEX_HOME=$RUNNER_TEMP/...`）；**不跑需要 live OpenViking/KB 的任何命令**（走发布前人工门禁） |
 
 环境要求：Node `>=24.9.0 <25`（发布目标）；开发机 Node 26 可构建/测试，但 npm 会输出 `EBADENGINE` warning。安装冒烟依赖公共 registry（`@deepseek-ai/dsh-* 0.2.2-rc.5` rc 依赖），隔离环境需镜像/内网 registry。
 
@@ -928,7 +949,7 @@ userinfo，截断 300）。
   `commitStandalone()` 单独落密钥；noop 路径失败不会改动 env。
 * `CitationVerifier` 通过 `apiKeyProvider` **惰性**读 env：`clearKey()` 后旧 key 立即失效（无 key 时
   不发请求、原样保留答案），不需要重建 AnswerService。
-* CLI 过渡面（I-6）：`synaptex answer` / `mcp` / `dsh-check` 与 `startService` 共用
+* 内部命令面（I-6）：`node dist/src/cli.js {answer|mcp|dsh-check}` 与 `startService` 共用
   `prepareDshRuntime()` 渲染的 `<dataDir>/dsh-profile/`（`checkDsh(options)` 接受 `profileDir`/`dshHome`，
   `dsh-check` 输出如实打印使用的渲染目录）；包内 `profiles/synaptex` 只有 `package.json` + `cordis.yml` 种子，
   代码不再假设包内存在 `cordis.patch.yml`。
@@ -1009,7 +1030,7 @@ preflight（sources-validate）→ patch
 | 局部重建（`only:[id]` → `prune:false`） | `skipped-requested` | 不做全局清理 |
 
 * **失败不做事务级回滚**：每个文档一个事务，失败后库里是**部分更新**状态，重跑即自愈；重建的破坏面被限制在 prune 一步，而 prune 只在全成功时执行 —— 这就是「失败不 prune」的全部含义。
-* **并发**：进程内互斥（第二个 `rebuild` 立刻 `EBUSY`，不排队）；跨进程（服务 + CLI `index` 同时跑）由 SQLite `busy_timeout=5000` 兜底，错误映射成可读 `EINDEX`（提示`不要并行运行 synaptex index`）。
+* **并发**：进程内互斥（第二个 `rebuild` 立刻 `EBUSY`，不排队）；跨进程（服务 + 内部 `index` 命令同时跑）由 SQLite `busy_timeout=5000` 兜底，错误映射成可读 `EINDEX`（提示「重建期间不要并行触发重建」）。
 * **同步执行**：一次请求跑完整个重建（Phase 1 接受；页面建议超时 ≥120s），`onProgress` 只用于服务日志，回调异常被吞掉不中断整批。
 * **测试连接**：`GET /health` → `GET /api/v1/fs/ls?uri=<kbUri>&recursive=false&simple=false&limit=1`，两步共用总超时（缺省 5s）；返回 `{ok,latencyMs,baseUrl(=origin),kbUri,kbReachable,health?,error?}`。**不提供 documents 计数**：`fs/ls` 是分页的，单页无法给诚实总数，文档数一律取 `countsBySource()`（不编造数字）。
 
@@ -1035,7 +1056,7 @@ preflight（sources-validate）→ patch
 | L1 | 启动时无库、重建新建库后，章节富化要等下一次热应用/重启 | 返回体 `created`/`sectionsVisible` 如实标注；不引入 live 代理（会改 answer 开关与补读行为） |
 | L2 | 视图 `mode`（`sources.length>0`）与 CLI `multi`（`>1`）是两个判定 | 单元素 `sources[]` 在 CLI 输出上仍单源；文档并列表述，不合并 |
 | L3 | 不支持强制全量重建/单文档重建/重建历史 | Phase 2 高级操作 |
-| L4 | 重建期间不要并行跑 `synaptex index` | `SQLITE_BUSY` 映射成可读 `EINDEX` |
+| L4 | 重建期间不要并行触发重建（页面或 `POST /api/index/rebuild`） | `SQLITE_BUSY` 映射成可读 `EINDEX` |
 | L5 | 改 `id` 会让旧行变孤儿（`index.bySource[].configured=false`） | `requiresIndexRebuild:true`；一次成功重建即 prune |
 | L6 | 索引远端鉴权（source 级 headers/apiKeyEnv）不支持 | 本期至少禁止 URL userinfo（F-6），够用即可 |
 
@@ -1196,3 +1217,40 @@ preflight（sources-validate）→ patch
 | M5 | 无 SSE 推送 / 无 session / 无鉴权 / 无工具级配额 | 本期只面向本机单客户端；后续阶段再评估 |
 | M6 | 不是页面：无 CSP、无安全头、不设 CORS | 只服务协议客户端；浏览器侧由 415/406 + 无 CORS 挡住 |
 | M7 | v2 客户端（2.2.0）默认 `mode:'legacy'` 不探测；显式 `mode:'auto'` 会先发 `server/discover` | 我们回 `-32601` 后客户端回落 `initialize`（实测通过）；`tests/mcp-http.test.ts` 用 v2 客户端锁全链路 |
+
+## 19. M2 T7 无 CLI 迁移（2026-12-08）
+
+把用户面从 CLI 完全退出：包内不再提供 `synaptex` 可执行入口，服务入口收敛为 `node dist/src/server/main.js`（`npm run serve`）；旧命令只剩 5 个**内部维护命令**。用户面/内部面清单与逐命令迁移表见 §3.1。
+
+### 19.1 命令集（8 → 5）
+
+| 保留（内部维护，`node dist/src/cli.js <cmd>`） | 删除 |
+| :--- | :--- |
+| `index`、`search`、`answer`、`mcp`（stdio 内部兼容）、`dsh-check` | `init`、`start`、`check` |
+
+* 退出码契约不变：未知/空命令 `2`、参数错 `2`、运行失败 `1`、成功 `0`；`USAGE` 与两处行内用法改为 `node dist/src/cli.js <命令>` 形态。
+* `search`/`answer` 的参数解析与输出形状零改动（`tests/cli.test.ts` 与 `tests/federation-wiring.test.ts` 的解析失败用例继续锁定）。
+* `init` 删除后，首次运行/缺 `config.json` 用内置默认配置；`check` 删除后自检落点为 `/settings` 概览 + `POST /api/settings/sources/test` + `POST /api/search` 抽检（同时消除 M1.4 遗留的第二份 OpenViking 健康探针）。
+* `start` 删除后不存在第二个启动入口（§3.2.1）；`startService`/`waitForShutdownSignals`/`ServiceHandle` 仍由 `src/server/main.ts` 使用，导出面不变。
+* `src/service/service.ts:210` 的 `config.json` 恢复提示同步改为「删除 `config.json` 后由内置默认配置重建（管理页保存会重新写入）」（D-3，Lead 授权 1 行）。
+
+### 19.2 包面
+
+* `package.json` 删 `bin`、`scripts.check`、`scripts.start`；保留 `build`/`test`/`serve`/`search`/`index`/`probe:cli`/`release:check`/`prepublishOnly`。
+* `files` 白名单未动；`npm pack` 清单 **154 项 / 273131 B**（2026-12-08），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`。
+* `scripts/release.mjs` 的 12 项检查不变（`dist/src/cli.js` 仍要求存在，与 `bin` 无关）；`scripts/cli-probe.mjs` 不变（3 条探针全走内部 `search`）——由 `tests/package-surface.test.ts` 与 CI 负断言双重锁定。
+
+### 19.3 门禁耦合
+
+* CI 安装冒烟：干净目录安装 tgz → 断言服务入口存在、无 `.bin/synaptex` → 启动 → `/health` 200 → SIGTERM 退出 0 → 端口可重绑（§13）。
+* `AGENTS.md` 门禁段补 `npm run serve` 与内部维护命令说明。
+* 测试：`tests/server-cli-start.test.ts` → `tests/server-entry.test.ts`（1 例改指服务入口 + 端口释放断言，零删除）；新增 `tests/package-surface.test.ts`（**8 例**：无 `bin`/无 `check`·`start` scripts 且 `serve` 指向服务入口、`files` 白名单、包身份、README 零裸 CLI 命令（含句中）、README 扫描器自检、README 内部维护段、已删命令 exit 2 且不写数据目录、AGENTS 一致性）。
+
+### 19.4 遗留（登记 T9 / 已知限制）
+
+| # | 遗留 | 影响 / 处置 |
+| :-- | :--- | :--- |
+| T7-1 | CLI 三命令（`search`/`answer`/`mcp`）仍各走一套「loadConfig → openIndex → buildGateway → …」装配序列，与 `assembleComponents()` 并存（判定：不是第二套 bootstrap，但是第二套装配序列） | 收敛需把「渲染运行时 DSH profile」也提成共享步骤；登记 T9，现有 CLI 输出用例是回归网 |
+| T7-2 | `src/settings/sources.ts:295` 的 `EINDEX` 提示 | **已随 F1 关闭**（2026-12-08 改为「不要并行触发索引重建（管理页「重建索引」或内部 `node dist/src/cli.js index`）」）；保留本行仅为追溯 |
+| T7-3 | 托盘宿主（T8）尚未交付，开发期仍需 `npm run serve` 手动启动 | 用户面最终入口依赖 T8 |
+| T7-4 | 历史章节（§10/§11/§14/§15）仍保留 M1 期 `synaptex xxx` 叙述 | 历史记录，不是当前操作指令；不改写历史，T9 统一回填 `docs/development-plan.md`/`CHANGELOG.md` |

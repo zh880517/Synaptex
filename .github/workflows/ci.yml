@@ -1,11 +1,11 @@
 # Synaptex CI（M1.4-T2，对齐 docs/development-plan.md §6.1 / §6.2 task 2 / §6.3）
 #
 # 门禁链路：npm ci → npm run build → release check（清单/元数据断言）→ npm test
-#           → npm pack --dry-run → 安装冒烟。
+#           → npm pack --dry-run → 安装冒烟（服务入口 + /health）。
 # 范围说明：
-#   - 单测全程用 fake/mock，不连真实 OpenViking/KB；`synaptex check` 需要 live
-#     OpenViking/KB，**不在 CI 跑**（避免外网/内网服务依赖），真实 KB 冒烟走发布前人工门禁。
+#   - 单测全程用 fake/mock，不连真实 OpenViking/KB；真实 KB 冒烟走发布前人工门禁。
 #   - 不引用 secrets、不执行 npm publish、不写用户目录；安装冒烟只写 $RUNNER_TEMP。
+#   - T7 起包内无用户 CLI bin：安装冒烟只验证服务入口 `dist/src/server/main.js`。
 name: CI
 
 on:
@@ -69,9 +69,10 @@ jobs:
       - name: Package manifest (npm pack --dry-run)
         run: npm pack --dry-run
 
-      - name: Install smoke (packed tarball in clean dir → CLI)
-        # 模拟新机器安装：npm pack 出 tgz → 干净目录 npm install → 直接跑 CLI。
-        # tgz 与安装目录都放 $RUNNER_TEMP，不污染工作区、不写用户目录。
+      - name: Install smoke (packed tarball → service entry + /health)
+        # 模拟新机器安装：npm pack 出 tgz → 干净目录 npm install → 直接跑服务入口。
+        # T7 起包内无用户 bin：断言服务入口存在、无 .bin/synaptex、启动后 /health 200、
+        # SIGTERM 优雅退出并释放端口。tgz 与安装目录都放 $RUNNER_TEMP，不污染工作区。
         shell: bash
         run: |
           set -euo pipefail
@@ -87,36 +88,43 @@ jobs:
           echo "packed tarball: $tgz_path"
           test -f "$tgz_path"
 
-          # 2) 干净目录安装（等价新机器 `npm i -g <tgz>` 的安装段）。
+          # 2) 干净目录安装（等价新机器安装段）。
           (
             cd "$smoke_dir"
             npm init -y > /dev/null
             npm install --no-audit --no-fund "$tgz_path"
           )
 
-          cli_js="$smoke_dir/node_modules/@synaptex/cli/dist/src/cli.js"
-          bin_shim="$smoke_dir/node_modules/.bin/synaptex"
-          test -f "$cli_js"      # files:["dist",...] 确实带上构建产物
-          test -e "$bin_shim"    # package.json#bin synaptex -> dist/src/cli.js 链接成功
+          pkg_dir="$smoke_dir/node_modules/@synaptex/cli"
+          main_js="$pkg_dir/dist/src/server/main.js"
+          test -f "$main_js"                                  # files:["dist",...] 带上服务入口
+          test -f "$pkg_dir/dist/src/cli.js"                  # 内部维护入口仍在（release.mjs 断言）
+          test ! -e "$smoke_dir/node_modules/.bin/synaptex"   # 无用户 bin（T7 验收 A）
 
-          # 3) 用法契约：当前 CLI 没有独立 `--help` 子命令（src/cli.ts main() 的 default 分支），
-          #    USAGE 打到 stderr、退出码 2（未知命令）。因此断言：
-          #    - 输出含用法（稳定契约；将来补 --help 时依然成立）；
-          #    - 退出码只能是 0（将来支持 --help）或 2（当前实现），绝不允许 1（崩溃）。
-          set +e
-          help_out="$(node "$cli_js" --help 2>&1)"
-          help_code=$?
-          set -e
-          printf '%s\n' "$help_out"
-          grep -q '用法: synaptex' <<< "$help_out"
-          case "$help_code" in
-            0|2) ;;
-            *) echo "::error::--help 退出码异常: $help_code（1=CLI 崩溃）" >&2; exit 1 ;;
-          esac
-
-          # 4) exit 0 冒烟：`init` 只写 SYNAPTEX_HOME（这里指到 $RUNNER_TEMP），不触网。
-          #    注意：`synaptex check` 需要 live OpenViking/KB，故不在 CI 跑；
-          #    真实 KB 的 `synaptex check` 冒烟是发布前人工门禁（plan §6.3）。
+          # 3) 服务入口冒烟：启动 → /health 200 → SIGTERM → 退出码 0 → 端口释放。
+          port="$(node -e "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
           smoke_home="$smoke_dir/home"
           mkdir -p "$smoke_home"
-          SYNAPTEX_HOME="$smoke_home" node "$cli_js" init
+          SYNAPTEX_HOME="$smoke_home" SYNAPTEX_PORT="$port" node "$main_js" > "$smoke_dir/serve.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$port/health" > "$smoke_dir/health.json" 2>/dev/null; then ready=1; break; fi
+            sleep 0.5
+          done
+          if [ "$ready" -ne 1 ]; then echo "::error::/health 30s 内未就绪"; cat "$smoke_dir/serve.log"; exit 1; fi
+          grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' "$smoke_dir/health.json"
+
+          kill -TERM "$pid" || true
+          set +e
+          wait "$pid"
+          code=$?
+          set -e
+          trap - EXIT
+          echo "service exit code: $code"
+          test "$code" -eq 0      # waitForShutdownSignals：SIGTERM → 0
+
+          # 4) 端口释放：服务退出后应能立即重新绑定同一端口。
+          node -e "const s=require('node:net').createServer();s.once('error',(e)=>{console.error(e.message);process.exit(1)});s.listen($port,'127.0.0.1',()=>{console.log('port released');s.close()})"

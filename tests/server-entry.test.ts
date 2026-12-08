@@ -1,13 +1,14 @@
 /**
- * `cli start` 真实行为测试（spawn `dist/src/cli.js start`）：
- * T1 要求 CLI `start` 与 `node dist/src/server/main.js` 共用同一个 `startService` 装配，
- * 且旧启动输出（banner + 「按 Ctrl+C 停止」）与 /health 行为不变。
+ * 服务入口真实行为测试（spawn `dist/src/server/main.js`）：
+ * T7 起用户 CLI 下线，服务入口收敛为 `src/server/main.ts`（`npm run serve` / 托盘宿主）。
+ * 本用例锁住：启动 banner、`/health` 200、「按 Ctrl+C 停止」提示、退出后端口释放。
  *
- * 端口通过临时 dataDir 里的 config.json 指定（CLI 一直只读 config.server.port，
- * 不消费 SYNAPTEX_PORT；本测试锁住这一兼容行为）。
+ * 端口通过临时 dataDir 里的 config.json 指定（服务入口只读 `config.server.port`，
+ * 不消费 `SYNAPTEX_PORT`；本测试**显式剔除**该 env 以锁住这一兼容行为）。
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -15,7 +16,7 @@ import path from 'node:path';
 import { it } from 'node:test';
 import { cleanupTempDir, makeTempDir, WORKSPACE_ROOT } from './helpers/tmp.js';
 
-const CLI_PATH = path.join(WORKSPACE_ROOT, 'dist', 'src', 'cli.js');
+const MAIN_PATH = path.join(WORKSPACE_ROOT, 'dist', 'src', 'server', 'main.js');
 
 async function reservePort(): Promise<{ port: number; release: () => Promise<void> }> {
   const server = createNetServer();
@@ -28,6 +29,38 @@ async function reservePort(): Promise<{ port: number; release: () => Promise<voi
     port: address.port,
     release: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
+}
+
+/**
+ * 等子进程退出。
+ * 注意：被信号杀死的子进程 `exitCode` 仍为 `null`（只有 `signalCode` 有值），
+ * 只判 `exitCode` 会漏判「已退出」，随后 `once('exit')` 永久挂起。
+ */
+function waitForExit(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise<void>((resolve) => child.once('exit', () => resolve()));
+}
+
+/** 断言端口可被重新绑定（服务退出后无残留监听）；Windows 上允许短暂重试。 */
+function rebindPort(port: number, attempts = 10): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let remaining = attempts;
+    const tryBind = (): void => {
+      const server = createNetServer();
+      server.once('error', (err: NodeJS.ErrnoException) => {
+        remaining -= 1;
+        if (remaining > 0 && err.code === 'EADDRINUSE') {
+          setTimeout(tryBind, 100);
+          return;
+        }
+        reject(err);
+      });
+      server.listen(port, '127.0.0.1', () => {
+        server.close(() => resolve());
+      });
+    };
+    tryBind();
+  });
 }
 
 async function waitForCondition(
@@ -43,8 +76,8 @@ async function waitForCondition(
   throw new Error(`等待超时：${detail()}`);
 }
 
-it('cli start：输出启动 banner、/health 200、退出后端口释放', async () => {
-  const dir = makeTempDir('server-cli-start-');
+it('服务入口：输出启动 banner、/health 200、退出后端口释放', async () => {
+  const dir = makeTempDir('server-entry-');
   const reserved = await reservePort();
   const port = reserved.port;
   await reserved.release();
@@ -54,9 +87,11 @@ it('cli start：输出启动 banner、/health 200、退出后端口释放', asyn
     'utf8',
   );
 
-  const child = spawn(process.execPath, [CLI_PATH, 'start'], {
+  // 显式剔除 SYNAPTEX_PORT：证明「没设该 env 时读 config.server.port」仍成立。
+  const { SYNAPTEX_PORT: _omittedPort, ...envWithoutPort } = process.env;
+  const child = spawn(process.execPath, [MAIN_PATH], {
     cwd: WORKSPACE_ROOT,
-    env: { ...process.env, SYNAPTEX_HOME: dir },
+    env: { ...envWithoutPort, SYNAPTEX_HOME: dir },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const stdout: string[] = [];
@@ -81,11 +116,14 @@ it('cli start：输出启动 banner、/health 200、退出后端口释放', asyn
     assert.equal(res.status, 200);
     const body = (await res.json()) as { status: string };
     assert.equal(body.status, 'ok');
+
+    // 端口释放：进程退出后同一端口应能立即重新绑定（无残留监听/未决句柄）。
+    child.kill();
+    await waitForExit(child);
+    await rebindPort(port);
   } finally {
-    if (child.exitCode === null && !child.killed) child.kill();
-    if (child.exitCode === null) {
-      await new Promise<void>((resolve) => child.once('exit', () => resolve()));
-    }
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await waitForExit(child);
     cleanupTempDir(dir);
   }
 });

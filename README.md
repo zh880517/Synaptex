@@ -2,7 +2,9 @@
 
 本地知识检索网关：把知识库（当前为 OpenViking resources）转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
-> **目标形态（M2，设计中）**：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页；管理页含 **LLM 设置**：HTTP 接口、模型、默认思考强度、密钥，以及 **OpenViking 源配置**：单源兼容/多源、启停、测试连接、按 source 重建索引）+ HTTP `/mcp`，**不提供用户 CLI**；HTTP/MCP/控制台与内嵌 DSH 跑在**同一个 Node 进程**，DSH 经进程内接口调用、不启独立进程。设计见 [web-console-design.md](docs/web-console-design.md)。下方安装/CLI 为当前过渡版本，M2 将移除用户可见 CLI。
+> **目标形态（M2）**：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页；管理页含 **LLM 设置**：HTTP 接口、模型、默认思考强度、密钥，以及 **OpenViking 源配置**：单源兼容/多源、启停、测试连接、按 source 重建索引）+ HTTP `/mcp`，**不提供用户 CLI**；HTTP/MCP/控制台与内嵌 DSH 跑在**同一个 Node 进程**，DSH 经进程内接口调用、不启独立进程。设计见 [web-console-design.md](docs/web-console-design.md)。
+>
+> **T7 已落地（2026-12-08）**：包内**无用户 bin**；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`。旧命令只剩**内部维护**形态（`node dist/src/cli.js <cmd>`，见文末「内部维护命令」），不得写进安装/升级/发布说明。
 
 ## 文档
 
@@ -20,50 +22,43 @@
 
 ## 安装
 
-> 当前为过渡版本：仍以 CLI 启动（下文）；M2 目标由托盘服务启动，无需终端。设计见 [web-console-design.md](docs/web-console-design.md)。
+> 当前开发阶段：`npm run serve`（= `node dist/src/server/main.js`）启动服务，浏览器打开 `http://127.0.0.1:4318/settings` 配置；托盘宿主随 T8 交付后双击即启，无需终端。设计见 [web-console-design.md](docs/web-console-design.md)。
 
 ### 从源码（开发）
 
 ```powershell
 npm ci              # 按 package-lock.json 安装（开发机 Node 26 也可）
 npm run build       # tsc → dist/
+npm run serve       # 启动服务入口 http://127.0.0.1:4318（= node dist/src/server/main.js）
 ```
 
-`npm ci` 需要访问公共 registry（DSH 依赖为 `0.2.2-rc.5` rc 包）；日常开发与 CI 统一用 `npm ci`，不要用 `npm install` 改写 lockfile。
+`npm ci` 需要访问公共 registry（DSH 依赖为 `0.2.2-rc.5` rc 包）；日常开发与 CI 统一用 `npm ci`，不要用 `npm install` 改写 lockfile。服务入口只有 `dist/src/server/main.js`；`dist/src/cli.js` 仅供内部维护（见文末）。
 
-### 发布包（npm 全局安装）
+### 发布物（维护者打包）
 
-发布形态是 `@synaptex/cli`（`bin: synaptex`）。内网 registry 发布后：
+发布形态是 `@synaptex/cli` 的 npm 包（**包内无用户可执行入口**：`package.json` 不声明 `bin`）。内网 registry 与凭据由发布方持有，安装/发布动作不在本仓库执行：
 
 ```powershell
-npm install -g @synaptex/cli           # 内网 registry
-npm install -g synaptex-cli-0.1.0.tgz  # 或离线 tgz（npm pack 产物）
+npm pack             # 生成 tgz（不安装、不发布）
+npm pack --dry-run   # 只看清单
 ```
 
-包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **61 项 / 约 137KB 压缩**）。安装后直接用 `synaptex` 命令；从源码跑则是 `node dist/src/cli.js`。
+包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **154 项 / 273131 B，2026-12-08**）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。
 
-### 初始化流程
+### 启动与首次使用
 
 ```powershell
-synaptex init     # 创建数据目录/config.json（已存在不改）
-synaptex index    # 从 OpenViking 建/刷新章节索引（需 OpenViking 可用）
-synaptex check    # OpenViking + 索引 + Gateway 自检
-synaptex start    # http://127.0.0.1:4318
+npm run serve        # = node dist/src/server/main.js，监听 http://127.0.0.1:4318
 ```
 
-初始化后可先检索验证，再按需 `answer` / `mcp`：
-
-```powershell
-synaptex search 技能施法主链路
-synaptex search 技能施法主链路 --project mltrunk --scopes project,global
-synaptex search 技能施法主链路 --federation   # 需先配置 memoryTools（见下）
-synaptex answer 技能施法主链路 --mode fast --project mltrunk
-synaptex mcp                                  # stdio MCP：search / answer / expand
-```
+1. 打开 `http://127.0.0.1:4318/settings`：看服务状态、配置 LLM 与 OpenViking 源、点「重建索引」（`POST /api/index/rebuild`）建/刷新索引。
+2. 打开 `http://127.0.0.1:4318/`：检索页（`/api/search` 的浏览器形态）。
+3. MCP 客户端（DSH）指向 `http://127.0.0.1:4318/mcp`（Streamable HTTP，MCP 唯一入口）；stdio `mcp` 仅为内部兼容（非用户入口，见文末「内部维护命令」）。
+4. 托盘宿主（T8 交付后）：双击托盘启动器即可，无需终端。
 
 ### 数据目录
 
-优先级：`$SYNAPTEX_HOME` > `%APPDATA%\Synaptex`（Windows）> `~/.synaptex`。要固定到指定目录时显式设置 `SYNAPTEX_HOME`（例：`$env:SYNAPTEX_HOME = "D:\synaptex-data"`）——升级/回滚前备份的就是这个目录。`config.json` 是配置（需备份），`index.db` 是派生索引（可随时用 `synaptex index` 重建；索引缺失时检索会实时查 OpenViking），`dsh-home/` 是内嵌 DSH 的隔离 HOME。
+优先级：`$SYNAPTEX_HOME` > `%APPDATA%\Synaptex`（Windows）> `~/.synaptex`。要固定到指定目录时显式设置 `SYNAPTEX_HOME`（例：`$env:SYNAPTEX_HOME = "D:\synaptex-data"`）——升级/回滚前备份的就是这个目录。`config.json` 是配置（需备份），`index.db` 是派生索引（可在 `/settings` 点「重建索引」（`POST /api/index/rebuild`）重建；索引缺失时检索会实时查 OpenViking），`dsh-home/` 是内嵌 DSH 的隔离 HOME。
 
 ### 许可证与第三方声明
 
@@ -73,22 +68,22 @@ synaptex mcp                                  # stdio MCP：search / answer / ex
 
 `index.db` 跨版本向前迁移（当前 schema v2）。升级步骤：
 
-1. 停服务（`synaptex start` / `mcp` 进程 Ctrl+C；SIGINT/SIGTERM 会关闭 DB/DSH）。
+1. 停服务：关闭服务进程（终端 Ctrl+C / 托盘退出；SIGINT/SIGTERM 会关闭 DB/DSH）。
 2. 备份数据目录（整目录复制到仓库外备份位置；至少 `config.json` + `index.db`）。
-3. 安装新版本：`npm install -g <新 tgz>` 或 `npm install -g @synaptex/cli@<version>`。
+3. 替换发布物：按部署方式换上新版本（部署方执行；本仓库不做全局安装）。
 4. 首次打开旧库时**自动迁移**：迁移写入前在同目录生成 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒冲突追加 `-2`、`-3`…）；备份失败则启动失败、**不迁移**（不会写入半迁移库）；迁移失败时备份保留、错误消息含备份路径。已 v2 的库与全新空库不生成备份。
-5. `synaptex index`（可选，刷新索引）→ `synaptex check`；`synaptex start` 后用 `GET /api/stats` 看检索量/延迟/degraded/反馈是否正常。
+5. 服务启动后看 `/settings` 概览 + `GET /api/stats`（检索量/延迟/degraded/反馈是否正常）；需要刷新索引时在页面点「重建索引」。
 6. 跑人工回归清单；任一失败按「回滚」处理。
 
 ```powershell
-npm test                                   # 全量测试
-synaptex dsh-check                         # 内嵌 DSH 自检
-synaptex check                             # OpenViking + 索引 + Gateway 自检
-synaptex search 技能施法主链路             # 检索抽检（可加 --project/--scopes）
-synaptex answer 技能施法主链路 --mode fast # 答案与 citation 抽检（需 LLM key）
+npm test                                     # 全量测试
+# 以下为内部维护抽检（非用户入口）：node dist/src/cli.js <cmd>
+node dist/src/cli.js dsh-check               # 内嵌 DSH 自检
+node dist/src/cli.js search 技能施法主链路   # 检索抽检（可加 --project/--scopes）
+node dist/src/cli.js answer 技能施法主链路 --mode fast  # 答案与 citation 抽检（需 LLM key）
 ```
 
-人工回归清单（DSH 升级 / KB 大版本 / schema 迁移 / 发布前均适用）：bump → build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对计数 → 发布 dry-run → publish。检索与答案质量以抽检和 `npm test` 为准，证据需人工记录；任一失败按「回滚」处理。
+人工回归清单（DSH 升级 / KB 大版本 / schema 迁移 / 发布前均适用）：bump → build/test → dsh-check（内部命令）→ 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对计数 → 发布 dry-run → publish。检索与答案质量以抽检和 `npm test` 为准，证据需人工记录；任一失败按「回滚」处理。
 
 ## 回滚
 
@@ -97,21 +92,21 @@ synaptex answer 技能施法主链路 --mode fast # 答案与 citation 抽检（
 1. 停服务。
 2. 把迁移前备份复制回 `index.db`：`Copy-Item <dataDir>\index.db.bak-<UTC> <dataDir>\index.db -Force`。
 3. 删除 `index.db-wal` / `index.db-shm`（备份是 checkpoint 后的自洽单文件；残留 WAL 会让 SQLite 读到不一致页）。
-4. `synaptex check` + 小样本 `synaptex search` 验证；需要时 `synaptex index` 重建派生索引。
+4. 打开 `/settings` 概览 + 小样本 `POST /api/search` 抽检验证；需要时在页面点「重建索引」重建派生索引。
 5. 保留备份文件供复查，确认无误后再清理。迁移反复失败会累积多个备份（同秒 `-2`…），需人工清理。
 
-**版本回滚**：`npm install -g <旧版本号或旧 tgz>`。旧版本不认识新库 schema（v2 列），因此版本回滚要**同时做数据回滚**；`config.json` 新旧版本通常兼容，但改字段前请先备份。
+**版本回滚**：按部署方式回退发布物（换回旧版本或旧 tgz）。旧版本不认识新库 schema（v2 列），因此版本回滚要**同时做数据回滚**；`config.json` 新旧版本通常兼容，但改字段前请先备份。
 
 ## 发布
 
 发布面（`private: false` + `license: UNLICENSED` + `files` 白名单 + `LICENSE`/`NOTICE`）与门禁脚本已就绪；**脚本与 CI 都不会执行 `npm publish`**，真正发布需要内网 registry 地址与凭据、人工执行：
 
 1. 发布前检查：`npm run release:check`（= `scripts/release.mjs --check --skip-build`，本地演练）；正式发布用 `node scripts/release.mjs --check`（含 build），或直接在 `npm publish` 时由 `prepublishOnly` 自动跑同一检查。12 项：package.json / version / private / license / `files` 白名单、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态（dirty 仅 WARN，`--strict` 才 FAIL）、build。exit 0 = PASS；当前基线（2026-12-07）：`node scripts/release.mjs --check` exit 0（10 PASS / 2 WARN / 0 SKIP，WARN = Unreleased 未折段、git dirty）。
-2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（61 项、含 `dist/src/cli.js`、不含 `dist/tests`/`src`/`tests`）。
+2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（**154 项**、含 `dist/src/server/main.js` 与 `dist/src/cli.js`（内部入口）、无 `.bin/`、不含 `dist/tests`/`src`/`tests`）。
 3. 内网 registry 人工 `npm publish`（需凭据；可先用 `npm publish --dry-run` 看清单）。
-4. 发布后在新机器按本 README「安装」复验：`npm install -g` → `synaptex init` → `synaptex check` → `search`。
+4. 发布后在新机器按本 README「安装」复验：干净目录安装 tgz（维护者）→ 跑 `dist/src/server/main.js` → `/health` 200。
 
-CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/cli.js` 存在、`--help` 用法输出、`init` exit 0）。CI **不跑** `synaptex check`（需要 live OpenViking/KB）；真实 KB 冒烟属发布前人工门禁。当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、Node 24 未本机验证（详见 [开发计划 §6.4](docs/development-plan.md)）。
+CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/server/main.js` 存在、无 `.bin/synaptex`、启动后 `/health` 200、SIGTERM 优雅退出 0、端口释放）。CI **不跑**需要 live OpenViking/KB 的任何命令；真实 KB 冒烟属发布前人工门禁。当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、Node 24 未本机验证（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 配置
 
@@ -163,7 +158,7 @@ CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build
 }
 ```
 
-> `synaptex init` 生成的 config 不写 `citationCheck`；若想沿用旧开关 `verifyCitations:true` 自动映射 strict，请删除示例中的 `citationCheck` 字段（显式值优先）。
+> 内置默认配置（无 `config.json` 时使用）与管理页保存都不写 `citationCheck`；若想沿用旧开关 `verifyCitations:true` 自动映射 strict，请删除示例中的 `citationCheck` 字段（显式值优先）。
 
 ### 多 KB 配置（可选）
 
@@ -204,7 +199,7 @@ CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build
 * 同一 `(baseUrl, kbUri)` 不能配两次；`sources` 非数组、字段缺失、`scope` 非 `project|global`、`enabled` 非布尔均启动 fail fast。
 * `defaultProject` 缺省按 `openviking.project`（匹配时）→ 首个 enabled project source 派生；显式值不匹配任何 enabled project source 会启动报错。
 * 只有 global source 时没有默认项目，检索只查 global。
-* 索引/检索按 source 归属：`synaptex index` 逐个 source 构建，全部成功后才清理未配置 source 的旧文档。
+* 索引/检索按 source 归属：重建索引（`/settings` 或 `POST /api/index/rebuild`）逐个 source 构建，全部成功后才清理未配置 source 的旧文档。
 
 ### 记忆工具联邦（可选，默认关闭）
 
@@ -269,7 +264,7 @@ MCP：`synaptex_search` 接受可选 `project` / `scopes` / `federation`，联�
 
 ## 当前状态
 
-已实现：章节索引/增量刷新、章节重排、存在性 gate、fast/deep/auto 最小答案、citation 结构校验、工具预算/缓存/降级、HTTP/MCP/CLI、内嵌 DSH、`npm pack` 安装验证。M1.1 新增：
+已实现：章节索引/增量刷新、章节重排、存在性 gate、fast/deep/auto 最小答案、citation 结构校验、工具预算/缓存/降级、HTTP/MCP/Web 控制台（**无用户 CLI**）、内嵌 DSH、`npm pack` 安装验证。M1.1 新增：
 
 * citation 启发式校验（默认 `heuristic`，可切 `strict` 三档分流）；
 * 通用 answerability 门禁（top1 词面/分数过低直接弃权，不算 degraded）；
@@ -293,14 +288,21 @@ M1.3 新增（默认关闭）：
 
 M1.4 新增（发布与运维，2026-12-07）：
 
-* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **61 项 / 约 137KB 压缩**。
-* 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/test/probe/pack/干净目录安装冒烟，不跑 live `synaptex check`）。
+* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **154 项 / 273131 B（2026-12-08 实测）**。
+* 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/release-check/test/probe/pack/干净目录安装冒烟（服务入口 + `/health`），不跑 live OpenViking 探针）。
 * 升级/发布前人工回归清单：build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run；自动门禁脚本已随阶段产物移除。
 * 索引迁移前自动备份：旧库（`user_version<2` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
 * 可观测性：`GET /api/stats`（检索量 / p50 / p95 / degraded / 反馈，`?since=` 窗口）+ `/api/search`、`/api/answer` 单行 JSON 结构化日志（stderr，query ≤120 字符，不打印密钥）。
 * 安装 / 升级 / 回滚 / 发布文档（本 README 新增章节）。
 
-测试 **361** 项（25 个测试文件）。
+M2 T7 新增（无 CLI 迁移，2026-12-08）：
+
+* **用户面退出**：删除 npm `bin` 与 `synaptex` 可执行入口；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`，开发期用 `npm run serve`（= `node dist/src/server/main.js`，唯一服务入口）。
+* **命令收敛 8 → 5**：删除 `init` / `check` / `start`；保留 `index/search/answer/mcp/dsh-check` 为**内部维护命令**（`node dist/src/cli.js <cmd>`，非用户入口）；退出码契约不变（未知/空命令 2、参数错 2、运行失败 1、成功 0）。
+* **包面与门禁同步**：`package.json` 删 `bin` / `scripts.check` / `scripts.start`；CI 安装冒烟改为「服务入口 + `/health` + SIGTERM 退出 0 + 端口释放」，并负断言 `.bin/synaptex` 不存在；`npm pack` 清单 **154 项**（含 `dist/src/server/main.js` 与 `dist/src/cli.js`）、无 `.bin/`。
+* **文档**：README 用户章节零裸命令；架构文档新增 §19「无 CLI 迁移」；`AGENTS.md` 门禁段补内部维护入口。
+
+测试 **992** 项（72 个测试文件，2026-12-08 实测）。
 
 默认关闭（有实现，按需开启）：strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
 
@@ -312,7 +314,7 @@ M1.4 新增（发布与运维，2026-12-07）：
 * answerability 为启发式门禁（top1 词面/分数量阈值），不是模型级「无答案」检测；阈值按当前 KB 口径校准，换 KB/领域需重标。
 * 多跳答案质量仍不足（M1.1b 部分达成，目标未达）；列入可选 M1.1c（两遍生成/按子问题检索/更强模型）。
 * 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
-* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 61 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
+* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 154 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 测试
 
@@ -320,7 +322,7 @@ M1.4 新增（发布与运维，2026-12-07）：
 npm test   # tsc + node --test dist/tests
 ```
 
-`dsh-check` 需要 Node 24 + DSH 依赖，作为手动冒烟，不进 `npm test`。
+`dsh-check`（内部命令 `node dist/src/cli.js dsh-check`）需要 Node 24 + DSH 依赖，作为手动冒烟，不进 `npm test`。
 
 ## 测试与探针安全
 
@@ -328,7 +330,7 @@ npm test   # tsc + node --test dist/tests
 
 ```powershell
 node scripts/cli-probe.mjs --self-test   # 路径守卫自检（不创建/不删除）
-npm run probe:cli                        # 3 条只读 CLI 探针，JSON 摘要
+npm run probe:cli                        # 3 条只读 CLI 探针，JSON 摘要（走内部 search，非用户入口）
 ```
 
 背景（2026-12-05 测试脚本误删用户目录事故）、根因、修复设计与今后规程见 [测试与探针安全](docs/testing-safety.md)。只读审查角色不得执行任何删除/写入探针。
@@ -341,4 +343,16 @@ npm run probe:cli                        # 3 条只读 CLI 探针，JSON 摘要
 codegraph init .
 codegraph context "answer service fallback"
 codegraph node Gateway.search
+```
+
+## 内部维护命令
+
+> **内部维护，非用户入口**；只用于开发/排障/回归，不得写进安装/升级/发布说明。服务唯一入口是 `dist/src/server/main.js`（`npm run serve`）。退出码契约：未知/空命令 2、参数错 2、运行失败 1、成功 0。
+
+```powershell
+node dist/src/cli.js index                  # 从 OpenViking 增量构建/刷新本地章节索引
+node dist/src/cli.js search 技能施法主链路   # 检索并以 JSON 输出（--project/--scopes/--federation）
+node dist/src/cli.js answer 技能施法主链路 --mode fast  # 生成答案（需 LLM key）
+node dist/src/cli.js mcp                    # stdio MCP（internal compatibility only）
+node dist/src/cli.js dsh-check              # 启动/释放内嵌 DSH 最小核心并列出关键服务
 ```

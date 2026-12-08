@@ -7,7 +7,7 @@
  * - **运行期**（T3 `runtime`）：每个请求取 `runtime.current()` 的快照（快照里 gateway 已预包，
  *   这里**不再**二次包装，否则联邦调用会重复），关闭钩子取"关闭那一刻"的快照。
  *
- * 监听地址/端口由调用方负责（CLI / startService 组装层）。
+ * 监听地址/端口由调用方负责（`startService` 组装层 / 服务入口 `src/server/main.ts`；CLI 仅为内部维护面）。
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { FederationTool } from '../federation.js';

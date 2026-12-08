@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Synaptex：本地知识检索网关（OpenViking KB → 章节级索引 → 最小答案），CLI + HTTP + MCP。
+Synaptex：本地知识检索网关（OpenViking KB → 章节级索引 → 最小答案），HTTP + Web 控制台 + MCP（**无用户 CLI**）。
 Node `>=24.9.0 <25`（开发机 Node 26 可构建/测试）。
 
 ## 门禁命令
@@ -9,6 +9,10 @@ Node `>=24.9.0 <25`（开发机 Node 26 可构建/测试）。
 npm run build        # tsc → dist/
 npm test             # build + node --test dist/tests
 node scripts/cli-probe.mjs --self-test   # 探针路径守卫自检（不创建/不删除）
+npm run serve        # 服务入口 = node dist/src/server/main.js（托盘宿主 T8 交付后直接启动宿主）
+
+# 内部维护命令（非用户入口；只在"开发/维护"语境使用，不得写进安装/升级/发布说明）
+node dist/src/cli.js index | search <q> | answer <q> | mcp | dsh-check
 ```
 
 改动代码后必须自跑 `npm run build` 与相关测试；用例数只能增。不改版本号、不 build 产物入库、不 commit（除非明确授权）。
