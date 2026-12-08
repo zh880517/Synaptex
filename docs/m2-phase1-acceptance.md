@@ -3,7 +3,7 @@
 > 唯一需求来源：[m2-implementation-plan.md](m2-implementation-plan.md) §0；完成定义：同文档 §6 六行验收矩阵。
 > 实现规格：[m2-phase1-spec.md](m2-phase1-spec.md)；产品设计：[web-console-design.md](web-console-design.md)；架构现状：[architecture.md](architecture.md)。
 > 本记录**只写已发生的证据**：自动化能证明的写「测试数字 / 命令输出」，未执行的一律写「待人工 + 原因 + 可执行步骤」，**绝不把待人工写成通过**。
-> 收口基线：HEAD `669a6f4`（T8 收口）+ T9 未提交改动；用例 **1036 / 1035 pass / 1 skip / 0 fail（78 个测试文件）**；`npm pack` **154 项 / 278930 B**；`release.mjs --check` PASS（9 PASS / 2 WARN / 1 SKIP）。
+> 收口基线：T8 收口 `669a6f4`；T9 收口提交 `b0fd028`（代码/测试）+ `4a3fd9f`（文档/验收记录）。用例 **1036 / 1035 pass / 1 skip / 0 fail（78 个测试文件）**；`npm pack` **154 项 / 278929 B**；`release.mjs --check` PASS（提交前 9 PASS / 2 WARN / 1 SKIP；提交后重跑 10 PASS / 1 WARN / 1 SKIP，唯一 WARN = CHANGELOG Unreleased 未折段）。
 > 过程产物（`t*-plan/dev/review/test.md`、`t9-plan.md`）只在仓库内 `.tmp/m2/reports/`（**不入库**）；本记录引用的权威证据是**测试 + 门禁命令 + 本地提交**。
 
 ## 1. 验收矩阵（§6 六行，口径未改）
@@ -60,8 +60,8 @@ npm test                                         # exit 0
 # ℹ tests 1036 / ℹ suites 132 / ℹ pass 1035 / ℹ fail 0 / ℹ cancelled 0 / ℹ skipped 1 / ℹ todo 0
 node ./node_modules/typescript/bin/tsc --noEmit   # exit 0
 node scripts/cli-probe.mjs --self-test            # SELFTEST OK（4 条守卫拒绝用例 + WORKSPACE_ROOT）
-node scripts/release.mjs --check --skip-build     # exit 0：9 PASS / 2 WARN / 1 SKIP / 0 FAIL
-npm pack --dry-run --json                        # 154 项 / 278930 B；tray-host 命中 0；无 dist/tests、无 .bin/
+node scripts/release.mjs --check --skip-build     # 提交前 exit 0：9 PASS / 2 WARN / 1 SKIP；提交后重跑：10 PASS / 1 WARN / 1 SKIP（唯一 WARN = CHANGELOG Unreleased 未折段）
+npm pack --dry-run --json                        # 154 项 / 278929 B；tray-host 命中 0；无 dist/tests、无 .bin/
 git status --short                               # 仅 T9 写域（见 §5）
 ```
 

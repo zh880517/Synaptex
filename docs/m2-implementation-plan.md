@@ -10,7 +10,7 @@
 > 4. [AGENTS.md](../AGENTS.md)、[testing-safety.md](testing-safety.md)（测试/探针安全规则）
 >
 > 当前基线：HEAD `4118612`（仅文档提交），代码基线 `1755aa4`/`21323ad`；工作区应干净；`npm run build` exit 0、`npm test` **361/361**、`release.mjs --check` PASS。若基线不符，先报告再开发。
-> **T9 收口时实际**（2026-12-08，以此为准；上面是开发起点基线，保留备查）：`git log -1` = `669a6f4`；`npm test` **1036 项 / 1035 pass / 1 skip / 0 fail（78 个测试文件）**；`npm pack` **154 项**；`release.mjs --check` PASS（未提交时 9 PASS / 2 WARN / 1 SKIP = CHANGELOG Unreleased + git dirty；提交后为 9 PASS / 1 WARN / 1 SKIP）。
+> **T9 收口时实际**（2026-12-08，以此为准；上面是开发起点基线，保留备查）：`git log -1` = `669a6f4`；`npm test` **1036 项 / 1035 pass / 1 skip / 0 fail（78 个测试文件）**；`npm pack` **154 项**；`release.mjs --check` PASS（未提交时 9 PASS / 2 WARN / 1 SKIP = CHANGELOG Unreleased + git dirty；提交后重跑为 10 PASS / 1 WARN / 1 SKIP（唯一 WARN = CHANGELOG Unreleased 未折段））。
 
 ## 0. 需求、限制与决策总表（唯一来源）
 
