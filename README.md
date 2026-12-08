@@ -5,6 +5,8 @@
 > **目标形态（M2）**：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页；管理页含 **LLM 设置**：HTTP 接口、模型、默认思考强度、密钥，以及 **OpenViking 源配置**：单源兼容/多源、启停、测试连接、按 source 重建索引）+ HTTP `/mcp`，**不提供用户 CLI**；HTTP/MCP/控制台与内嵌 DSH 跑在**同一个 Node 进程**，DSH 经进程内接口调用、不启独立进程。设计见 [web-console-design.md](docs/web-console-design.md)。
 >
 > **T7 已落地（2026-12-08）**：包内**无用户 bin**；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`。旧命令只剩**内部维护**形态（`node dist/src/cli.js <cmd>`，见文末「内部维护命令」），不得写进安装/升级/发布说明。
+>
+> **T8 已落地（2026-12-08）**：托盘宿主已交付——**双击 `tray-host/synaptex-tray.vbs`** 即启（**无控制台窗口**、无需终端）；单击图标打开管理页、右键五项菜单、退出先优雅停服务。功能/排障/自启见 [tray-host/README.md](tray-host/README.md)。`tray-host/` **暂不随 npm 包发布**（是否纳入发布物由 T9 决策）。
 
 ## 文档
 
@@ -22,7 +24,7 @@
 
 ## 安装
 
-> 当前开发阶段：`npm run serve`（= `node dist/src/server/main.js`）启动服务，浏览器打开 `http://127.0.0.1:4318/settings` 配置；托盘宿主随 T8 交付后双击即启，无需终端。设计见 [web-console-design.md](docs/web-console-design.md)。
+> 当前开发阶段：**双击托盘启动器**（[tray-host/README.md](tray-host/README.md)）即启，无控制台、无需终端；开发/排障也可 `npm run serve`（= `node dist/src/server/main.js`），此时托盘会以 attach 只读模式托管。设计见 [web-console-design.md](docs/web-console-design.md)。
 
 ### 从源码（开发）
 
@@ -43,22 +45,31 @@ npm pack             # 生成 tgz（不安装、不发布）
 npm pack --dry-run   # 只看清单
 ```
 
-包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **154 项 / 273131 B，2026-12-08**）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。
+包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **154 项 / 274329 B，2026-12-08**）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。
 
 ### 启动与首次使用
 
+1. 前置：Node 24.x 在 `PATH`、已 `npm ci` + `npm run build`（必须存在 `dist/src/server/main.js`）。
+2. **双击 `tray-host/synaptex-tray.vbs`**：托盘图标出现（**无控制台窗口**），首次启动会拉起本机服务并等待 `/health` 就绪。单击图标（或右键「打开管理页」）→ `http://127.0.0.1:4318/settings`。
+3. 在管理页配置 LLM 与 OpenViking 源、点「重建索引」（`POST /api/index/rebuild`）建/刷新索引；打开 `http://127.0.0.1:4318/` 即检索页（`/api/search` 的浏览器形态）。
+4. MCP 客户端（DSH）指向 `http://127.0.0.1:4318/mcp`（Streamable HTTP，MCP 唯一入口）；stdio `mcp` 仅为内部兼容（非用户入口，见文末「内部维护命令」）。
+5. 开机自启（可选，**默认关闭**；仅写当前用户启动文件夹，不写注册表）：
+
 ```powershell
-npm run serve        # = node dist/src/server/main.js，监听 http://127.0.0.1:4318
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Status    # 默认：查看状态
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Enable    # 开启自启
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Disable   # 关闭自启
 ```
 
-1. 打开 `http://127.0.0.1:4318/settings`：看服务状态、配置 LLM 与 OpenViking 源、点「重建索引」（`POST /api/index/rebuild`）建/刷新索引。
-2. 打开 `http://127.0.0.1:4318/`：检索页（`/api/search` 的浏览器形态）。
-3. MCP 客户端（DSH）指向 `http://127.0.0.1:4318/mcp`（Streamable HTTP，MCP 唯一入口）；stdio `mcp` 仅为内部兼容（非用户入口，见文末「内部维护命令」）。
-4. 托盘宿主（T8 交付后）：双击托盘启动器即可，无需终端。
+6. 开发/排障：`npm run serve`（= `node dist/src/server/main.js`）直接起服务，托盘会以 **attach 只读模式**托管（不接管/不 kill）；需要可见控制台时直跑 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\synaptex-tray.ps1`。
+
+托盘的单击/右键五项菜单（管理页 / 会话页 / 复制服务地址 / 重启服务 / 退出）、退出/重启/崩溃恢复、日志与排障细节见 [tray-host/README.md](tray-host/README.md)。
 
 ### 数据目录
 
 优先级：`$SYNAPTEX_HOME` > `%APPDATA%\Synaptex`（Windows）> `~/.synaptex`。要固定到指定目录时显式设置 `SYNAPTEX_HOME`（例：`$env:SYNAPTEX_HOME = "D:\synaptex-data"`）——升级/回滚前备份的就是这个目录。`config.json` 是配置（需备份），`index.db` 是派生索引（可在 `/settings` 点「重建索引」（`POST /api/index/rebuild`）重建；索引缺失时检索会实时查 OpenViking），`dsh-home/` 是内嵌 DSH 的隔离 HOME。
+
+日志在 `<dataDir>\logs\`：`tray.log`（托盘事件；事件/字段白名单 + 脱敏）、`service.out.log` / `service.err.log`（服务子进程 stdout/stderr，每次托盘启动/重启截断）。三份日志都不含密钥、请求头、响应体。
 
 ### 许可证与第三方声明
 
@@ -288,7 +299,7 @@ M1.3 新增（默认关闭）：
 
 M1.4 新增（发布与运维，2026-12-07）：
 
-* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **154 项 / 273131 B（2026-12-08 实测）**。
+* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **154 项 / 274329 B（2026-12-08 实测）**。
 * 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/release-check/test/probe/pack/干净目录安装冒烟（服务入口 + `/health`），不跑 live OpenViking 探针）。
 * 升级/发布前人工回归清单：build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run；自动门禁脚本已随阶段产物移除。
 * 索引迁移前自动备份：旧库（`user_version<2` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
@@ -302,7 +313,15 @@ M2 T7 新增（无 CLI 迁移，2026-12-08）：
 * **包面与门禁同步**：`package.json` 删 `bin` / `scripts.check` / `scripts.start`；CI 安装冒烟改为「服务入口 + `/health` + SIGTERM 退出 0 + 端口释放」，并负断言 `.bin/synaptex` 不存在；`npm pack` 清单 **154 项**（含 `dist/src/server/main.js` 与 `dist/src/cli.js`）、无 `.bin/`。
 * **文档**：README 用户章节零裸命令；架构文档新增 §19「无 CLI 迁移」；`AGENTS.md` 门禁段补内部维护入口。
 
-测试 **992** 项（72 个测试文件，2026-12-08 实测）。
+M2 T8 新增（原生 Windows 托盘宿主，2026-12-08）：
+
+* **托盘四件套**：`tray-host/{synaptex-tray.ps1,synaptex-tray.vbs,install.ps1,README.md}`。双击 VBS 无控制台启动；单击图标打开管理页；右键五项菜单（管理页 / 会话页 / 复制服务地址 / 重启服务 / 退出）。
+* **只守护一个服务进程**：`Global\SynaptexTray` 单实例（失败报错，不降级 `Local\`）；服务已由外部启动时 **attach 只读托管**（不接管/不 kill/不重启）；退出先 `POST /api/shutdown`（JSON + `X-Synaptex-Request: 1`、不带 Origin）→ 轮询 ≤10s → 超时经 CIM 命令行校验后才强杀子进程；崩溃按 1/2/5s 退避重启（60s 内最多 3 次）。
+* **日志**：`<dataDir>/logs/tray.log`（托盘事件，脱敏）+ `service.out.log` / `service.err.log`（子进程输出，每次启动截断）。
+* **开机自启默认关闭**：`install.ps1 -Enable/-Disable/-Status` 只写当前用户启动文件夹、**不写注册表**；`-Disable` 三条件校验（打印绝对路径 → 父目录断言 → 读回 `.lnk` 目标指向本仓库 vbs）不符即拒绝删除。
+* **发布物边界**：`tray-host/` **暂不随 npm 包发布**（`files` 不含；是否纳入由 T9 决策）。
+
+测试 **1019** 项（74 个测试文件，2026-12-08 实测）。
 
 默认关闭（有实现，按需开启）：strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
 

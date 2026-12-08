@@ -80,7 +80,7 @@ flowchart LR
 
 | 入口 | 形态 / 落点 |
 | :--- | :--- |
-| 托盘宿主 | T8 交付：启动/守护本服务（单实例、自启、退出、崩溃重启），双击即启、无需终端 |
+| 托盘宿主 | **已交付（T8，2026-12-08，§20）**：双击 `tray-host/synaptex-tray.vbs` 即启（无控制台、无需终端）；启动/守护一个服务进程、五项菜单、退出先优雅停 |
 | Web 控制台 | `GET /`（检索页）、`GET /settings`（管理：LLM / OpenViking 源 / 索引 / 状态）、`GET /sessions`（占位） |
 | MCP | `POST /mcp`（Streamable HTTP，无状态 + JSON 响应，§18） |
 | 健康检查 | `GET /health` |
@@ -99,7 +99,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `synaptex init` | **删除** | 首次运行/缺 `config.json` 时用内置默认配置；管理页保存写回 |
 | `synaptex index` | 降为内部 | 页面「重建索引」（`POST /api/index/rebuild`）；内部 `node dist/src/cli.js index` |
-| `synaptex start` | **删除** | `npm run serve`（`node dist/src/server/main.js`）；T8 起由托盘宿主启动 |
+| `synaptex start` | **删除** | `npm run serve`（`node dist/src/server/main.js`）；T8 起由托盘宿主启动（已交付，§20） |
 | `synaptex search` | 降为内部 | `POST /api/search` / `GET /` 检索页；内部命令保留 |
 | `synaptex answer` | 降为内部 | `POST /api/answer`；内部命令保留（需 LLM key） |
 | `synaptex mcp` | 降为内部 | `POST /mcp`（Streamable HTTP，§18）；stdio 仅内部兼容 |
@@ -110,7 +110,7 @@ flowchart LR
 
 ### 3.2 服务启动与关闭
 
-> 目标形态由托盘宿主启动/守护本服务（单实例、自启、退出、崩溃重启），见设计 §2.2；当前由开发者 `npm run serve`（`node dist/src/server/main.js`）手动启动，T8 起由托盘宿主启动。
+> 目标形态由托盘宿主启动/守护本服务（单实例、自启、退出、崩溃重启），见设计 §2.2；**T8 已交付**（`tray-host/`，§20）：双击 VBS 即启、无终端；开发/排障用 `npm run serve`（`node dist/src/server/main.js`）手动启动，托盘会以 attach 只读模式托管。
 
 ```mermaid
 flowchart LR
@@ -546,6 +546,18 @@ src/
 └─ dsh/boot.ts            # DSH 最小核心 boot / dispose
 ```
 
+仓库根（`src/` 之外）：
+
+```text
+tray-host/               # M2 T8：Windows 托盘宿主（用户入口，不进 npm 包）
+├─ synaptex-tray.ps1     #   单实例/启动守护/五项菜单/1s 状态机/退出（PowerShell 5.1）
+├─ synaptex-tray.vbs     #   wscript 隐藏启动（无控制台；纯 ASCII）
+├─ install.ps1           #   当前用户启动文件夹自启（-Enable/-Disable/-Status；零注册表）
+└─ README.md             #   使用/排障/安全边界/手工验收清单
+web/                     # T5：控制台页面与静态资源（运行时由 src/server/static.ts 提供）
+scripts/                 # 门禁/发布脚本（release.mjs、cli-probe.mjs）
+```
+
 代码导航已用 **CodeGraph 1.6.2** 建过索引（具体文件/节点数以 `codegraph status` 为准），`.codegraph/` 已加入 `.gitignore`。常用：
 
 ```powershell
@@ -810,8 +822,9 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 ## 13. 打包与安装
 
 * 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
-* 包体积：`npm pack` 实测 **154 项 / 273131 B**（2026-12-08；T7 删 3 个命令后 `dist/src/cli.js` 变小、README 重写后回增。此前 2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩，M1.4 收口时为 79 项）。
+* 包体积：`npm pack` 实测 **154 项 / 274329 B**（2026-12-08；T7 删 3 个命令后 `dist/src/cli.js` 变小、README 重写后回增。此前 2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩，M1.4 收口时为 79 项）。
 * 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`；发布形态由部署方按发布流程安装 tgz（本仓库不执行全局安装）。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 对应章节。
+* **`tray-host/` 不在 npm 包内**（`files` 白名单不含；托盘是「随仓库使用」形态，是否纳入发布物由 T9 决策，D-T8-5）。包内仍无用户 `bin`。
 * 安装冒烟（T7 起，CI）：干净目录安装 tgz → 断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、**无** `node_modules/.bin/synaptex` → 启动服务入口 → 轮询 `/health` 200 → SIGTERM 后退出码 0 → 端口可重绑。本地等价验证由 `tests/server-entry.test.ts` 覆盖（真实 spawn 服务入口 + `/health` 200）。
 * **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查脚本见 §14.4。
 
@@ -1148,7 +1161,7 @@ preflight（sources-validate）→ patch
 | L3 | 静态服务不做 `realpath` | `web/` 若出现符号链接可逃逸（仓库只提交普通文件）；评审时确认无 symlink（R6） |
 | L4 | 索引重建**同步执行**（首次 1–2 分钟） | 页面 180s `AbortController` + 按钮禁用；服务端 `requestTimeout=300s`，不会 504；并发 409 `EBUSY` |
 | L5 | 无前端构建链/资源指纹 | 手写 JS + `no-store`；升级后刷新即生效 |
-| L6 | 托盘宿主、无 CLI 迁移不在本任务 | T7/T8；`/mcp` 已在 T6 落地（§18），`router.ts` 在控制台分发前先走 mcp-http |
+| L6 | 无 CLI 迁移不在本任务（T5 视角） | 后续已关闭：`/mcp` 由 T6 落地（§18）、无 CLI 迁移由 T7 落地（§19）、托盘宿主由 T8 落地（§20）；`router.ts` 在控制台分发前先走 mcp-http |
 | L7 | 网关/检索参数、记忆查询开关无写路由 | 页面不提供对应输入框（避免"有 UI 无接口"）；随 Phase 2 接口一起做 |
 | L8 | overview 默认不探测 OpenViking | 打开管理页不会因 OpenViking 宕机卡住；连通性由显式按钮或 `?probe=1` 触发（Q4） |
 | L9 | `SecretStoreError{ENOTSUP}` → 503 属**前置防御**，当前端到端不可达 | T2 已把 `beforePersist` 的密钥错误包成 `SettingsError{EBUILD}`（500）；该分支只能由假门面/未来直抛触发，测试 S9b-S9e 锁定，不新增顶层错误码（D4） |
@@ -1237,7 +1250,7 @@ preflight（sources-validate）→ patch
 ### 19.2 包面
 
 * `package.json` 删 `bin`、`scripts.check`、`scripts.start`；保留 `build`/`test`/`serve`/`search`/`index`/`probe:cli`/`release:check`/`prepublishOnly`。
-* `files` 白名单未动；`npm pack` 清单 **154 项 / 273131 B**（2026-12-08），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`。
+* `files` 白名单未动；`npm pack` 清单 **154 项 / 274329 B**（2026-12-08），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`。
 * `scripts/release.mjs` 的 12 项检查不变（`dist/src/cli.js` 仍要求存在，与 `bin` 无关）；`scripts/cli-probe.mjs` 不变（3 条探针全走内部 `search`）——由 `tests/package-surface.test.ts` 与 CI 负断言双重锁定。
 
 ### 19.3 门禁耦合
@@ -1252,5 +1265,63 @@ preflight（sources-validate）→ patch
 | :-- | :--- | :--- |
 | T7-1 | CLI 三命令（`search`/`answer`/`mcp`）仍各走一套「loadConfig → openIndex → buildGateway → …」装配序列，与 `assembleComponents()` 并存（判定：不是第二套 bootstrap，但是第二套装配序列） | 收敛需把「渲染运行时 DSH profile」也提成共享步骤；登记 T9，现有 CLI 输出用例是回归网 |
 | T7-2 | `src/settings/sources.ts:295` 的 `EINDEX` 提示 | **已随 F1 关闭**（2026-12-08 改为「不要并行触发索引重建（管理页「重建索引」或内部 `node dist/src/cli.js index`）」）；保留本行仅为追溯 |
-| T7-3 | 托盘宿主（T8）尚未交付，开发期仍需 `npm run serve` 手动启动 | 用户面最终入口依赖 T8 |
+| T7-3 | 托盘宿主（T8）尚未交付，开发期仍需 `npm run serve` 手动启动 | **已由 T8 关闭**（2026-12-08，§20）；保留本行仅为追溯 |
 | T7-4 | 历史章节（§10/§11/§14/§15）仍保留 M1 期 `synaptex xxx` 叙述 | 历史记录，不是当前操作指令；不改写历史，T9 统一回填 `docs/development-plan.md`/`CHANGELOG.md` |
+
+## 20. M2 T8 原生 Windows 托盘宿主（2026-12-08）
+
+用户面最终入口：`tray-host/` 四件套在当前用户会话里常驻一个托盘图标，启动/守护**唯一**的服务进程（`node dist/src/server/main.js`）。**不进 npm 包**（`files` 不含；是否纳入发布物由 T9 决策，D-T8-5）。实现约束：PowerShell **5.1**、UTF-8 with BOM（PS 5.1 对无 BOM 的中文脚本会按 ANSI 解码而解析失败）、`Set-StrictMode -Version 2.0`。
+
+### 20.1 文件与职责
+
+| 文件 | 职责 |
+| :--- | :--- |
+| `tray-host/synaptex-tray.ps1` | 入口脚本：日志（白名单/脱敏）、dataDir/端口/URL 解析、`Global\SynaptexTray` 单实例、启动服务子进程、五项菜单 + `NotifyIcon` + 1s `Forms.Timer` 状态机、退出/重启/崩溃恢复 |
+| `tray-host/synaptex-tray.vbs` | `wscript` 隐藏启动（`sh.Run cmd, 0, False`，无控制台）；仅启动 ps1，不做任何文件/注册表/网络操作；**纯 ASCII**（WSH 按 ANSI 解码 `.vbs`） |
+| `tray-host/install.ps1` | 当前用户启动文件夹自启：`-Enable` / `-Disable` / `-Status`（默认）；`-StartupDir` 仅测试/排障注入；**零注册表** |
+| `tray-host/README.md` | 使用/交互/日志/自启/排障/安全边界/手工验收清单 |
+
+### 20.2 启动、健康与单实例
+
+```
+wscript.exe tray-host\synaptex-tray.vbs
+  └─ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File tray-host\synaptex-tray.ps1
+       ├─ 解析 dataDir / 端口 / URL（与 Node 同源）→ 初始化 <dataDir>\logs\tray.log
+       ├─ Mutex Global\SynaptexTray：创建失败 → ERROR + MessageBox + exit 1（不降级 Local\）；已存在 → 开 /settings + exit 0
+       ├─ 建 UI（菜单/图标/1s Timer）
+       ├─ /health ≤2s 已通 → Attached（不启动子进程）
+       └─ 否则 Start-Process node dist/src/server/main.js → Starting → tick 轮询 /health（≤30s）→ Running
+```
+
+* **端口/URL 同源**：`SYNAPTEX_PORT` → `<dataDir>/config.json#server.port` → 4318；就绪后以 `synaptex.lock#url` 为权威；host 含 `:` 时补方括号（IPv6）。
+* **子进程**：`Start-Process node`（cwd=仓库根、隐藏窗口、`-PassThru`），stdout/stderr 重定向 `service.{out,err}.log`（每次启动/重启截断）；环境继承（`SYNAPTEX_HOME`/`SYNAPTEX_PORT` 自动透传）。
+* **失败可见**：缺 node / 缺 `dist/src/server/main.js` / 端口被占用 → 日志 + 气泡；UI 建立前的致命错误另弹 `MessageBox`。
+
+### 20.3 attach、退出、重启与崩溃
+
+* **attach 只读托管（D-T8-2）**：启动前 `/health` 已通且不是本托盘子进程 → `Attached`：不启动、不接管、不 kill、不重启；「重启服务」菜单禁用并提示；退出只关托盘；连续 3 次 health 失败只 WARN + 一次气泡。
+* **状态机**（1s tick，全部在 UI 线程，事件回调只置状态）：`Starting`（子进程退 → `Failed`；health ok → `Running`；30s 超时 → 强杀 → `Failed`）/ `Running`（`HasExited` → `Restarting`）/ `Attached` / `Restarting`（`Stop` 相位优雅停 → `Start` 相位起）/ `Quitting`（`Requested` → `Waiting` → `Cleanup` → 退出）/ `Failed`（等用户重启）。
+* **退出序列**：`POST /api/shutdown`（JSON + `X-Synaptex-Request: 1`、**不带 Origin**；`HttpClient.SendAsync` 异步，不阻塞消息泵）→ 断言 202（非 202 WARN）→ 轮询子进程 `HasExited` ≤10s → 超时 `Stop-ServiceChildForced`（**CIM `Win32_Process.CommandLine` 必须含 `dist/src/server/main.js` 才 `Kill()`**；5s 未退 → `Stop-Process -Id` 兜底）→ 移除图标 → 释放自有 Mutex → 日志 `tray-exit` → `Application::Exit()`。
+* **重启**：用户「重启服务」不计入崩溃计数，先优雅停再启；失败进 `Failed`。
+* **崩溃恢复**：`service-exit-unexpected` → 退避 **1/2/5s**，60s 窗口内最多 **3** 次；超限 → `Failed` + 气泡提示（可手动重启）。
+* **PID 复用防护**：只认 `Start-Process -PassThru` 的句柄；禁止按镜像名杀进程。
+
+### 20.4 日志与安全边界
+
+* **三份日志**：`<dataDir>/logs/tray.log`（托盘事件）、`service.out.log` / `service.err.log`（子进程输出）。`tray.log` 走**事件白名单 + 字段名白名单**（含 `key/token/secret/password/env/header/body` 的字段直接丢弃），值去 URL userinfo、去换行、≤200 字符；三份都不写密钥/请求头/响应体。
+* **零注册表**：不写 `HKCU\...\Run`/`HKLM`；自启只写当前用户启动文件夹（`[Environment]::GetFolderPath('Startup')`）。
+* **`-Disable` 三条件**：打印绝对路径 → 断言父目录 == 目标 Startup → 读回 `.lnk` 目标（`wscript.exe` + 本仓库 vbs）；任一不符**拒绝删除**、exit 1。`-StartupDir` 仅为测试注入，缺省仍走当前用户 Startup。
+* **最小权限面**：`-ExecutionPolicy Bypass` 只作用于 VBS 启动的那个 PowerShell 进程；不请求提权。
+* **可测试性**：`tests/tray-host.test.ts` 做静态契约与 PowerShell 解析（Linux CI 用 `pwsh`；无 PowerShell 则 skip）；托盘本身**不在 CI 执行**。
+
+### 20.5 已知限制
+
+| # | 限制 | 影响 / 处置 |
+| :-- | :--- | :--- |
+| T8-L1 | Windows-only（WinForms + `Global\` Mutex + WSH） | 非 Windows 平台不提供托盘；服务/CLI/测试仍跨平台 |
+| T8-L2 | CI 不执行托盘；图标/点击/气泡/多显示器/DPI/专注助手需手工验收 | 自动化只覆盖静态契约与解析；`tray-host/README.md` 给 7 条手工清单 |
+| T8-L3 | 无自定义图标（`SystemIcons.Application`） | 零二进制；后续可换 `.ico`（T9 评估） |
+| T8-L4 | 日志不轮转（`service.err.log` 承载访问日志，长会话可达 MB 级） | 每次启动截断；轮转由 T9 评估（D-T8-7） |
+| T8-L5 | `tray-host/` 不在 npm 包内 | 随仓库使用；纳入发布物由 T9 决策（D-T8-5） |
+| T8-L6 | attach 模式不重启外部服务 | 外部服务不可达只告警；用户需自行处理（不误杀） |
+| T8-L7 | 多用户/终端服务会话下 `Global\` 命名对象的可见性未验证 | 当前定位单用户桌面；D-T8-4 明确不降级 `Local\` |
