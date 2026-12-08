@@ -1,6 +1,6 @@
 # Synaptex 常驻桌面服务与 Web 控制台设计（M2 · 设计定稿）
 
-> 状态：**设计定稿**（2026-12-07）；**2026-12-07 起 T5 已实现 Web 控制台骨架 + LLM/源设置/索引重建**（实现状态见 §12；`/mcp` 见 T6）。本文定义目标产品形态；当前仓库仍是 CLI-first + stdio MCP 的过渡实现。
+> 状态：**设计定稿**（2026-12-07）；**T1-T8 已实现**（Web 控制台 / LLM+源设置 / 索引重建 / `/mcp` / 无用户 CLI / Windows 托盘宿主），T9 收口进行中（实现状态见 §12）。本文定义目标产品形态；**当前仓库已是「常驻服务 + Web 控制台 + HTTP MCP」，不再有面向用户的 CLI**（旧 CLI-first / stdio MCP 形态仅保留为内部维护命令）。
 > 开发任务清单见 [m2-implementation-plan.md](m2-implementation-plan.md)；**所有需求、限制、已拍板决策、流程与验收以该文档 §0 为唯一来源**；实现层详细规格见 [m2-phase1-spec.md](m2-phase1-spec.md)。按其任务顺序开发到 Phase 1 验收完成。
 > 目标一句话：Synaptex 作为 **Windows 常驻后台服务**运行，任务栏右下角有托盘图标；点击打开 **Web 控制台**（管理页 / 检索页 / 会话页），AI Agent 通过 **HTTP MCP** 查询；**不再提供面向用户的 CLI**。
 
@@ -68,7 +68,7 @@
 
 * 单实例：命名互斥/命名管道；第二次启动只唤起已有实例并打开管理页。
 * 端口：**已定默认 `4318`**，可配置；被占用时管理页可见错误并可切换端口。
-* 启动：托盘宿主启动 Synaptex 常驻服务（当前过渡实现为 `synaptex start`/内部 launcher；M2 由托盘宿主直接启动同一服务入口），该进程内已包含内嵌 DSH，**不额外启动 DSH 子进程**；等待 `/health` 通过后显示托盘图标。
+* 启动：**托盘宿主直接启动同一服务入口**（`tray-host/synaptex-tray.vbs` → `node dist/src/server/main.js`；开发/排障用 `npm run serve` 走同一入口）。旧过渡实现 `synaptex start` 已在 T7 删除；该进程内已包含内嵌 DSH，**不额外启动 DSH 子进程**；等待 `/health` 通过后显示托盘图标。
 * 关闭：右键“退出” → 先 `POST /api/shutdown`（或信号）优雅关闭 HTTP/DB/内嵌 DSH，再退托盘宿主。
 * 崩溃：托盘宿主监测子进程退出，自动重启并保留日志；连续失败在托盘菜单提示。
 * 开机自启：**已定默认关闭**（启动文件夹/注册表 Run，安装时可选开启）。
@@ -228,6 +228,8 @@
 
 实施后 `package.json` 的 `bin`/CLI 文档退出产品面；开发/CI 仍可用 npm scripts/内部脚本，但不对用户宣传。
 
+> **实施状态（T7/T8，2026-12-08）**：`bin` 已删除；`init` 由首次启动自动创建取代；`index`/`check`/`search`/`answer` 的用户入口已由管理页、检索页与 HTTP API 取代；`start` 由托盘宿主直接启动 `node dist/src/server/main.js` 取代；仅 `index`/`search`/`answer`/`mcp`(stdio)/`dsh-check` 作为**内部维护命令**保留（`src/cli.ts`，不写进安装/升级说明）。
+
 ## 8. 安全与边界
 
 * 仅绑定 `127.0.0.1`，不监听公网；托盘/页面不提供远程访问开关（如未来需要另设计鉴权）。
@@ -305,10 +307,10 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 
 > 至此设计无阻塞待拍板项；实现细节（如托盘宿主选用 .NET 还是 PowerShell、热应用的重建边界）在实现计划中确定，不改变上述产品决策。
 
-## 12. 实现状态（M2 Phase 1 · T5+T6，2026-12-08）
+## 12. 实现状态（M2 Phase 1 · T1–T8，2026-12-08）
 
-> 落地基线：T1-T4 已完成，T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」。**`/mcp` 已由 T6 落地**（§12.1/§12.3）；托盘宿主、无 CLI 迁移仍不在本任务（T7/T8）。
-> 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`）。
+> 落地基线：T1-T4 已完成；T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」；**`/mcp` 由 T6 落地**（§12.1/§12.3）；**T7 完成无用户 CLI 迁移**（8 → 5 条内部维护命令）；**T8 落地 Windows 原生托盘宿主**（§12.5）。T9 收口进行中。
+> 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`、`tests/mcp-http*.test.ts`、`tests/tray-host*.test.ts`）。
 
 ### 12.1 §3 页面与导航
 
@@ -361,3 +363,13 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 3. `/settings`、`/sessions` 加 `Content-Security-Policy`；`/` 不加（内联脚本页，加 CSP 只能 `'unsafe-inline'`，Q9）。
 4. 页面**不提供**网关/检索参数、记忆开关、日志查看等无接口能力的输入项（Phase 2 随接口一起做）。
 5. `/mcp` **不复用**控制台 CSRF：MCP 客户端非浏览器（不带 `Origin` / `X-Synaptex-Request`），套用守卫会让 DSH 全部 403；仍只 bind 回环，控制台写接口守卫不受影响（`docs/architecture.md` §18.3）。
+6. `dsh-check`（内嵌 DSH 自检）**无页面等价物**：它是内部维护命令（`node dist/src/cli.js dsh-check`），管理页只展示 DSH profile 路径与 answer 开关，不提供触发自检的接口（`docs/architecture.md` §19.1）。
+
+### 12.5 T7 / T8 实现状态（2026-12-08）
+
+| 项 | 状态 | 证据 / 指针 |
+| :--- | :--- | :--- |
+| 用户面退出（无 CLI） | **已实现（T7）** | `package.json#bin` 删除；`src/cli.ts` 只剩 5 条内部维护命令（`index` / `search` / `answer` / `mcp` / `dsh-check`）；`tests/t7-independent.test.ts` 锁「README 零裸用户命令」 |
+| 托盘四件套（vbs / ps1 / install.ps1 / README） | **已实现（T8）** | `tray-host/`：`synaptex-tray.vbs`（无控制台启动）→ `synaptex-tray.ps1`（NotifyIcon + 守护 + 五项菜单）→ `install.ps1`（启动文件夹自启，三条件删除守卫）；静态/函数级证据见 `tests/tray-host*.test.ts` |
+| 门禁耦合 | **已实现（T8）** | 托盘只调 `node dist/src/server/main.js` 与 `/health`、`POST /api/shutdown`；不 spawn 业务、不 boot DSH |
+| 发布物边界 | **已登记（R-61）** | `tray-host/` **不随 npm 包发布**（`package.json#files` 与 `release.mjs` 白名单均不含；`npm pack` 154 项），随仓库使用（`docs/architecture.md` §13/§20.5） |

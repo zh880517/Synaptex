@@ -147,7 +147,7 @@ interface LlmSettingsView {
 * **校验**（复用 + 补充）：id 非空唯一；baseUrl 合法且不含 userinfo；kbUri/project 非空；scope∈{project,global}；`(baseUrl,kbUri)` 不重复；`defaultProject` 必须匹配 enabled project source；非法返回 400 和字段级错误。
 * **测试连接**：用现有 `OpenVikingClient`（或同等 HTTP）对源执行 `GET /health` + `fs/ls`（或一次 `find`），返回 `{ok, latencyMs, documents?}`；超时/错误映射为可读信息。
 * **热应用**：用新 sources 重建 Gateway（单进程），不改 index.db；返回 `{applied:true, requiresIndexRebuild:boolean}`。
-* **索引重建**：抽出 `rebuildIndexForSources`（从 CLI 现有逐 source build 逻辑迁移），按 source 增量/全量；API 返回进度/结果；失败非 0 且不 prune。
+* **索引重建**：抽出 `rebuildIndexForSources`（从 CLI 现有逐 source build 逻辑迁移），按 source 增量/全量；API 返回进度/结果。**已交付口径（T9 R-40 裁决，与 `architecture.md` §16.5 一致）**：HTTP 重建返回 **200 + `ok:false` + `errors[]`**（单 source 失败不升级为 500）；**500 仅 `EINDEX`、409 仅 `EBUSY`**；有失败时**不 prune**；内部维护命令 `node dist/src/cli.js index` 失败退出码 **1**。
 * **索引状态**：`/api/settings/sources` 附每 source `documents/sections`（`IndexStore.countsBySource()`）。
 
 ### 5.1 API 草案

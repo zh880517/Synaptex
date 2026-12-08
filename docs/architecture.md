@@ -3,7 +3,7 @@
 > 状态：M0/M1.1/M1.2/M1.3 已完成；M1.4 部分完成（publish、CI 首跑、Node 24 本机验证待外部条件）。评测工具与历史已移除，保留设计与开发门禁。
 > 对应代码：`src/`、`profiles/synaptex/`、`web/index.html`
 > 后续计划：见 [development-plan.md](development-plan.md)
-> 目标产品形态（M2，设计定稿）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)，开发任务见 [m2-implementation-plan.md](m2-implementation-plan.md)。当前 CLI 仅为过渡实现。
+> 目标产品形态（M2，设计定稿）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)，开发任务见 [m2-implementation-plan.md](m2-implementation-plan.md)。**现状（T1–T8 已交付，T9 收口中）**：产品入口只有托盘 / Web 控制台 / `POST /mcp`；包内无 `bin`，`node dist/src/cli.js` 仅内部维护命令（§3.1/§19）。
 
 ## 1. 定位与边界
 
@@ -70,7 +70,7 @@ flowchart LR
 
 ## 3. 运行形态
 
-> 目标形态（M2）：Windows 常驻托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**不提供面向用户的 CLI**；详见 [web-console-design.md](web-console-design.md)。现状：T5 已落地 Web 控制台与 HTTP API、T6 已落地 `/mcp`、T7 已落地用户面退出（包内无 `bin`、无用户 CLI），仅托盘宿主（T8）待交付；§3.1 为当前用户面/内部面清单。
+> 目标形态（M2）：Windows 常驻托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**不提供面向用户的 CLI**；详见 [web-console-design.md](web-console-design.md)。现状：**T1–T8 已交付**——T5 Web 控制台与 HTTP API、T6 `/mcp`、T7 用户面退出（包内无 `bin`、无用户 CLI）、T8 Windows 原生托盘宿主（§20）；T9 收口进行中，**Phase 1 验收记录见 [m2-phase1-acceptance.md](m2-phase1-acceptance.md)**（六行矩阵证据 + M1–M14 手工项 + 残余风险清单）；§3.1 为当前用户面/内部面清单。
 > 进程模型：HTTP/MCP/控制台与内嵌 DSH 在**同一 Node 进程**内；DSH 由 `src/dsh/boot.ts` 进程内 boot，检索/答案通过 `AnswerService`/`DshAnswerer` 接口调用，**不 spawn 独立 DSH 进程**；M2 托盘宿主只启动/守护这一个服务进程。
 > 实现原则：M2 允许重构现有 CLI-first 实现，**禁止最小改动打补丁**（详见 [web-console-design.md](web-console-design.md) §10）；行为兼容通过 API/MCP/配置/索引契约测试锁定。
 
@@ -822,9 +822,9 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 ## 13. 打包与安装
 
 * 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
-* 包体积：`npm pack` 实测 **154 项 / 274329 B**（2026-12-08；T7 删 3 个命令后 `dist/src/cli.js` 变小、README 重写后回增。此前 2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩，M1.4 收口时为 79 项）。
+* 包体积：`npm pack` 实测 **154 项 / 278930 B**（T9 收口，2026-12-08；T9 删死导出 `buildClientForSource` 让 dist 略减，但 README/CHANGELOG 回填后净增）。历史：T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
 * 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`；发布形态由部署方按发布流程安装 tgz（本仓库不执行全局安装）。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 对应章节。
-* **`tray-host/` 不在 npm 包内**（`files` 白名单不含；托盘是「随仓库使用」形态，是否纳入发布物由 T9 决策，D-T8-5）。包内仍无用户 `bin`。
+* **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 154 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
 * 安装冒烟（T7 起，CI）：干净目录安装 tgz → 断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、**无** `node_modules/.bin/synaptex` → 启动服务入口 → 轮询 `/health` 200 → SIGTERM 后退出码 0 → 端口可重绑。本地等价验证由 `tests/server-entry.test.ts` 覆盖（真实 spawn 服务入口 + `/health` 200）。
 * **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查脚本见 §14.4。
 
@@ -1005,6 +1005,7 @@ userinfo，截断 300）。
 * 视图 `mode` 判定 = `Array.isArray(config.sources) && length > 0`；CLI 的 `multi` 判定 = `sources.length > 1`（含 disabled）。**这是两个概念**：单元素 `sources[]` 存储上是 multi、CLI 输出上仍是单源文案（§16.5 R7）。
 * 校验三层：① 服务预检（字段级 collect-all，`EINVALID`）→ ② `parseConfig` 终判（id/endpoint 唯一、scope 枚举、`defaultProject` 匹配、userinfo）→ ③ 装配兜底（`assembleComponents` 抛错被 hot-apply 包成 `EBUILD`，**不落盘**）。
 * **F-6 闭合**：`validateSources` 内新增 `assertUrlHasNoCredentials(baseUrl, 'sources[i].baseUrl')`（`src/config.ts:160-163`），因此 `loadConfig`（启动）与写路径都拒绝多源 URL 里的 userinfo；错误消息只给半脱敏 `协议//***@host`。这是升级期唯一可能的破坏性收紧（旧配置带凭据会在启动/保存时报错）。
+* **userinfo 判断在仓库里有且只有两处（R-16，改规则须两处同步）**：① `src/config.ts` 的 `assertUrlHasNoCredentials`（`parseConfig` 终判，覆盖 `sources[i].baseUrl`、`memoryTools[].url`、`openviking/llm.baseUrl`）；② `src/settings/sources-validate.ts` 的 `checkBaseUrl`（服务层预检，额外要求 `http(s)` 协议）。两处口径不同步会让「预检放行 / 加载期报错」或反之，改动前先 grep 这两个函数名。
 
 ### 16.3 热应用与索引可见性
 
@@ -1135,7 +1136,8 @@ preflight（sources-validate）→ patch
 * `WEB_ROOT` = `dirname(fileURLToPath(new URL('../../../web/index.html', import.meta.url)))`（`dist/src/server/` 上三级 = 仓库根）。
 * 页路由是**精确表**：`/`→`index.html`、`/settings`→`settings.html`、`/sessions`→`sessions.html`；不做 301/302 归一（`/settings/` 走 404）。
 * 资源解析顺序：原始含 `%00` → 拒；`decodeURIComponent` **只解码一次**（URIError → 404）；解码后含 NUL/`:`（盘符、ADS）、以 `\` 或 `//` 开头 → 拒；`path.resolve(WEB_ROOT, rel)` 后断言严格位于 `WEB_ROOT` 下；扩展名白名单（`.html/.css/.js/.svg/.png/.ico/.webp`；`.json` 刻意不在表内——`web/` 没有 JSON 资产，配置/密钥 JSON 即使被拷进 `web/` 也不会被服务）。
-* 已用**原始 socket**覆盖 9 类载荷（`/../package.json`、`/..%2f…`、`/%2e%2e/…`、`/a/../../…`、反斜杠、`%00`、盘符两种、UNC），全部 404 且响应不含包名（`tests/web-console-pages.test.ts` A14-A22）。
+* 已用**原始 socket**覆盖 10 类载荷（`/../package.json`、`/..%2f…`、`/%2e%2e/…`、`/a/../../…`、反斜杠、`%00`、盘符两种、UNC，以及**真逃逸**载荷 `/%2e%2e%2f.tmp/tests/<dir>/probe.css`），全部 404 且响应不含被指向文件的内容（`tests/web-console-pages.test.ts` A14-A22 + T9 新增 A16d）。
+* 两道防线各自能挡住什么（T9 实测，修正早期描述）：① **URL 解析层**会把 `..`/`%2e%2e`/`.%2e`/`%2e.` 当 dot-segment 归一化，所以 `/../x`、`/%2e%2e/x` 到不了 `resolveAsset`；② 能被 `resolveAsset` 解码出 `/../` 的载荷必须写成 `%2e%2e%2f`（段内含编码斜杠 → 不是 dot-segment），此时只有 **`WEB_ROOT` 前缀断言**能拦住它（落点扩展名在白名单内、文件真实存在也会被拒）。A16d 专门锁这条：落点是 `.tmp/tests` 里真实存在的 `.css`，去掉前缀断言就会 200 泄内容。
 * 不做 `realpath`：`web/` 只放仓库自己提交的普通文件（R6，见 §17.6）。
 * 响应头：`content-type`（上表白名单）、`content-length`、`cache-control: no-store`、`x-content-type-options: nosniff`、`referrer-policy: no-referrer`；`/settings`、`/sessions` 额外 `content-security-policy: default-src 'self'; base-uri 'none'; form-action 'self'`（`/` 是内联脚本页，不加）。
 * 失败一律落回 router 的 404 表达式（`{error:'not found', path}`）：不区分"不存在"与"越界"，不新写 HTML 404 页。
@@ -1230,6 +1232,7 @@ preflight（sources-validate）→ patch
 | M5 | 无 SSE 推送 / 无 session / 无鉴权 / 无工具级配额 | 本期只面向本机单客户端；后续阶段再评估 |
 | M6 | 不是页面：无 CSP、无安全头、不设 CORS | 只服务协议客户端；浏览器侧由 415/406 + 无 CORS 挡住 |
 | M7 | v2 客户端（2.2.0）默认 `mode:'legacy'` 不探测；显式 `mode:'auto'` 会先发 `server/discover` | 我们回 `-32601` 后客户端回落 `initialize`（实测通过）；`tests/mcp-http.test.ts` 用 v2 客户端锁全链路 |
+| M8 | 请求兜底 `500 -32603` 是**防御分支**（正常不可达） | R-52：当前 SDK 适配层会自行结束其内部异常对应的响应（此时代码只收尾、不二次写），只有 `connect`/`handleRequest` 在 SDK 之外抛错才会走到本层 500；该分支已用只读注入探针验证（T6 审查），**无自动化用例**（伪造 req/res 与 SDK 内部实现耦合且易挂起，T9 裁决 D-T9-3：不补 CI 用例，记录于此） |
 
 ## 19. M2 T7 无 CLI 迁移（2026-12-08）
 
@@ -1250,7 +1253,7 @@ preflight（sources-validate）→ patch
 ### 19.2 包面
 
 * `package.json` 删 `bin`、`scripts.check`、`scripts.start`；保留 `build`/`test`/`serve`/`search`/`index`/`probe:cli`/`release:check`/`prepublishOnly`。
-* `files` 白名单未动；`npm pack` 清单 **154 项 / 274329 B**（2026-12-08），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`。
+* `files` 白名单未动；`npm pack` 清单 **154 项 / 278930 B**（T9 收口实测，2026-12-08；T7 收口时为 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
 * `scripts/release.mjs` 的 12 项检查不变（`dist/src/cli.js` 仍要求存在，与 `bin` 无关）；`scripts/cli-probe.mjs` 不变（3 条探针全走内部 `search`）——由 `tests/package-surface.test.ts` 与 CI 负断言双重锁定。
 
 ### 19.3 门禁耦合
@@ -1263,14 +1266,14 @@ preflight（sources-validate）→ patch
 
 | # | 遗留 | 影响 / 处置 |
 | :-- | :--- | :--- |
-| T7-1 | CLI 三命令（`search`/`answer`/`mcp`）仍各走一套「loadConfig → openIndex → buildGateway → …」装配序列，与 `assembleComponents()` 并存（判定：不是第二套 bootstrap，但是第二套装配序列） | 收敛需把「渲染运行时 DSH profile」也提成共享步骤；登记 T9，现有 CLI 输出用例是回归网 |
+| T7-1 | CLI 三命令（`search`/`answer`/`mcp`）仍各走一套「loadConfig → openIndex → buildGateway → …」装配序列，与 `assembleComponents()` 并存（判定：不是第二套 bootstrap，但是第二套装配序列） | 收敛需把「渲染运行时 DSH profile」也提成共享步骤；登记 T9，现有 CLI 输出用例是回归网。**T9 裁决（D-T9-2）：记残余风险** —— 内部维护面、不 listen/不取单实例锁/不装路由、不进产品面；不在本阶段收敛（改 `src/cli.ts` 会扩大收口改动面） |
 | T7-2 | `src/settings/sources.ts:295` 的 `EINDEX` 提示 | **已随 F1 关闭**（2026-12-08 改为「不要并行触发索引重建（管理页「重建索引」或内部 `node dist/src/cli.js index`）」）；保留本行仅为追溯 |
 | T7-3 | 托盘宿主（T8）尚未交付，开发期仍需 `npm run serve` 手动启动 | **已由 T8 关闭**（2026-12-08，§20）；保留本行仅为追溯 |
-| T7-4 | 历史章节（§10/§11/§14/§15）仍保留 M1 期 `synaptex xxx` 叙述 | 历史记录，不是当前操作指令；不改写历史，T9 统一回填 `docs/development-plan.md`/`CHANGELOG.md` |
+| T7-4 | 历史章节（§10/§11/§14/§15）仍保留 M1 期 `synaptex xxx` 叙述 | 历史记录，不是当前操作指令；不改写历史。**T9 已回填** `docs/development-plan.md` §6.5/`CHANGELOG.md`（无 CLI 现状与 Phase 1 条目） |
 
 ## 20. M2 T8 原生 Windows 托盘宿主（2026-12-08）
 
-用户面最终入口：`tray-host/` 四件套在当前用户会话里常驻一个托盘图标，启动/守护**唯一**的服务进程（`node dist/src/server/main.js`）。**不进 npm 包**（`files` 不含；是否纳入发布物由 T9 决策，D-T8-5）。实现约束：PowerShell **5.1**、UTF-8 with BOM（PS 5.1 对无 BOM 的中文脚本会按 ANSI 解码而解析失败）、`Set-StrictMode -Version 2.0`。
+用户面最终入口：`tray-host/` 四件套在当前用户会话里常驻一个托盘图标，启动/守护**唯一**的服务进程（`node dist/src/server/main.js`）。**不随 npm 包发布**（R-61 定稿，T9：`files` 与 `release.mjs` 白名单均不含，随仓库使用；§13/§20.5）。实现约束：PowerShell **5.1**、UTF-8 with BOM（PS 5.1 对无 BOM 的中文脚本会按 ANSI 解码而解析失败）、`Set-StrictMode -Version 2.0`。
 
 ### 20.1 文件与职责
 
@@ -1320,8 +1323,8 @@ wscript.exe tray-host\synaptex-tray.vbs
 | :-- | :--- | :--- |
 | T8-L1 | Windows-only（WinForms + `Global\` Mutex + WSH） | 非 Windows 平台不提供托盘；服务/CLI/测试仍跨平台 |
 | T8-L2 | CI 不执行托盘；图标/点击/气泡/多显示器/DPI/专注助手需手工验收 | 自动化只覆盖静态契约与解析；`tray-host/README.md` 给 7 条手工清单 |
-| T8-L3 | 无自定义图标（`SystemIcons.Application`） | 零二进制；后续可换 `.ico`（T9 评估） |
-| T8-L4 | 日志不轮转（`service.err.log` 承载访问日志，长会话可达 MB 级） | 每次启动截断；轮转由 T9 评估（D-T8-7） |
-| T8-L5 | `tray-host/` 不在 npm 包内 | 随仓库使用；纳入发布物由 T9 决策（D-T8-5） |
+| T8-L3 | 无自定义图标（`SystemIcons.Application`） | 零二进制；后续可换 `.ico`。**T9 裁决：不做，记残余**（换图标需引入二进制资源与打包决策，收益不抵收口风险） |
+| T8-L4 | 日志不轮转（`service.err.log` 承载访问日志，长会话可达 MB 级） | 每次启动截断。**T9 裁决：不做，记残余**（轮转策略与保留期需产品口径，D-T8-7 仍未定；当前长会话可接受） |
+| T8-L5 | `tray-host/` 不在 npm 包内 | **T9 定稿（R-61）：不随 npm 包发布**，随仓库使用；`npm pack` 154 项中 0 个 `tray-host/` 文件（§13/§20 开头） |
 | T8-L6 | attach 模式不重启外部服务 | 外部服务不可达只告警；用户需自行处理（不误杀） |
 | T8-L7 | 多用户/终端服务会话下 `Global\` 命名对象的可见性未验证 | 当前定位单用户桌面；D-T8-4 明确不降级 `Local\` |

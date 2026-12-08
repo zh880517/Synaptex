@@ -47,7 +47,7 @@ flowchart LR
 | M1.2 | 部分完成 | 代码/接口/单测完成，真实旧库迁移 + 单 source 检索回归 PASS（2026-12-06）；第二真实 KB 与跨项目 `must_not` blocked（§4.4） |
 | M1.3 | 完成 | 6 任务全完成；独立审查 3 条 should-fix 已修；live 延迟不设自动门禁（§5.5） |
 | M1.4 | 部分完成 / 发布 blocked | 6 任务交付：发布面/CI/发布检查/迁移备份/可观测性/文档；publish、CI 首跑、Node 24 本机验证未完成（§6.4） |
-| M2 | 设计中 | 常驻 Windows 托盘服务 + Web 控制台（管理页/检索页/会话页，含 LLM 设置）+ HTTP `/mcp`；无用户 CLI（§6.5，设计见 [web-console-design.md](web-console-design.md)） |
+| M2 | **Phase 1 已实现（T1–T8，2026-12-08）**；Phase 2/3 未做 | 常驻 Windows 托盘服务 + Web 控制台（管理页/检索页/会话页，含 LLM 设置）+ HTTP `/mcp`；无用户 CLI（§6.5，设计见 [web-console-design.md](web-console-design.md)） |
 
 ## 3. M1.1 答案质量与引用可信度
 
@@ -357,18 +357,26 @@ MemoryToolSource
 
 ### 6.5 M2 常驻桌面服务与 Web 控制台（设计定稿，2026-12-07）
 
-> 状态：**设计定稿，待开发**。目标：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**无用户 CLI**；LLM 设置纳入管理页。
-> 设计全文：[web-console-design.md](web-console-design.md)；Phase 1 开发任务清单：[m2-implementation-plan.md](m2-implementation-plan.md)（**该文档 §0 是需求/限制/决策的唯一来源**；按任务顺序执行直到 Phase 1 验收完成）；实现层详细规格：[m2-phase1-spec.md](m2-phase1-spec.md)。
+> 状态：**设计定稿，Phase 1 已实现（T1–T8，2026-12-08）**；Phase 2（记忆查询开关/索引高级操作/日志与备份导出）与 Phase 3（会话页内容）未做。目标：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**无用户 CLI**；LLM 设置纳入管理页。
+> 设计全文：[web-console-design.md](web-console-design.md)；Phase 1 开发任务清单：[m2-implementation-plan.md](m2-implementation-plan.md)（**该文档 §0 是需求/限制/决策的唯一来源**；按任务顺序执行直到 Phase 1 验收完成）；实现层详细规格：[m2-phase1-spec.md](m2-phase1-spec.md)；验收记录：[m2-phase1-acceptance.md](m2-phase1-acceptance.md)。
+
+**实施状态（2026-12-09，T9 收口实测）**
+
+* **T1–T8 全部交付**：单进程服务装配 → settings/热应用 → LLM 设置 + DPAPI → OpenViking 源设置 → Web 控制台 → HTTP `/mcp` → 无用户 CLI（`bin` 删除，8 → 5 条内部维护命令）→ Windows 原生托盘宿主。
+* **已不是 CLI-first + stdio MCP 的过渡实现**：产品入口只有托盘图标、Web 控制台、HTTP `/mcp`；stdio MCP 与 `index`/`search`/`answer`/`dsh-check` 仅作内部维护命令（不写进安装/升级/发布说明）。
+* **门禁（T9 收口实测）**：`npm run build` 0；`npm test` **1036 项 / 1035 pass / 1 skip / 0 fail（78 个测试文件）**；`tsc --noEmit` 0；`cli-probe --self-test` OK；`release.mjs --check` PASS；`npm pack` 154 项（不含 `tray-host/`）。
+* **已知边界**：`tray-host/` 不随 npm 包发布（R-61，随仓库使用）；publish/CI 首跑/Node 24 本机验证仍是 M1.4 遗留的 blocked/partial 项；残余风险清单见验收记录 §4（T9 产出）与 `docs/architecture.md` 各节「已知限制」。
 
 **范围**
 
 * 托盘宿主：**已拍板采用原生 Windows 宿主**（.NET/WinForms 或 PowerShell + NotifyIcon）；任务栏右下角图标、单击打开管理页、右键菜单（管理页/会话页/复制地址/重启/退出）、单实例、开机自启默认关闭、无控制台窗口。
 * 进程模型：**单 Node 服务进程**——HTTP/控制台、MCP、Gateway、AnswerService 与内嵌 DSH 同进程；DSH 通过 `src/dsh/boot.ts` 进程内启动、经接口调用，不 spawn 独立 DSH 进程；托盘宿主只守护该进程。
 * **实现原则（用户明确要求）**：允许并鼓励重构现有 CLI-first 实现；**禁止为了最小改动在原有代码上打补丁**（禁止 `if (m2)` 旁路、新旧双 bootstrap/双配置/双路由并存、留死代码）。行为兼容靠测试锁定 API/MCP/配置/索引契约；详见 [web-console-design.md](web-console-design.md) §10。
-* 管理页 `/settings`：服务状态、**LLM 设置**（HTTP 接口 `baseUrl`/`api`、模型 `model`、默认思考强度 `reasoningEffort`、`apiKeyEnv`/key、测试连接、保存/清除、答案参数）、**OpenViking 源配置**（单源兼容 + 多 `sources[]` 新增/编辑/启停/测试连接、热应用、按 source 重建索引）、索引状态、OpenViking 记忆查询开关（采集恒定）、日志/诊断/备份。
+* 管理页 `/settings`：服务状态、**LLM 设置**（HTTP 接口 `baseUrl`/`api`、模型 `model`、默认思考强度 `reasoningEffort`、`apiKeyEnv`/key、测试连接、保存/清除、答案参数）、**OpenViking 源配置**（单源兼容 + 多 `sources[]` 新增/编辑/启停/测试连接、热应用、按 source 重建索引）、索引状态、日志/诊断入口。
 * 会话页 `/sessions`：先占位与 API 契约，后续扩展。
 * HTTP MCP：`/mcp` Streamable HTTP，复用 `synaptex_search/answer/expand` 工具定义；DSH 通过 `dsh-mcp-client` 的 `streamable-http` 接入。
 * 无 CLI 化：产品入口只有托盘 + Web + `/mcp`；现有 CLI 子命令按设计 §7 迁移表逐步页面化/内部化。
+* **Phase 2（不在本期）**：OpenViking 记忆查询开关（只改 `plugin.dsh` 的 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，**采集恒定**）、索引高级操作/历史、日志/备份导出。**Phase 3**：会话页内容（数据源 A：Synaptex 自身检索/答案/反馈记录）。
 
 **验收（Phase 1）**
 

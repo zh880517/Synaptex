@@ -6,7 +6,9 @@
 >
 > **T7 已落地（2026-12-08）**：包内**无用户 bin**；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`。旧命令只剩**内部维护**形态（`node dist/src/cli.js <cmd>`，见文末「内部维护命令」），不得写进安装/升级/发布说明。
 >
-> **T8 已落地（2026-12-08）**：托盘宿主已交付——**双击 `tray-host/synaptex-tray.vbs`** 即启（**无控制台窗口**、无需终端）；单击图标打开管理页、右键五项菜单、退出先优雅停服务。功能/排障/自启见 [tray-host/README.md](tray-host/README.md)。`tray-host/` **暂不随 npm 包发布**（是否纳入发布物由 T9 决策）。
+> **T8 已落地（2026-12-08）**：托盘宿主已交付——**双击 `tray-host/synaptex-tray.vbs`** 即启（**无控制台窗口**、无需终端）；单击图标打开管理页、右键五项菜单、退出先优雅停服务。功能/排障/自启见 [tray-host/README.md](tray-host/README.md)。`tray-host/` **不随 npm 包发布**（R-61 定稿：`package.json#files` 与发布检查白名单均不含，随仓库使用）。
+>
+> **T9 收口（2026-12-08）**：**R-48 已修** —— `index.db` 损坏（非 SQLite）时**降级不崩**：服务照常启动、只打一条「索引库不可读」日志，检索/控制台正常、`/api/answer` 503、重建仍映射 500 `EINDEX`；并补测 R-38/R-41/R-49/R-50/R-53/R-60。门禁：`npm test` **1036 项（78 个测试文件）/ 1035 pass / 1 skip / 0 fail**。
 
 ## 文档
 
@@ -45,7 +47,7 @@ npm pack             # 生成 tgz（不安装、不发布）
 npm pack --dry-run   # 只看清单
 ```
 
-包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **154 项 / 274329 B，2026-12-08**）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。
+包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **154 项 / 278930 B，2026-12-08 T9 收口**）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。`tray-host/` 不在包内（随仓库使用）。
 
 ### 启动与首次使用
 
@@ -299,7 +301,7 @@ M1.3 新增（默认关闭）：
 
 M1.4 新增（发布与运维，2026-12-07）：
 
-* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **154 项 / 274329 B（2026-12-08 实测）**。
+* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **154 项 / 278930 B（2026-12-08 T9 收口实测；T7 收口时为 274329 B）**。
 * 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/release-check/test/probe/pack/干净目录安装冒烟（服务入口 + `/health`），不跑 live OpenViking 探针）。
 * 升级/发布前人工回归清单：build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run；自动门禁脚本已随阶段产物移除。
 * 索引迁移前自动备份：旧库（`user_version<2` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
@@ -319,9 +321,15 @@ M2 T8 新增（原生 Windows 托盘宿主，2026-12-08）：
 * **只守护一个服务进程**：`Global\SynaptexTray` 单实例（失败报错，不降级 `Local\`）；服务已由外部启动时 **attach 只读托管**（不接管/不 kill/不重启）；退出先 `POST /api/shutdown`（JSON + `X-Synaptex-Request: 1`、不带 Origin）→ 轮询 ≤10s → 超时经 CIM 命令行校验后才强杀子进程；崩溃按 1/2/5s 退避重启（60s 内最多 3 次）。
 * **日志**：`<dataDir>/logs/tray.log`（托盘事件，脱敏）+ `service.out.log` / `service.err.log`（子进程输出，每次启动截断）。
 * **开机自启默认关闭**：`install.ps1 -Enable/-Disable/-Status` 只写当前用户启动文件夹、**不写注册表**；`-Disable` 三条件校验（打印绝对路径 → 父目录断言 → 读回 `.lnk` 目标指向本仓库 vbs）不符即拒绝删除。
-* **发布物边界**：`tray-host/` **暂不随 npm 包发布**（`files` 不含；是否纳入由 T9 决策）。
+* **发布物边界**：`tray-host/` **不随 npm 包发布**（R-61 定稿，T9）：`files`（8 项）与 `scripts/release.mjs` 白名单都不含它，`npm pack` 154 项里 0 个 `tray-host/` 文件；托盘随仓库使用（从仓库内双击 VBS）。
 
-测试 **1019** 项（74 个测试文件，2026-12-08 实测）。
+M2 T9 新增（回归 / 安全 / 文档，2026-12-08）：
+
+* **R-48 损坏索引库兜底**：`startService` 读 `index.db` 的所有路径（启动装配、每请求快照、启动统计）统一降级为「无索引」，只打**一条** `[service] 索引库不可读（…）` 日志；`ensure()` 语义不变（重建仍 `EINDEX` 500），`answer` 因无 sections 关闭（`/api/answer` 503）。用例：`tests/service-corrupt-index.test.ts`（9 例，含防御分支）。
+* **补测**：死导出 `buildClientForSource` 删除（R-38）；probe 错误截断真触发（R-41）；真逃逸载荷 `/%2e%2e%2f…` + CSRF 错误码语义（R-49）；per-source 重建失败仍 `200 + ok:false + errors[]`、sources 路由 256KB 上限（R-50）；MCP 工具 schema/逐字错误文案/service 真实请求（R-53）；托盘预检失败「先清理 UI 再 exit 1」静态锁（R-60）。
+* **文档同步**：architecture / development-plan / m2-implementation-plan / web-console-design / 本 README / CHANGELOG 与实现一致；**Phase 1 验收记录**（六行矩阵逐条证据 + M1–M14 手工项 + 残余风险 24 条）见 [docs/m2-phase1-acceptance.md](docs/m2-phase1-acceptance.md)，各节「已知限制」见 `docs/architecture.md`。
+
+测试 **1036** 项（78 个测试文件，2026-12-09 T9 实测；基线 1019 → 1036，用例只增）。
 
 默认关闭（有实现，按需开启）：strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
 
@@ -334,6 +342,7 @@ M2 T8 新增（原生 Windows 托盘宿主，2026-12-08）：
 * 多跳答案质量仍不足（M1.1b 部分达成，目标未达）；列入可选 M1.1c（两遍生成/按子问题检索/更强模型）。
 * 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
 * 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 154 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
+* T9 收口后的残余风险与整体边界（24 条已登记残余 + 待人工项、`tray-host/` 发布边界）见 [T9 验收记录](docs/m2-phase1-acceptance.md) §4 与 `docs/architecture.md` 各节「已知限制」（§15.7/§17.6/§18.6/§19.4/§20.5）。
 
 ## 测试
 

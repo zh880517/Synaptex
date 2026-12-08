@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (M1.1 / M1.1b / M1.2 / M1.3, 2026-12-05 ~ 2026-12-07)
+## Unreleased (M1.1 ~ M1.4 / M2 Phase 1, 2026-12-05 ~ 2026-12-08)
 
 ### Added
 
@@ -144,6 +144,38 @@ Engram 实验移除（2026-12-07，`b3b1b01` 之后）：
 
 * 移除评测目录 `eval/`（数据集、runs、reports、adapters、评分/judge/gate 脚本与评测 README）及工作区 `.tmp/` 评测/团队临时数据；这些是评测阶段产物，不参与运行时与正常开发门禁，相关历史结论仅保留在 git 历史。
 * 同步清理 README / 架构 / 开发计划中的评测入口、命令、门槛、结果与报告链接；升级/发布前改按人工回归清单执行（build/test、check/search/answer/citation 抽检、迁移前备份与回滚）。
+
+### Added
+
+M2 Phase 1：常驻服务 + Web 控制台 + HTTP MCP + 托盘（2026-12-07 ~ 2026-12-08）：
+
+* **单进程常驻服务**（T1）：`startService()` 是唯一装配路径（config → 单实例锁 → 运行时 DSH profile → 密钥注入 → IndexStore → Gateway（单层联邦）→ AnswerService → Settings → HTTP → listen），`close()` 幂等且按序释放；`src/http.ts` 拆为 `src/server/**`（路由/静态/错误映射）。
+* **Settings 服务**（T2）：统一配置模型（LLM / sources / answer）+ 校验 / 备份 / 原子写 / 热应用；启动与热应用共用 `assembleComponents()` 一条构造路径。
+* **LLM 设置 + DPAPI**（T3）：`baseUrl` / `api` / `model` / `reasoningEffort`（缺省 `auto`，按模型能力校验并给可选档位）/ `apiKeyEnv` / key、测试连接、保存与清除；key 用 Windows DPAPI 存 `<dataDir>/secrets/llm.bin`，不回显、不落 `config.json` 明文、不进日志；运行时 DSH profile 由 settings 渲染到 `<dataDir>/dsh-profile/`。
+* **OpenViking 源配置**（T4）：单源旧配置兼容 + 多 `sources[]` 新增/编辑/删除/启停、测试连接（`/health` + `fs/ls`）、热应用、按 source 重建索引与计数展示；损坏 `index.db` 时视图降级为 warning 而不是 500。
+* **Web 控制台**（T5）：`/settings` 四区块（服务状态 / LLM / OpenViking 源 / 日志路径）、`/sessions` 占位、`/` 检索页保留；统一导航与样式；写接口 CSRF 三条件（Content-Type / `X-Synaptex-Request` / 同端口回环 Origin）；静态服务扩展名白名单 + `WEB_ROOT` 前缀断言。
+* **HTTP MCP**（T6）：`POST /mcp` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`），复用 `synaptex_search` / `synaptex_answer` / `synaptex_expand`，工具在进程内执行；stdio 仅内部兼容。
+* **Windows 原生托盘宿主**（T8）：`tray-host/` 四件套（VBS 无控制台启动 + PowerShell `NotifyIcon` + `install.ps1` 自启 + README）；`Global\SynaptexTray` 单实例、attach 只读托管、优雅退出、崩溃退避重启（1/2/5s，60s 内最多 3 次）；**不随 npm 包发布**（R-61）。
+
+### Changed
+
+* **无用户 CLI**（T7）：删除 npm `bin` 与 `synaptex` 可执行入口；命令集 8 → 5（`index` / `search` / `answer` / `mcp` / `dsh-check` 降为**内部维护命令**，`node dist/src/cli.js <cmd>`）；用户入口 = 托盘 + Web 控制台 + `POST /mcp`；`package.json` 删 `bin` / `scripts.check` / `scripts.start`、保留并新增 `serve`。
+* 服务入口收敛为 `node dist/src/server/main.js`（`npm run serve`）；CI 安装冒烟改为「服务入口存在 + 无 `.bin/synaptex` + `/health` 200 + SIGTERM 退出 0 + 端口可重绑」。
+* 删除死导出 `buildClientForSource`（`src/service/assemble.ts`，T9/R-38），`createOpenVikingClient` 仍是唯一实现。
+
+### Fixed
+
+* **R-48 损坏 `index.db` 不再崩**：`<dataDir>/index.db` 存在但不是 SQLite 时，`startService` 的三处索引读取（启动装配 / 每请求快照 / 启动统计）统一降级为「无索引」，只打一条 `[service] 索引库不可读（…）` 日志；`/health`、`/`、`/api/index/status`、`/api/settings/overview`、`/api/search`、`/mcp` 照常，`/api/answer` 503（无 sections ⇒ answer 关闭），`POST /api/index/rebuild` 仍 `500 EINDEX`。新增 `tests/service-corrupt-index.test.ts`（9 例，含 `http.ts` 防御分支）。
+* 按 source 重建时某个 source 连不上 → `POST /api/index/rebuild` 返回 `200 + ok:false + errors[]`（不再被当作基础设施错误），`created:true` 仍保留一个诚实的空索引库。
+* 控制台 `PUT /api/settings/sources` 请求体 > 256KB → `413 ETOOLARGE`（与 llm 路由同一道闸，补用例）。
+* 静态服务真逃逸载荷（`%2e%2e%2f` 解码出 `/../`，扩展名在白名单且文件真实存在）由 `WEB_ROOT` 前缀断言拦下（补 A16d 用例）。
+
+### Known limits
+
+* `tray-host/` 不随 npm 包发布（随仓库使用）；publish、CI 首跑、Node 24 本机验证仍 blocked/partial（见 `docs/development-plan.md` §6.4）。
+* 24 条已登记残余风险 + 8 条手工验收项（其中 R-13 已有 T3 手工证据、其余 7 条待人工）见 `docs/m2-phase1-acceptance.md` §4 与 `docs/architecture.md` 各节「已知限制」。
+* 托盘使用系统默认图标、日志不轮转（T9 裁决：不做，记残余）。
+* CLI 仍是第二套装配序列（`src/cli.ts` 的 `search`/`answer`/`mcp`），内部维护面、不进产品面（T9 裁决 D-T9-2：记残余）。
 
 ## 0.1.0 (2026-12-05)
 
