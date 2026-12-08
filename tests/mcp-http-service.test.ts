@@ -1,0 +1,427 @@
+/**
+ * `/mcp` 服务级端到端（M2 T6，t6-plan §4.2）：真实 `startService`，不假装配。
+ *
+ * 断言口径（对齐验收）：真实监听端口上的 MCP 握手/工具执行、热应用后**新**快照被使用、
+ * answer 关闭/开启两条真实装配路径、关闭释放端口、既有 HTTP 面不回归。
+ * 全程只写 `makeTempDir` 的 `<repo>/.tmp/tests/**`；gateway/answer 用记录型替身，
+ * 不 boot DSH、不触网、不写用户目录。
+ */
+import assert from 'node:assert/strict';
+import { createServer as createNetServer } from 'node:net';
+import { describe, it } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { defaultConfig } from '../src/config.js';
+import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
+import { startService } from '../src/service/index.js';
+import type { ServiceHandle } from '../src/service/index.js';
+import type {
+  AnswerMode,
+  AnswerResult,
+  AppConfig,
+  GatewayRunner,
+  SearchContext,
+  SearchResponse,
+} from '../src/types.js';
+import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+
+const KEY_ENV = 'SYNAPTEX_T6_SERVICE_KEY';
+/** 假 answer 的专属标记：MCP 返回文本里出现它，才能证明命中的是同一条真实装配路径。 */
+const ANSWER_MARKER = 'service-fake-answer-marker-6f2a';
+
+interface GatewayCall {
+  query: string;
+  topK?: number;
+  context?: SearchContext;
+}
+
+interface FakeGateway extends GatewayRunner {
+  id: number;
+  calls: number;
+  seen: GatewayCall[];
+}
+
+interface FakeAnswer {
+  calls: number;
+}
+
+interface Started {
+  service: ServiceHandle;
+  dir: string;
+  url: string;
+  gateways: FakeGateway[];
+  answers: FakeAnswer[];
+}
+
+function makeConfig(): AppConfig {
+  const base = defaultConfig();
+  const llm = base.llm;
+  assert.ok(llm, 'defaultConfig 必须带 llm 段');
+  return { ...base, llm: { ...llm, apiKeyEnv: KEY_ENV } };
+}
+
+/** 起真实服务：dataDir 一律 makeTempDir、port 0、无单实例锁、内存 SecretStore。 */
+async function startForTest(options: { answer?: boolean } = {}): Promise<Started> {
+  const dir = makeTempDir('t6-mcp-service-');
+  const gateways: FakeGateway[] = [];
+  const answers: FakeAnswer[] = [];
+  const service = await startService({
+    config: makeConfig(),
+    dataDir: dir,
+    port: 0,
+    lockFile: null,
+    secretStore: createMemorySecretStore('sk-initial'),
+    createGateway: (): GatewayRunner => {
+      const gateway: FakeGateway = {
+        id: gateways.length + 1,
+        calls: 0,
+        seen: [],
+        async search(query, topK, context): Promise<SearchResponse> {
+          gateway.calls += 1;
+          gateway.seen.push({ query, topK, context });
+          return { query, results: [], latencyMs: 1, degraded: false };
+        },
+      };
+      gateways.push(gateway);
+      return gateway;
+    },
+    createAnswer: options.answer === true
+      ? () => {
+        const state: FakeAnswer = { calls: 0 };
+        answers.push(state);
+        return {
+          async answer(
+            query: string,
+            _topK?: number,
+            mode?: AnswerMode,
+            _context?: SearchContext,
+          ): Promise<AnswerResult> {
+            state.calls += 1;
+            return {
+              query,
+              answer: {
+                points: [{ text: ANSWER_MARKER, citations: [] }],
+                citations: [],
+                chars: ANSWER_MARKER.length,
+                tokensEstimate: 4,
+              },
+              results: [],
+              latencyMs: 1,
+              degraded: false,
+              mode: mode ?? 'fast',
+            };
+          },
+          async dispose(): Promise<void> {
+            // 记录型替身：真实装配路径会调 dispose，这里只保证不抛。
+          },
+        };
+      }
+      : () => undefined,
+    createMemoryTools: () => [],
+    log: null,
+    info: () => undefined,
+    error: () => undefined,
+  });
+  return { service, dir, url: `http://127.0.0.1:${service.port}`, gateways, answers };
+}
+
+async function stop(started: Started): Promise<void> {
+  try {
+    await started.service.close();
+  } finally {
+    delete process.env[KEY_ENV];
+    cleanupTempDir(started.dir);
+  }
+}
+
+interface JsonResponse {
+  status: number;
+  text: string;
+  body: any;
+}
+
+function jsonHeaders(): Record<string, string> {
+  return { 'content-type': 'application/json', 'x-synaptex-request': '1' };
+}
+
+async function getJson(baseUrl: string, pathname: string): Promise<JsonResponse> {
+  const res = await fetch(`${baseUrl}${pathname}`);
+  const text = await res.text();
+  return { status: res.status, text, body: text === '' ? undefined : JSON.parse(text) };
+}
+
+async function sendJson(
+  baseUrl: string,
+  method: string,
+  pathname: string,
+  payload: unknown,
+): Promise<JsonResponse> {
+  const res = await fetch(`${baseUrl}${pathname}`, {
+    method,
+    headers: jsonHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  return { status: res.status, text, body: text === '' ? undefined : JSON.parse(text) };
+}
+
+function putJson(baseUrl: string, pathname: string, payload: unknown): Promise<JsonResponse> {
+  return sendJson(baseUrl, 'PUT', pathname, payload);
+}
+
+function postJson(baseUrl: string, pathname: string, payload: unknown): Promise<JsonResponse> {
+  return sendJson(baseUrl, 'POST', pathname, payload);
+}
+
+/** 连一次真实 SDK 客户端到 `<baseUrl>/mcp`，跑完即关。 */
+async function withClient(baseUrl: string, run: (client: Client) => Promise<void>): Promise<void> {
+  const client = new Client({ name: 'synaptex-service-test', version: '0.0.0' });
+  const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
+  await client.connect(transport);
+  try {
+    await run(client);
+  } finally {
+    await client.close();
+  }
+}
+
+function firstText(result: unknown): string {
+  const content = (result as { content?: Array<{ text?: string }> }).content;
+  return content?.[0]?.text ?? '';
+}
+
+/** 端口是否可被重新绑定（关闭后必须为 true）。 */
+function rebindPort(port: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const server = createNetServer();
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.close(() => resolve());
+    });
+  });
+}
+
+const TOOL_NAMES = ['synaptex_answer', 'synaptex_expand', 'synaptex_search'];
+
+describe('`/mcp` 真实服务端到端（T6）', () => {
+  it('真实挂载：/health 200 + MCP initialize/tools/list 200 且 3 工具', async () => {
+    const started = await startForTest();
+    try {
+      const health = await getJson(started.url, '/health');
+      assert.equal(health.status, 200);
+      assert.equal(health.body.status, 'ok');
+
+      await withClient(started.url, async (client) => {
+        assert.equal(client.getServerVersion()?.name, 'synaptex');
+        const { tools } = await client.listTools();
+        assert.deepEqual(tools.map((tool) => tool.name).sort(), TOOL_NAMES);
+      });
+      // 服务句柄端口与实际监听一致（不是配置里的缺省值）。
+      assert.equal(started.service.server.listening, true);
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('tools/call synaptex_search 走真实快照 gateway（query/project 透传）', async () => {
+    const started = await startForTest();
+    try {
+      await withClient(started.url, async (client) => {
+        const result = await client.callTool({
+          name: 'synaptex_search',
+          arguments: { query: '服务级检索', topK: 2, project: 'svc-proj' },
+        });
+        assert.notEqual(result.isError, true);
+        const text = firstText(result);
+        assert.notEqual(text, '');
+        assert.equal((JSON.parse(text) as { query: string }).query, '服务级检索');
+      });
+
+      assert.equal(started.gateways.length, 1, '启动装配只建一个 gateway');
+      const gateway = started.gateways[0];
+      assert.ok(gateway);
+      assert.deepEqual(gateway.seen, [
+        { query: '服务级检索', topK: 2, context: { project: 'svc-proj' } },
+      ]);
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('answer 未装配：synaptex_answer → isError，服务不崩', async () => {
+    const started = await startForTest();
+    try {
+      await withClient(started.url, async (client) => {
+        const result = await client.callTool({
+          name: 'synaptex_answer',
+          arguments: { query: '没有答案后端' },
+        });
+        assert.equal(result.isError, true);
+        assert.match(firstText(result), /answer backend 未配置/);
+      });
+      assert.equal(started.answers.length, 0, '未注入 createAnswer 时不得凭空造 answer');
+      // 一次失败的工具调用不能影响进程：健康检查仍 200。
+      assert.equal((await getJson(started.url, '/health')).status, 200);
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('热应用：PUT /api/settings/sources 后 MCP 打到新 gateway、旧实例零调用', async () => {
+    const started = await startForTest();
+    try {
+      assert.equal(started.gateways.length, 1);
+      const before = await getJson(started.url, '/api/settings/sources');
+      assert.equal(before.status, 200, before.text);
+
+      const saved = await putJson(started.url, '/api/settings/sources', {
+        mode: 'single',
+        openviking: {
+          baseUrl: 'http://127.0.0.1:1933',
+          kbUri: 'viking://resources/t6-hot',
+          project: 't6-hot-proj',
+        },
+        expectedDigest: before.body.digest,
+      });
+      assert.equal(saved.status, 200, saved.text);
+      assert.equal(saved.body.noop, false, '配置确实变了，不能是 noop');
+      assert.equal(started.gateways.length, 2, '热应用必须重建 gateway（新快照）');
+
+      const oldGateway = started.gateways[0];
+      const newGateway = started.gateways[1];
+      assert.ok(oldGateway);
+      assert.ok(newGateway);
+      assert.equal(newGateway.id, 2);
+
+      await withClient(started.url, async (client) => {
+        const result = await client.callTool({
+          name: 'synaptex_search',
+          arguments: { query: '热应用之后' },
+        });
+        assert.notEqual(result.isError, true);
+        assert.equal((JSON.parse(firstText(result)) as { query: string }).query, '热应用之后');
+      });
+
+      assert.equal(newGateway.calls, 1, 'MCP 必须用热应用后的新 gateway');
+      assert.equal(oldGateway.calls, 0, '旧 gateway 不得再被任何请求使用');
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('answer 已装配：synaptex_answer → isError 未设且文本为注入 fake 的标记', async () => {
+    const started = await startForTest({ answer: true });
+    try {
+      assert.equal(started.answers.length, 1, '启动装配应构造一次 answer');
+      await withClient(started.url, async (client) => {
+        const result = await client.callTool({
+          name: 'synaptex_answer',
+          arguments: { query: '有答案后端', mode: 'fast' },
+        });
+        assert.notEqual(result.isError, true);
+        const payload = JSON.parse(firstText(result)) as {
+          answer: { points: Array<{ text: string }> };
+          mode?: string;
+        };
+        assert.equal(payload.answer.points[0]?.text, ANSWER_MARKER);
+        assert.equal(payload.mode, 'fast');
+      });
+      assert.equal(started.answers[0]?.calls, 1, 'answer 必须恰被调用一次');
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('answer 热应用：PUT /api/settings/sources 后 MCP answer 命中新实例、旧实例不再被调用', async () => {
+    const started = await startForTest({ answer: true });
+    try {
+      assert.equal(started.answers.length, 1);
+      // 先打一笔，拿到旧实例的调用计数基线。
+      await withClient(started.url, async (client) => {
+        const result = await client.callTool({
+          name: 'synaptex_answer',
+          arguments: { query: '热应用前', mode: 'fast' },
+        });
+        assert.notEqual(result.isError, true);
+      });
+      const oldAnswer = started.answers[0];
+      assert.ok(oldAnswer);
+      assert.equal(oldAnswer.calls, 1);
+
+      const before = await getJson(started.url, '/api/settings/sources');
+      const saved = await putJson(started.url, '/api/settings/sources', {
+        mode: 'single',
+        openviking: {
+          baseUrl: 'http://127.0.0.1:1933',
+          kbUri: 'viking://resources/t6-hot-answer',
+          project: 't6-answer-proj',
+        },
+        expectedDigest: before.body.digest,
+      });
+      assert.equal(saved.status, 200, saved.text);
+      assert.equal(started.answers.length, 2, '热应用必须重建 answer（新快照）');
+
+      await withClient(started.url, async (client) => {
+        const result = await client.callTool({
+          name: 'synaptex_answer',
+          arguments: { query: '热应用后', mode: 'fast' },
+        });
+        assert.notEqual(result.isError, true);
+        assert.match(firstText(result), new RegExp(ANSWER_MARKER));
+      });
+      assert.equal(oldAnswer.calls, 1, '旧 answer 不得再被调用');
+      assert.equal(started.answers[1]?.calls, 1, '新 answer 必须接手');
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('close() 释放端口：MCP 请求后关闭不挂起、端口可重绑', async () => {
+    const started = await startForTest();
+    const port = started.service.port;
+    try {
+      await withClient(started.url, async (client) => {
+        const result = await client.callTool({
+          name: 'synaptex_search',
+          arguments: { query: '关闭前最后一笔' },
+        });
+        assert.notEqual(result.isError, true);
+      });
+
+      await started.service.close();
+      assert.equal(started.service.server.listening, false);
+      // 端口能立刻被重新绑定 = 没有残留监听/未决句柄。
+      await rebindPort(port);
+      // close() 幂等：二次调用不抛。
+      await started.service.close();
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('回归：同进程 /api/search、/settings 页面、/api/index/status 均正常', async () => {
+    const started = await startForTest();
+    try {
+      const search = await postJson(started.url, '/api/search', { query: '服务级 API' });
+      assert.equal(search.status, 200, search.text);
+      assert.equal(search.body.query, '服务级 API');
+
+      const page = await fetch(`${started.url}/settings`);
+      assert.equal(page.status, 200);
+      const pageHtml = await page.text();
+      assert.match(pageHtml, /data-page="settings"/);
+      assert.match(pageHtml, /id="llm-form"/);
+
+      const home = await fetch(`${started.url}/`);
+      assert.equal(home.status, 200);
+      assert.match(await home.text(), /id="query"/);
+
+      const status = await getJson(started.url, '/api/index/status');
+      assert.equal(status.status, 200);
+      assert.equal(status.body.built, false, '未重建索引时应如实报 built=false');
+      assert.equal(started.gateways[0]?.calls, 1, '/api/search 也必须走快照 gateway');
+    } finally {
+      await stop(started);
+    }
+  });
+});

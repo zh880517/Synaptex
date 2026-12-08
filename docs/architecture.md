@@ -405,7 +405,7 @@ DSH 只允许输出一个 JSON 对象：
 
 ### 7.1 HTTP
 
-> T5 已实现 Web 控制台（`/`、`/settings`、`/sessions`）与设置/索引 API（详见 §17）；`/mcp` 由 T6 实现。下表 = **当前已实现**端点；除新增控制台路由外，旧端点的响应形状逐字不变（现有测试锁定）。
+> T5 已实现 Web 控制台（`/`、`/settings`、`/sessions`）与设置/索引 API（详见 §17）；T6 已实现 MCP Streamable HTTP（`POST /mcp`，详见 §18）。下表 = **当前已实现**端点；除新增控制台路由与 `/mcp` 外，旧端点的响应形状逐字不变（现有测试锁定）。
 
 | 方法 / 路径 | 请求 | 返回 |
 | :--- | :--- | :--- |
@@ -429,8 +429,11 @@ DSH 只允许输出一个 JSON 对象：
 | `POST /api/index/rebuild` | `{sourceId?}` | 重建结果（同步；409 `EBUSY` / 500 `EINDEX`） |
 | `GET /api/sessions` | — | `{supported:false, reason:'coming in Phase 3', items:[]}` |
 | `POST /api/shutdown` | 空体 / `{}` | 202 `{ok:true, closing:true}`（先写响应，再在 flush 后优雅退出） |
+| `POST /mcp` | JSON-RPC 2.0（`Content-Type: application/json`；`Accept` 需含 `application/json` + `text/event-stream`） | MCP Streamable HTTP：`200` + JSON-RPC result/error（无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404（§18） |
 
-### 7.2 MCP（stdio）
+### 7.2 MCP 工具（stdio 与 `POST /mcp` 共用同一工厂）
+
+> 工具定义的唯一来源是 `src/mcp.ts` 的 `createMcpServer()`：stdio（`synaptex mcp`）与 HTTP `POST /mcp`（§18）共用，schema 与文案逐字一致；下表是两个入口共同的工具面。
 
 | 工具 | 输入 | 输出 |
 | :--- | :--- | :--- |
@@ -438,7 +441,7 @@ DSH 只允许输出一个 JSON 对象：
 | `synaptex_answer` | `query`、`topK?`、`mode?`、`project?`、`scopes?` | 1~5 条关键点 + citations；**不接联邦** |
 | `synaptex_expand` | `uri`、`heading` | 该 section 全文（≤6000 字）；不展开 toolRef |
 
-所有工具只读；stdout 只承载 MCP JSON-RPC，日志走 stderr。
+所有工具只读。stdio 下 stdout 只承载 MCP JSON-RPC、日志走 stderr；HTTP 下响应体只承载 JSON-RPC（§18.2），日志同样走 stderr。
 
 ### 7.3 结构化访问日志（M1.4）
 
@@ -472,7 +475,7 @@ src/
 │  ├─ index.ts            #   稳定导出面（createHttpServer + Http* / HttpConsoleDeps / SettingsOverview 类型）
 │  ├─ main.ts             #   进程入口：env / 信号 / 退出码（import 无副作用）
 │  ├─ http.ts             #   node:http server + 单层联邦包装 + memoryTools 关闭钩子
-│  ├─ router.ts           #   路由表 + 兜底错误（末尾挂 T5 控制台分发；/mcp 留位 T6）
+│  ├─ router.ts           #   路由表 + 兜底错误（末尾先走 /mcp，再挂 T5 控制台分发）
 │  ├─ routes-settings.ts  #   T5：/api/settings/{llm,sources}* + /api/index/rebuild
 │  ├─ routes-console.ts   #   T5：overview / sessions / shutdown + 页面与静态分发
 │  ├─ overview.ts         #   T5：SettingsOverview 装配 + 零值统计工厂 + packageVersion
@@ -486,6 +489,10 @@ src/
 │  ├─ federated.ts        #   /api/search 的联邦接线（委托 service/federated）
 │  ├─ errors.ts           #   HttpError
 │  └─ types.ts            #   HttpServerOptions（含 console?）/ HttpIndex / 日志条目类型
+├─ mcp-http/              #  M2 T6：/mcp Streamable HTTP（无状态 + JSON 响应，§18）
+│  ├─ index.ts            #   稳定导出面（router 取 handleMcpRequest；测试取常量）
+│  ├─ transport.ts        #   常量 + createStatelessTransport（唯一 SDK 传输耦合点）
+│  └─ handler.ts          #   路径/方法门 + 每请求 server/transport + 幂等清理 + 500 兜底
 ├─ service/               # 单进程服务装配：startService / 单实例锁 / 关闭 / 信号 / 装配 helper
 │  ├─ service.ts          #   startService + ServiceHandle + close 顺序
 │  ├─ instance-lock.ts    #   <dataDir>/synaptex.lock 单实例
@@ -1120,7 +1127,72 @@ preflight（sources-validate）→ patch
 | L3 | 静态服务不做 `realpath` | `web/` 若出现符号链接可逃逸（仓库只提交普通文件）；评审时确认无 symlink（R6） |
 | L4 | 索引重建**同步执行**（首次 1–2 分钟） | 页面 180s `AbortController` + 按钮禁用；服务端 `requestTimeout=300s`，不会 504；并发 409 `EBUSY` |
 | L5 | 无前端构建链/资源指纹 | 手写 JS + `no-store`；升级后刷新即生效 |
-| L6 | `/mcp`、托盘宿主、无 CLI 迁移不在本任务 | T6/T7/T8；`router.ts` 的 console 分发前已留位 |
+| L6 | 托盘宿主、无 CLI 迁移不在本任务 | T7/T8；`/mcp` 已在 T6 落地（§18），`router.ts` 在控制台分发前先走 mcp-http |
 | L7 | 网关/检索参数、记忆查询开关无写路由 | 页面不提供对应输入框（避免"有 UI 无接口"）；随 Phase 2 接口一起做 |
 | L8 | overview 默认不探测 OpenViking | 打开管理页不会因 OpenViking 宕机卡住；连通性由显式按钮或 `?probe=1` 触发（Q4） |
 | L9 | `SecretStoreError{ENOTSUP}` → 503 属**前置防御**，当前端到端不可达 | T2 已把 `beforePersist` 的密钥错误包成 `SettingsError{EBUILD}`（500）；该分支只能由假门面/未来直抛触发，测试 S9b-S9e 锁定，不新增顶层错误码（D4） |
+
+## 18. M2 T6 MCP Streamable HTTP（2026-12-08）
+
+`POST /mcp` 把同一套 MCP 工具挂到常驻服务上（面向 DSH 宿主），与 stdio 入口共用工具定义。**无状态、无 session、JSON 响应**是本期唯一形态；设计取舍与实现依据见 `.tmp/m2/reports/t6-plan.md`（过程产物，不入库）。测试：`tests/mcp-http.test.ts`（24 例，真实 SDK 客户端）+ `tests/mcp-http-service.test.ts`（8 例，真实 `startService`）+ `tests/mcp-http-independent.test.ts`（27 例，独立端到端）。
+
+### 18.1 模块与职责
+
+| 文件 | 职责 | 关键导出 |
+| :--- | :--- | :--- |
+| `src/mcp-http/transport.ts` | 常量 + 无状态 JSON 响应传输工厂；**唯一** `new StreamableHTTPServerTransport(...)` 点（禁依赖规则好审） | `MCP_PATH`、`MCP_ALLOWED_METHOD`、`NO_INDEX_SECTIONS`、`createStatelessTransport()` |
+| `src/mcp-http/handler.ts` | 路径判定 → 方法门（405）→ 每请求 server/transport → `connect`/`handleRequest` → `res.close` 幂等清理 → 500 兜底 | `handleMcpRequest(options, req, res, url): Promise<boolean>` |
+| `src/mcp-http/index.ts` | 稳定导出面（router 取 `handleMcpRequest`；测试取 `MCP_ALLOWED_METHOD` 等常量，避免断言写死） | 上述 5 个运行期值 |
+| `src/server/router.ts` | `/api/feedback` 之后、控制台分发（`handleSettingsApi`/`handleConsoleRequest`）之前挂载 | — |
+
+**`src/mcp.ts` 零改动**：工具定义唯一来源仍是 `createMcpServer()`（3 个工具、schema、文案与 stdio 逐字一致）；HTTP 层只做「每请求建一个 server + 一个 transport」。
+
+### 18.2 端点与传输契约
+
+| 项 | 行为 |
+| :--- | :--- |
+| 方法 | 只 `POST`；`GET/DELETE/HEAD/OPTIONS/PUT/PATCH` → `405` + `allow: POST`，体是**旧的** `{error:'method not allowed; use POST'}`（字符串错误体，不套控制台 `{error:{code,message}}`，也不是 JSON-RPC） |
+| 路径 | 精确 `/mcp`；`/mcp/` 落回 router 的原 404 `{error:'not found', path:'/mcp/'}`；query 忽略 |
+| `Accept` | 必须同时含 `application/json` 与 `text/event-stream`，否则 `406` + `-32000`（SDK 传输层校验） |
+| `Content-Type` | 必须 `application/json`，否则 `415` + `-32000` |
+| body | 由 SDK 读；上限 **4 MiB**（SDK `requestBody` 层，先看 `content-length` 再读），超限 `413` + `-32000`；坏 JSON `400` + `-32700`；batch >100 → `400` + `-32600` |
+| 成功响应 | `200` + `application/json`（JSON-RPC result/error）；**不返回** `Mcp-Session-Id`；纯通知（`notifications/*`）→ `202` 空体 |
+| JSON-RPC 方法 | `initialize`（协议版本回显）/`tools/list`/`tools/call` 由 `createMcpServer` 处理；未知方法 → `200` + `error -32601` |
+| 未知工具 | `200` + `result.isError:true` + 文本 `MCP error -32602: Tool <name> not found`（SDK 把工具错误包成内容，不是 JSON-RPC error） |
+| 兜底异常 | **仅本层 `connect`/`handleRequest` 自身抛错**（SDK 之外，如通道被提前关闭）→ `500` + `-32603`（固定文案 `internal error`，不回显 `err.message`）；SDK 适配层内部异常由 `@hono/node-server` 自行结束响应（可能不是 JSON-RPC 体），本层只在 `headersSent` 后收尾、不二次写 |
+| CORS | 不设任何 `access-control-*`；浏览器跨源预检必然失败（预期） |
+
+三套 body 上限并存、各归各管：`/api/search` 64KB、控制台写接口 256KB、`/mcp` 4 MiB（SDK 自带，不复用/不修改前两个常量）。
+
+### 18.3 为什么不复用控制台 CSRF
+
+控制台写接口要求三条件（§17.3），而 MCP 客户端（DSH 侧的 `@modelcontextprotocol/client`）只发 `content-type`/`accept`/`sec-fetch-mode`，**不带** `Origin`、**不带** `X-Synaptex-Request`——套用 `guardWriteRequest` 会让 DSH 全部 403。MCP 的跨站风险由传输层自身挡住：`content-type: application/json`（否则 415）+ `Accept` 双值（否则 406）+ 不设任何 CORS 头（浏览器预检不过）；服务仍只 bind 回环（§17.1/S1）。控制台自己的写接口守卫不受影响，未改一行。
+
+### 18.4 工具与快照
+
+* **每请求一份**：`createMcpServer({ gateway: options.gateway, sections: options.index ?? NO_INDEX_SECTIONS, ...(answer ? { answer } : {}) })`。
+* 快照来源就是 router 收到的 `options`：`createHttpServer` 每请求调 `runtime.current()`（§15.6），因此热应用后下一个 `POST /mcp` 自动用新 `gateway`/`answer`/`index`，不存在「长生命周期 transport 抱住旧组件」的路径。
+* `gateway` 与 stdio 同源：都是预包联邦的 `FederatedGateway`（关闭态即裸 gateway），语义与 `/api/search` 一致。
+* `sections` 缺省用 `NO_INDEX_SECTIONS`（`getSections → null`）：`synaptex_expand` 返回与 stdio 同款 `section not found: uri#heading`，不新增分支。
+* `answer` 是进程内同一个 `AnswerService`（`/api/answer` 的实现），**不 spawn 子进程、不 boot 独立 DSH 进程**；未装配时工具返回 `isError` + `answer backend 未配置…`（`src/mcp.ts:103-108`，与 §18.2「未知工具」同为 `result.isError` 形态）。
+* MCP 调用**不写** `retrieval_log`（与 stdio 一致，§18.6 M1）。
+
+### 18.5 生命周期与并发
+
+* `sessionIdGenerator: undefined`：无 session 校验、不签发 `Mcp-Session-Id`；SDK 对无 session 的 transport 有硬约束——**每请求必须新建**（复用第二次直接抛 `Stateless transport cannot be reused across requests`）。
+* 每请求也新建 `McpServer`：`Protocol.connect` 对已连接实例抛 `Already connected`；等价构造实测约 0.18 ms（未对真实工厂单独计时），单用户场景可接受（不缓存 server 正是 stateless 的前提）。
+* 清理：`res.once('close', cleanup)` 在 `connect` 之前注册，`cleanup` 内部 `let cleaned` 幂等，`void server.close().catch(() => undefined)`；请求结束即释放。
+* 并发：两个并发 POST 各自独立 server/transport，零共享；实测两笔 `tools/call`（10/60 ms 交错）各回自己的结果、完成顺序正确。
+* 关服：`doClose` 先 `server.close()` 等在途请求（与 `/api/answer` 同构），MCP 请求随响应结束自然回收，无 SSE/session/定时器残留 → `ServiceHandle.close()` 未改一行。
+
+### 18.6 已知限制
+
+| # | 限制 | 影响 / 处置 |
+| :-- | :--- | :--- |
+| M1 | MCP 调用不进 `retrieval_log`，`/api/stats` 与 Phase 3 会话页看不到 MCP 流量 | 与 stdio 现状一致；若要求统计另开任务（会动 E3 统计口径） |
+| M2 | 无 index 时 `synaptex_expand` 的文案与「章节不存在」相同 | `NO_INDEX_SECTIONS` 复用 stdio 分支；不为此改 `src/mcp.ts` |
+| M3 | 未知工具是 `200 + isError:true`，不是 JSON-RPC error | SDK 行为（`McpServer` 把 `-32602` 包成工具错误内容）；客户端按 `isError` 判定即可 |
+| M4 | 无 MCP 级超时 | 沿用 Node `requestTimeout=300s`；客户端默认请求超时 60 s（SDK 默认值），deep answer 可能客户端先超时 |
+| M5 | 无 SSE 推送 / 无 session / 无鉴权 / 无工具级配额 | 本期只面向本机单客户端；后续阶段再评估 |
+| M6 | 不是页面：无 CSP、无安全头、不设 CORS | 只服务协议客户端；浏览器侧由 415/406 + 无 CORS 挡住 |
+| M7 | v2 客户端（2.2.0）默认 `mode:'legacy'` 不探测；显式 `mode:'auto'` 会先发 `server/discover` | 我们回 `-32601` 后客户端回落 `initialize`（实测通过）；`tests/mcp-http.test.ts` 用 v2 客户端锁全链路 |

@@ -305,9 +305,9 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 
 > 至此设计无阻塞待拍板项；实现细节（如托盘宿主选用 .NET 还是 PowerShell、热应用的重建边界）在实现计划中确定，不改变上述产品决策。
 
-## 12. 实现状态（M2 Phase 1 · T5，2026-12-07）
+## 12. 实现状态（M2 Phase 1 · T5+T6，2026-12-08）
 
-> 落地基线：T1-T4 已完成，T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」。**`/mcp`、托盘宿主、无 CLI 迁移不在 T5**（T6/T7/T8）。
+> 落地基线：T1-T4 已完成，T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」。**`/mcp` 已由 T6 落地**（§12.1/§12.3）；托盘宿主、无 CLI 迁移仍不在本任务（T7/T8）。
 > 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`）。
 
 ### 12.1 §3 页面与导航
@@ -317,7 +317,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | `/` | **已实现（保留检索页 + 统一导航/样式链接）** | `web/index.html`；`server/static.ts` 的 `PAGE_ROUTES` |
 | `/settings` | **已实现（四区块：服务状态 / LLM / OpenViking 源 / 日志路径）** | `web/settings.html`、`web/console.js`、`web/console.css` |
 | `/sessions` | **已实现占位**（不取数、不造假数据） | `web/sessions.html` |
-| `/mcp` | 未实现（T6） | — |
+| `/mcp` | **已实现（T6）**：`POST` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404 | `src/mcp-http/`；`server/router.ts` 挂载（详见 `docs/architecture.md` §18） |
 
 * 导航为三页静态复制的同一片段（`nav.syn-nav`，仅 `aria-current` 不同），不依赖 JS 注入。
 
@@ -352,7 +352,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | `GET /api/sessions` | 已实现（恒定占位） | `{supported:false, reason:'coming in Phase 3', items:[]}` |
 | `POST /api/shutdown` | 已实现 | 202 `{ok:true, closing:true}`；先写响应再退出 |
 | `GET /api/settings/openviking-memory` | 未实现（Phase 2） | — |
-| `POST /mcp` | 未实现（T6） | — |
+| `POST /mcp` | **已实现（T6）**：MCP Streamable HTTP，JSON-RPC 2.0、无 session、JSON 响应；协议与工具面见 `docs/architecture.md` §18 | — |
 
 ### 12.4 与设计的偏差（已裁决 / 已登记）
 
@@ -360,3 +360,4 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 2. overview 的 `tray` 段固定 `{supported:false, reason}`：托盘宿主是独立进程，服务侧不可探测（Q7，不假装有数据）。
 3. `/settings`、`/sessions` 加 `Content-Security-Policy`；`/` 不加（内联脚本页，加 CSP 只能 `'unsafe-inline'`，Q9）。
 4. 页面**不提供**网关/检索参数、记忆开关、日志查看等无接口能力的输入项（Phase 2 随接口一起做）。
+5. `/mcp` **不复用**控制台 CSRF：MCP 客户端非浏览器（不带 `Origin` / `X-Synaptex-Request`），套用守卫会让 DSH 全部 403；仍只 bind 回环，控制台写接口守卫不受影响（`docs/architecture.md` §18.3）。

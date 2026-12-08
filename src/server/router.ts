@@ -5,6 +5,7 @@
  * 测试锁定响应形状。这里只做路由与响应编排，不构造任何业务对象。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { handleMcpRequest } from '../mcp-http/index.js';
 import { HttpError } from './errors.js';
 import { emitHttpLog, truncateLogQuery } from './log.js';
 import { emptyFeedbackCounts, emptyRetrievalStats } from './overview.js';
@@ -224,8 +225,11 @@ export async function handleRequest(
       return;
     }
 
+    // `/mcp`（M2 T6）：Streamable HTTP 端点，只认精确路径 `/mcp` + POST。必须在下面两条分发
+    // 之前处理：控制台分发只认精确页路由与白名单扩展名，落到那里失败会变成 404 而不是 MCP 语义。
+    if (await handleMcpRequest(options, req, res, url)) return;
+
     // T5 控制台：设置/索引 API（对象错误体）与页面/静态分发（失败落回下面同一 404）。
-    // `/mcp` 归 T6 —— 它的路由必须插在这两行**之前**（静态分发不会遮蔽它，但优先级由 T6 显式声明）。
     if (await handleSettingsApi(options, req, res, url)) return;
     if (await handleConsoleRequest(options, req, res, url)) return;
 

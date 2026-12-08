@@ -8,8 +8,8 @@
  *
  * 404 语义是硬约束：页面/资源失败一律 `return false` 落回 router 的原 404 表达式
  * （`{error:'not found', path}`，`tests/http.test.ts` 逐字锁定），本文件**不新写** 404 分支。
- * `/mcp` 留给 T6：T6 的路由必须插在本分发**之前**（本文件只认精确页路由 + 白名单扩展名，
- * 不会遮蔽它，但 T6 插在前面即可拿到优先权）。
+ * `/mcp` 由 `src/mcp-http` 在 `router.ts` 的**更早分支**处理（先于本分发）；本文件只认精确页路由
+ * 与白名单扩展名，不负责 MCP 端点。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
