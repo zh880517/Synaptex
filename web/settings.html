@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Synaptex 管理</title>
+<link rel="stylesheet" href="/console.css" />
+</head>
+<body data-page="settings">
+<main>
+  <nav class="syn-nav" aria-label="主导航">
+    <span class="syn-brand">Synaptex</span>
+    <a class="syn-nav-link" href="/">检索</a>
+    <a class="syn-nav-link" href="/settings" aria-current="page">管理</a>
+    <a class="syn-nav-link" href="/sessions">会话</a>
+  </nav>
+
+  <h1>Synaptex 管理</h1>
+  <p class="syn-sub">本机服务 · 改动保存即热应用（无需重启）</p>
+  <ul id="flash" class="syn-flash" hidden></ul>
+
+  <!-- 区块 1：服务状态 -->
+  <section id="status" class="syn-panel">
+    <h2>服务状态
+      <button type="button" id="status-refresh" class="syn-btn syn-btn-ghost syn-btn-small">刷新</button>
+    </h2>
+    <dl id="status-kv" class="syn-kv"></dl>
+    <h3>配置校验</h3>
+    <ul id="status-invalid" class="syn-flash" hidden></ul>
+    <p id="status-config-ok" class="syn-hint" hidden>配置有效。</p>
+    <h3>OpenViking 连通性</h3>
+    <p class="syn-hint">默认只读展示；点“检测连通性”会真实请求一次 OpenViking（不落盘）。</p>
+    <p>
+      <button type="button" id="status-probe" class="syn-btn syn-btn-ghost syn-btn-small">检测连通性</button>
+      <span id="status-probe-result" class="syn-hint"></span>
+    </p>
+    <h3>索引状态</h3>
+    <table class="syn-table">
+      <thead><tr><th>source</th><th>配置</th><th>索引</th><th>documents</th><th>sections</th></tr></thead>
+      <tbody id="status-index-rows"></tbody>
+    </table>
+    <h3>告警</h3>
+    <ul id="status-warnings" class="syn-flash" hidden></ul>
+  </section>
+
+  <!-- 区块 2：LLM 设置 -->
+  <section id="llm" class="syn-panel">
+    <h2>LLM 设置</h2>
+    <form id="llm-form" autocomplete="off">
+      <div class="syn-field">
+        <label for="llm-base-url">HTTP 接口（OpenAI 兼容端点）</label>
+        <input id="llm-base-url" data-field="llm.baseUrl" type="url" required placeholder="https://llm.example.com/v1" />
+        <p class="syn-hint">协议：<code>chat-completions</code>（Phase 1 固定）</p>
+      </div>
+      <div class="syn-field">
+        <label for="llm-model">模型</label>
+        <input id="llm-model" data-field="llm.model" type="text" required placeholder="deepseek-flash" />
+      </div>
+      <div class="syn-field">
+        <label for="llm-effort">默认思考强度</label>
+        <select id="llm-effort" data-field="llm.reasoningEffort"></select>
+        <p id="llm-effort-note" class="syn-hint" hidden>该模型未在内置目录中，可选档位为固定枚举（未被模型确认）。</p>
+      </div>
+      <div class="syn-field">
+        <label for="llm-api-key-env">密钥环境变量名</label>
+        <input id="llm-api-key-env" data-field="llm.apiKeyEnv" type="text" required placeholder="LITLLM_API_KEY" />
+      </div>
+      <div class="syn-field">
+        <label for="llm-api-key">API Key（留空表示不修改；永不回显）</label>
+        <input id="llm-api-key" data-field="llm.apiKey" type="password" autocomplete="new-password" placeholder="已配置；留空表示不修改" />
+        <p id="llm-key-state" class="syn-hint">密钥状态未知。</p>
+      </div>
+      <details class="syn-details">
+        <summary>答案参数（高级）</summary>
+        <div class="syn-field">
+          <label for="llm-answer-mode">答案模式</label>
+          <select id="llm-answer-mode" data-field="answer.mode">
+            <option value="auto">auto</option>
+            <option value="fast">fast</option>
+            <option value="deep">deep</option>
+          </select>
+        </div>
+        <div class="syn-field">
+          <label for="llm-answer-topk">candidateTopK</label>
+          <input id="llm-answer-topk" data-field="answer.candidateTopK" type="number" min="1" step="1" />
+        </div>
+        <div class="syn-field">
+          <label for="llm-answer-timeout">timeoutMs</label>
+          <input id="llm-answer-timeout" data-field="answer.timeoutMs" type="number" min="1" step="1" />
+        </div>
+        <div class="syn-field">
+          <label for="llm-answer-citation">citationCheck</label>
+          <select id="llm-answer-citation" data-field="answer.citationCheck">
+            <option value="off">off</option>
+            <option value="heuristic">heuristic</option>
+            <option value="strict">strict</option>
+          </select>
+        </div>
+        <p class="syn-hint">保存后立即热应用；高级项以外的答案参数不在本页暴露。</p>
+      </details>
+      <div class="syn-actions">
+        <button type="button" id="llm-test" class="syn-btn syn-btn-ghost">测试连接</button>
+        <button type="submit" id="llm-save" class="syn-btn">保存并应用</button>
+        <button type="button" id="llm-clear" class="syn-btn syn-btn-danger">清除密钥</button>
+      </div>
+      <p id="llm-last-test" class="syn-hint" hidden></p>
+    </form>
+  </section>
+
+  <!-- 区块 3：OpenViking 源 -->
+  <section id="sources" class="syn-panel">
+    <h2>OpenViking 源</h2>
+    <p class="syn-hint">单源写入 <code>openviking.*</code>；多源整段替换 <code>sources[]</code>。切换会整段重写。</p>
+    <p>
+      <span class="syn-inline"><input id="sources-mode-single" type="radio" name="sources-mode" value="single" /> <label for="sources-mode-single">单源（旧配置）</label></span>
+      <span class="syn-inline"><input id="sources-mode-multi" type="radio" name="sources-mode" value="multi" /> <label for="sources-mode-multi">多源</label></span>
+    </p>
+
+    <div id="sources-single">
+      <h3>单源</h3>
+      <div class="syn-field">
+        <label for="source-base-url">baseUrl</label>
+        <input id="source-base-url" data-field="openviking.baseUrl" type="url" placeholder="http://127.0.0.1:1933" />
+      </div>
+      <div class="syn-field">
+        <label for="source-kb-uri">kbUri</label>
+        <input id="source-kb-uri" data-field="openviking.kbUri" type="text" placeholder="viking://resources/mlbb/battle" />
+      </div>
+      <div class="syn-field">
+        <label for="source-project">project</label>
+        <input id="source-project" data-field="openviking.project" type="text" placeholder="mltrunk" />
+      </div>
+    </div>
+
+    <div id="sources-multi" hidden>
+      <h3>源列表</h3>
+      <table class="syn-table">
+        <thead><tr><th>id</th><th>baseUrl</th><th>kbUri</th><th>project</th><th>scope</th><th>启用</th><th></th></tr></thead>
+        <tbody id="sources-rows"></tbody>
+      </table>
+      <p><button type="button" id="sources-add" class="syn-btn syn-btn-ghost syn-btn-small">+ 新增源</button></p>
+      <div class="syn-field">
+        <label for="sources-default-project">defaultProject</label>
+        <select id="sources-default-project" data-field="defaultProject"></select>
+        <p class="syn-hint">只列出 enabled 且 scope=project 的 source。</p>
+      </div>
+    </div>
+
+    <h3>索引状态</h3>
+    <table class="syn-table">
+      <thead><tr><th>source</th><th>配置</th><th>索引</th><th>documents</th><th>sections</th></tr></thead>
+      <tbody id="sources-index-rows"></tbody>
+    </table>
+    <h3>告警</h3>
+    <ul id="sources-warnings" class="syn-flash" hidden></ul>
+    <div class="syn-actions">
+      <button type="button" id="sources-test" class="syn-btn syn-btn-ghost">测试连接</button>
+      <button type="button" id="sources-save" class="syn-btn">保存并应用</button>
+      <button type="button" id="sources-rebuild" class="syn-btn syn-btn-ghost">重建索引</button>
+    </div>
+    <p class="syn-hint">重建索引为同步执行：首次可能需要 1–2 分钟，页面等待上限 180s。重复点击会得到“重建进行中”。</p>
+    <p id="sources-result" class="syn-hint" hidden></p>
+  </section>
+
+  <!-- 区块 4：日志 / 诊断 -->
+  <section id="logs" class="syn-panel">
+    <h2>日志 / 诊断</h2>
+    <dl id="logs-kv" class="syn-kv"></dl>
+    <p class="syn-hint">服务日志输出到进程 stdout/stderr（托盘宿主写入 logs/tray.log）；本版本不提供日志在线查看/导出（Phase 2）。</p>
+  </section>
+</main>
+<script src="/console.js" defer></script>
+</body>
+</html>

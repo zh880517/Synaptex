@@ -1,0 +1,175 @@
+/**
+ * 控制台级路由 + 页面/静态分发（T5 §1.6/§4）。
+ *
+ *   GET  /api/settings/overview   （`?probe=1` 才探测 OpenViking）
+ *   GET  /api/sessions            （恒返回 supported:false，不假装有数据）
+ *   POST /api/shutdown            （先写 202，再在响应 flush 后优雅退出）
+ *   GET|HEAD /、/settings、/sessions、/<asset>   （`web/` 目录服务）
+ *
+ * 404 语义是硬约束：页面/资源失败一律 `return false` 落回 router 的原 404 表达式
+ * （`{error:'not found', path}`，`tests/http.test.ts` 逐字锁定），本文件**不新写** 404 分支。
+ * `/mcp` 留给 T6：T6 的路由必须插在本分发**之前**（本文件只认精确页路由 + 白名单扩展名，
+ * 不会遮蔽它，但 T6 插在前面即可拿到优先权）。
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  CONSOLE_UNAVAILABLE_MESSAGE,
+  sendApiError,
+  sendApiErrorFrom,
+  sendApiMethodNotAllowed,
+} from './api-errors.js';
+import { guardWriteRequest } from './csrf.js';
+import { buildSettingsOverview, SESSIONS_REASON } from './overview.js';
+import { sendBytes, sendJson } from './respond.js';
+import { readWebAsset, resolveAsset, resolvePage } from './static.js';
+import type { WebAsset } from './static.js';
+import type { HttpServerOptions } from './types.js';
+
+/** 只加在无内联脚本/样式的两个新页上（Q9）；`/` 是内联脚本页，加 CSP 只能 `'unsafe-inline'`，无意义。 */
+const PAGE_CSP = "default-src 'self'; base-uri 'none'; form-action 'self'";
+const CSP_PAGES: ReadonlySet<string> = new Set(['/settings', '/sessions']);
+
+/** 静态资源通用安全头（防 MIME 嗅探 + 不外泄 referrer）。 */
+const STATIC_HEADERS: Readonly<Record<string, string>> = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+};
+
+function methodOf(req: IncomingMessage): string {
+  return (req.method ?? 'GET').toUpperCase();
+}
+
+function isReadMethod(method: string): boolean {
+  return method === 'GET' || method === 'HEAD';
+}
+
+function sendAsset(res: ServerResponse, asset: WebAsset, body: Buffer, csp: boolean): void {
+  sendBytes(res, body, {
+    contentType: asset.mime,
+    headers: csp ? { ...STATIC_HEADERS, 'content-security-policy': PAGE_CSP } : { ...STATIC_HEADERS },
+  });
+}
+
+/** 页面与静态资源；返回 false = 不是本层能提供的东西（交给 router 的 JSON 404）。 */
+async function serveStatic(
+  res: ServerResponse,
+  pathname: string,
+  method: string,
+): Promise<boolean> {
+  const page = resolvePage(pathname);
+  if (page !== undefined) {
+    // 精确页路由：方法先判（POST /settings → 405），再读文件（失败 → 404）。
+    if (!isReadMethod(method)) {
+      sendApiMethodNotAllowed(res, 'GET');
+      return true;
+    }
+    const body = await readWebAsset(page);
+    if (body === undefined) return false;
+    sendAsset(res, page, body, CSP_PAGES.has(pathname));
+    return true;
+  }
+
+  const asset = resolveAsset(pathname);
+  if (asset === undefined) return false;
+  const body = await readWebAsset(asset);
+  // 不存在 / 越界 / 扩展名不在白名单：统一落到 router 的 404（不区分"不存在"与"越界"）。
+  if (body === undefined) return false;
+  if (!isReadMethod(method)) {
+    sendApiMethodNotAllowed(res, 'GET');
+    return true;
+  }
+  sendAsset(res, asset, body, false);
+  return true;
+}
+
+/** 控制台诊断日志通道（`deps.log`，由 `startService` 注入 `info`）。 */
+type ConsoleLog = ((line: string) => void) | undefined;
+
+/** 写诊断：日志通道自身抛错不得影响请求处理（F6：`log` 的唯一用途）。 */
+function logDiagnostic(log: ConsoleLog, message: string): void {
+  if (log === undefined) return;
+  try {
+    log(message);
+  } catch {
+    // 忽略：诊断通道异常不影响响应。
+  }
+}
+
+/** 响应已 flush 后再触发关闭：不阻塞在途请求、也不让关闭动作发生在响应之前。 */
+function scheduleShutdown(shutdown: () => void | Promise<void>, log: ConsoleLog): void {
+  try {
+    const result = shutdown();
+    if (result !== undefined) {
+      void result.catch((err: unknown) => {
+        logDiagnostic(log, `[synaptex] shutdown 失败：${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
+  } catch (err) {
+    // 关闭钩子异常不得冒泡到请求处理（close() 自身契约是不抛），但要有诊断。
+    logDiagnostic(log, `[synaptex] shutdown 调用失败：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * 控制台级路由 + 页面/静态分发。返回 true = 已写响应。
+ */
+export async function handleConsoleRequest(
+  options: HttpServerOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<boolean> {
+  const pathname = url.pathname;
+  const method = methodOf(req);
+
+  try {
+    if (pathname === '/api/settings/overview') {
+      if (!isReadMethod(method)) {
+        sendApiMethodNotAllowed(res, 'GET');
+        return true;
+      }
+      const deps = options.console;
+      if (deps === undefined) {
+        sendApiError(res, 503, 'EUNAVAILABLE', CONSOLE_UNAVAILABLE_MESSAGE);
+        return true;
+      }
+      sendJson(res, 200, await buildSettingsOverview({ deps, options, req }));
+      return true;
+    }
+
+    if (pathname === '/api/sessions') {
+      if (!isReadMethod(method)) {
+        sendApiMethodNotAllowed(res, 'GET');
+        return true;
+      }
+      // Phase 1 占位：恒定形状，不依赖 console 依赖，也不读任何会话历史。
+      sendJson(res, 200, { supported: false, reason: SESSIONS_REASON, items: [] });
+      return true;
+    }
+
+    if (pathname === '/api/shutdown') {
+      if (method !== 'POST') {
+        sendApiMethodNotAllowed(res, 'POST');
+        return true;
+      }
+      if (guardWriteRequest(req, res)) return true;
+      const shutdown = options.console?.shutdown;
+      if (shutdown === undefined) {
+        sendApiError(res, 503, 'EUNAVAILABLE', CONSOLE_UNAVAILABLE_MESSAGE);
+        return true;
+      }
+      // 先挂 finish 再写响应：保证关闭动作一定发生在响应 flush 之后。
+      res.once('finish', () => {
+        setImmediate(() => scheduleShutdown(shutdown, options.console?.log));
+      });
+      sendJson(res, 202, { ok: true, closing: true });
+      return true;
+    }
+
+    // 页面路由表 + 静态资源；解析不到一律 false → router 的 JSON 404（含全部 /api 未命中路径）。
+    return await serveStatic(res, pathname, method);
+  } catch (err) {
+    sendApiErrorFrom(res, err);
+    return true;
+  }
+}

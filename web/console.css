@@ -1,0 +1,327 @@
+/*
+ * Synaptex Web 控制台共享样式（T5）。
+ *
+ * 约束（t5-plan §5.1）：
+ * - 不出现裸 `body{}` / `main{}` / `header{}` / `form{}` / `button{}` 规则 —— 所有基础规则都挂
+ *   `body[data-page=...]` 前缀，避免覆盖 `web/index.html` 的内联样式（检索页样式自包含）。
+ * - 变量名与 `web/index.html` 的内联 `:root` 保持同一套（观感统一，暗色逻辑同一份）。
+ */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #1f2328;
+  --muted: #6b7280;
+  --border: #d8dde3;
+  --accent: #2563eb;
+  --accent-soft: #e8efff;
+  --warn: #b45309;
+  --warn-soft: #fff4e5;
+  --danger: #b91c1c;
+  --danger-soft: #fdecec;
+  --ok: #15803d;
+  --ok-soft: #e7f6ec;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181c;
+    --panel: #1f2228;
+    --text: #e6e8eb;
+    --muted: #9aa3ad;
+    --border: #343a42;
+    --accent: #7aa2ff;
+    --accent-soft: #232c3f;
+    --warn: #f0b04e;
+    --warn-soft: #3a2e1c;
+    --danger: #ff8f8f;
+    --danger-soft: #3a2020;
+    --ok: #6ee7a0;
+    --ok-soft: #1c3326;
+  }
+}
+
+/* ---- 共享导航（三页静态复制同一片段，仅 aria-current 不同） ---- */
+
+.syn-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 22px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.syn-brand {
+  margin-right: 10px;
+  font: 600 15px/1.4 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  letter-spacing: 0.2px;
+}
+
+.syn-nav-link {
+  padding: 4px 10px;
+  border-radius: 8px;
+  color: var(--muted);
+  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  text-decoration: none;
+}
+
+.syn-nav-link:hover { color: var(--accent); background: var(--accent-soft); }
+
+.syn-nav-link[aria-current="page"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+/* ---- 管理页 / 会话页基础排版（只命中 data-page 页面） ---- */
+
+body[data-page="settings"],
+body[data-page="sessions"] {
+  margin: 0;
+  padding: 32px 16px 72px;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body[data-page="settings"] main,
+body[data-page="sessions"] main {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+body[data-page="settings"] h1,
+body[data-page="sessions"] h1 {
+  margin: 0 0 4px;
+  font-size: 22px;
+  letter-spacing: 0.2px;
+}
+
+body[data-page="settings"] h2,
+body[data-page="sessions"] h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  font-size: 17px;
+}
+
+body[data-page="settings"] h3,
+body[data-page="sessions"] h3 {
+  margin: 18px 0 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.syn-sub {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.syn-panel {
+  margin: 0 0 18px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+/* ---- 全局提示 ---- */
+
+.syn-flash {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.syn-flash li {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.syn-flash li.syn-ok { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+.syn-flash li.syn-warn { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+.syn-flash li.syn-error { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+
+/* ---- 键值表 / 索引表 ---- */
+
+.syn-kv {
+  display: grid;
+  grid-template-columns: minmax(120px, 200px) 1fr;
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.syn-kv dt { color: var(--muted); }
+.syn-kv dd { margin: 0; overflow-wrap: anywhere; }
+
+.syn-code {
+  font: 12px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.syn-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.syn-table th,
+.syn-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.syn-table th { color: var(--muted); font-weight: 600; }
+.syn-table tbody tr:last-child td { border-bottom: none; }
+
+.syn-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+}
+
+/* ---- 表单 ---- */
+
+.syn-field {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 12px;
+}
+
+.syn-field > label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.syn-field input,
+.syn-field select,
+.syn-field textarea,
+.syn-table input,
+.syn-table select {
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.syn-field input:focus,
+.syn-field select:focus,
+.syn-table input:focus,
+.syn-table select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.syn-field input[aria-invalid="true"],
+.syn-table input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.syn-field-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.syn-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.syn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 0;
+}
+
+.syn-btn {
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.syn-btn:disabled { opacity: 0.55; cursor: default; }
+
+.syn-btn-ghost {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--text);
+}
+
+.syn-btn-danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.syn-btn-small {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.syn-details {
+  margin: 4px 0 0;
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+}
+
+.syn-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.syn-row-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.syn-placeholder {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.syn-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 14px;
+  font-size: 14px;
+}
+
+@media (max-width: 640px) {
+  .syn-kv { grid-template-columns: 1fr; }
+  .syn-kv dt { margin-top: 8px; }
+}

@@ -1,0 +1,368 @@
+/**
+ * T5 页面与静态资源（t5-plan §6.1 A1-A35）。
+ *
+ * 口径：真实 `startService`（port 0 + lockFile:null + 内存 SecretStore），页面来自 `web/`；
+ * 穿越用例必须用原始 `node:http.request({path})`（`fetch` 会把 `..` 归一化，测不出真实行为）。
+ * 临时目录只用 `makeTempDir/cleanupTempDir`（`.tmp/tests`）。
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import http from 'node:http';
+import type { IncomingHttpHeaders } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { defaultConfig } from '../src/config.js';
+import { resolveAsset } from '../src/server/static.js';
+import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
+import { startService } from '../src/service/index.js';
+import type { ServiceHandle } from '../src/service/index.js';
+import type { GatewayRunner, SearchResponse } from '../src/types.js';
+import { cleanupTempDir, makeTempDir, WORKSPACE_ROOT } from './helpers/tmp.js';
+
+const gateway: GatewayRunner = {
+  async search(query: string): Promise<SearchResponse> {
+    return { query, results: [], latencyMs: 1, degraded: false };
+  },
+};
+
+interface RawResponse {
+  status: number;
+  headers: IncomingHttpHeaders;
+  body: string;
+}
+
+/** 原始请求：路径原样发出（不做 URL 归一化），用于穿越载荷。 */
+function rawRequest(port: number, requestPath: string, method = 'GET'): Promise<RawResponse> {
+  return new Promise<RawResponse>((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: requestPath, method }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function readWeb(file: string): string {
+  return readFileSync(path.join(WORKSPACE_ROOT, 'web', file), 'utf8');
+}
+
+/** 页面里所有导航链接的 href（`class="syn-nav-link"` 修饰）。 */
+function navLinks(html: string): string[] {
+  const links: string[] = [];
+  const pattern = /<a class="syn-nav-link" href="([^"]+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(html)) !== null) {
+    if (match[1] !== undefined) links.push(match[1]);
+  }
+  return links;
+}
+
+/** `aria-current="page"` 所在的那一个链接的 href。 */
+function currentLink(html: string): string | undefined {
+  const pattern = /<a class="syn-nav-link" href="([^"]+)" aria-current="page"/;
+  return pattern.exec(html)?.[1];
+}
+
+function countOf(html: string, needle: string): number {
+  return html.split(needle).length - 1;
+}
+
+let service: ServiceHandle;
+let dir = '';
+let baseUrl = '';
+
+describe('web 控制台页面与静态资源（T5）', () => {
+  before(async () => {
+    dir = makeTempDir('t5-web-pages-');
+    service = await startService({
+      config: defaultConfig(),
+      dataDir: dir,
+      port: 0,
+      lockFile: null,
+      secretStore: createMemorySecretStore('sk-pages-initial'),
+      createGateway: () => gateway,
+      createAnswer: () => undefined,
+      createMemoryTools: () => [],
+      log: null,
+      info: () => undefined,
+      error: () => undefined,
+    });
+    baseUrl = `http://127.0.0.1:${service.port}`;
+  });
+
+  after(async () => {
+    try {
+      await service.close();
+    } finally {
+      cleanupTempDir(dir);
+    }
+  });
+
+  async function getPage(pathname: string): Promise<{ status: number; text: string; contentType: string }> {
+    const res = await fetch(`${baseUrl}${pathname}`);
+    const text = await res.text();
+    return { status: res.status, text, contentType: res.headers.get('content-type') ?? '' };
+  }
+
+  it('A1 GET / 返回检索页（text/html + 导航）', async () => {
+    const page = await getPage('/');
+    assert.equal(page.status, 200);
+    assert.match(page.contentType, /^text\/html/);
+    assert.match(page.text, /class="syn-nav"/);
+    assert.equal(navLinks(page.text).length, 3);
+  });
+
+  it('A2 GET /settings 返回管理页（text/html + 导航）', async () => {
+    const page = await getPage('/settings');
+    assert.equal(page.status, 200);
+    assert.match(page.contentType, /^text\/html/);
+    assert.match(page.text, /class="syn-nav"/);
+    assert.equal(navLinks(page.text).length, 3);
+  });
+
+  it('A3 GET /sessions 返回会话占位页（text/html + 导航）', async () => {
+    const page = await getPage('/sessions');
+    assert.equal(page.status, 200);
+    assert.match(page.contentType, /^text\/html/);
+    assert.match(page.text, /class="syn-nav"/);
+    assert.equal(navLinks(page.text).length, 3);
+  });
+
+  it('A4 GET / 仍是原检索页（id="query" 与 /api/search 不回归）', async () => {
+    const page = await getPage('/');
+    assert.match(page.text, /Synaptex/);
+    assert.match(page.text, /id="query"/);
+    assert.match(page.text, /\/api\/search/);
+  });
+
+  it('A5 / 的 aria-current 恰好一个且指向检索页', async () => {
+    const page = await getPage('/');
+    assert.equal(countOf(page.text, 'aria-current="page"'), 1);
+    assert.equal(currentLink(page.text), '/');
+  });
+
+  it('A6 /settings 的 aria-current 恰好一个且指向管理页', async () => {
+    const page = await getPage('/settings');
+    assert.equal(countOf(page.text, 'aria-current="page"'), 1);
+    assert.equal(currentLink(page.text), '/settings');
+  });
+
+  it('A7 /sessions 的 aria-current 恰好一个且指向会话页', async () => {
+    const page = await getPage('/sessions');
+    assert.equal(countOf(page.text, 'aria-current="page"'), 1);
+    assert.equal(currentLink(page.text), '/sessions');
+  });
+
+  it('A8 GET /console.css 返回 text/css 且含 .syn-nav', async () => {
+    const page = await getPage('/console.css');
+    assert.equal(page.status, 200);
+    assert.match(page.contentType, /^text\/css/);
+    assert.match(page.text, /\.syn-nav/);
+  });
+
+  it('A9 GET /console.js 返回 text/javascript 且不用 innerHTML', async () => {
+    const page = await getPage('/console.js');
+    assert.equal(page.status, 200);
+    assert.match(page.contentType, /^text\/javascript/);
+    assert.equal(page.text.includes('innerHTML'), false);
+  });
+
+  it('A10 GET /settings.html 由静态白名单直接提供', async () => {
+    const page = await getPage('/settings.html');
+    assert.equal(page.status, 200);
+    assert.match(page.contentType, /^text\/html/);
+  });
+
+  it('A11 POST /settings → 405 + allow:GET', async () => {
+    const res = await fetch(`${baseUrl}/settings`, { method: 'POST' });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get('allow'), 'GET');
+  });
+
+  it('A12 GET /nope → 404 且保留既有 JSON 形状', async () => {
+    const res = await fetch(`${baseUrl}/nope`);
+    assert.equal(res.status, 404);
+    assert.match(res.headers.get('content-type') ?? '', /^application\/json/);
+    assert.deepEqual(await res.json(), { error: 'not found', path: '/nope' });
+  });
+
+  it('A13 GET /nope.css → 404 且同一 JSON 形状', async () => {
+    const res = await fetch(`${baseUrl}/nope.css`);
+    assert.equal(res.status, 404);
+    assert.deepEqual(await res.json(), { error: 'not found', path: '/nope.css' });
+  });
+
+  it('A14 穿越 /../package.json → 404', async () => {
+    const res = await rawRequest(service.port, '/../package.json');
+    assert.equal(res.status, 404);
+    assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+  });
+
+  it('A15 穿越 /..%2fpackage.json → 404', async () => {
+    const res = await rawRequest(service.port, '/..%2fpackage.json');
+    assert.equal(res.status, 404);
+    assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+  });
+
+  it('A16 穿越 /%2e%2e/package.json → 404', async () => {
+    const res = await rawRequest(service.port, '/%2e%2e/package.json');
+    assert.equal(res.status, 404);
+    assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+  });
+
+  it('A16b F4：双重编码 /%252e%252e/package.json → 404 且不回泄仓库文件', async () => {
+    // 只解码一次：%252e%252e 解码为字面量 %2e%2e（web/ 下不存在），不会变成 ..。
+    const res = await rawRequest(service.port, '/%252e%252e/package.json');
+    assert.equal(res.status, 404);
+    assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+    assert.equal(res.body.includes('"version"'), false);
+  });
+
+  it('A16c F4：单次编码 %2e%2e%2f 对照 → 404（解码一次后由 WEB_ROOT 前缀断言拦住）', async () => {
+    const res = await rawRequest(service.port, '/%2e%2e%2fpackage.json');
+    assert.equal(res.status, 404);
+    assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+  });
+
+  it('A17 穿越 /a/../../package.json → 404', async () => {
+    const res = await rawRequest(service.port, '/a/../../package.json');
+    assert.equal(res.status, 404);
+    assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+  });
+
+  it('A18 穿越 /..\\..\\package.json → 404', async () => {
+    const res = await rawRequest(service.port, '/..\\..\\package.json');
+    assert.equal(res.status, 404);
+    assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+  });
+
+  it('A19 穿越 NUL /%00x.css → 404', async () => {
+    const res = await rawRequest(service.port, '/%00x.css');
+    assert.equal(res.status, 404);
+    assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+  });
+
+  it('A20 Windows 盘符 /C:/Windows/win.ini → 404', async () => {
+    const res = await rawRequest(service.port, '/C:/Windows/win.ini');
+    assert.equal(res.status, 404);
+  });
+
+  it('A21 Windows 盘符 /C:Windows/win.ini → 404', async () => {
+    const res = await rawRequest(service.port, '/C:Windows/win.ini');
+    assert.equal(res.status, 404);
+  });
+
+  it('A22 UNC \\\\server\\share\\x.css → 404', async () => {
+    const res = await rawRequest(service.port, '/\\\\server\\share\\x.css');
+    assert.equal(res.status, 404);
+  });
+
+  it('A23 非白名单扩展名 /console.ts → 404（防误服务源码）', async () => {
+    const res = await fetch(`${baseUrl}/console.ts`);
+    assert.equal(res.status, 404);
+  });
+
+  it('A23b F2：白名单不含 .json —— resolveAsset(/config.json) 为 undefined', () => {
+    // 即便有人把 config.json 拷进 web/，也解析不出资源（防误服务配置/密钥 JSON）。
+    assert.equal(resolveAsset('/config.json'), undefined);
+    assert.equal(resolveAsset('/settings.json'), undefined);
+    // 正例：白名单内的 .css 仍可解析（避免"把所有路径都拒了"的假绿）。
+    assert.equal(resolveAsset('/console.css')?.mime, 'text/css; charset=utf-8');
+  });
+
+  it('A24 HEAD /settings → 200 + content-length，且无 body', async () => {
+    const res = await rawRequest(service.port, '/settings', 'HEAD');
+    assert.equal(res.status, 200);
+    assert.ok(Number(res.headers['content-length']) > 0);
+    assert.equal(res.body, '');
+  });
+
+  it('A25 /settings 带 CSP 与 nosniff，/ 不带 CSP', async () => {
+    const settings = await fetch(`${baseUrl}/settings`);
+    assert.match(settings.headers.get('content-security-policy') ?? '', /default-src 'self'/);
+    assert.equal(settings.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(settings.headers.get('cache-control'), 'no-store');
+    const index = await fetch(`${baseUrl}/`);
+    assert.equal(index.headers.get('content-security-policy'), null);
+    assert.equal(index.headers.get('x-content-type-options'), 'nosniff');
+  });
+
+  it('A26 index.html 不含危险 DOM API', () => {
+    assertNoDangerousApis('index.html');
+  });
+
+  it('A27 settings.html 不含危险 DOM API', () => {
+    assertNoDangerousApis('settings.html');
+  });
+
+  it('A28 sessions.html 不含危险 DOM API', () => {
+    assertNoDangerousApis('sessions.html');
+  });
+
+  it('A29 console.js 不含危险 DOM API', () => {
+    assertNoDangerousApis('console.js');
+  });
+
+  it('A30 settings.html 的 key 输入是 password 且无 value 属性', () => {
+    const html = readWeb('settings.html');
+    const tag = /<input[^>]*id="llm-api-key"[^>]*>/.exec(html)?.[0];
+    assert.ok(tag, '找不到 id="llm-api-key" 的 input');
+    assert.match(tag, /type="password"/);
+    assert.match(tag, /autocomplete="new-password"/);
+    assert.equal(/\bvalue=/.test(tag), false);
+  });
+
+  it('A31 console.js 不把密钥写进存储/日志/URL（协议字段只出现一次）', () => {
+    const js = readWeb('console.js');
+    assert.equal(/localStorage|sessionStorage/.test(js), false);
+    assert.equal(/console\.(log|warn|error|info)/.test(js), false);
+    const hits = js.match(/apiKey(?!Env)/g) ?? [];
+    assert.equal(hits.length, 1, '密钥协议字段名只应在构造请求体处出现一次');
+    const line = js.split('\n').find((item) => /apiKey(?!Env)/.test(item)) ?? '';
+    assert.match(line, /KEY_FIELD/);
+  });
+
+  it('A32 web 目录不含任何形如 sk- 的密钥字面量', () => {
+    for (const file of ['index.html', 'settings.html', 'sessions.html', 'console.js', 'console.css']) {
+      assert.equal(/sk-/.test(readWeb(file)), false, `${file} 不应包含 sk- 字样`);
+    }
+  });
+
+  it('A33 三页导航链接集合完全一致', () => {
+    const expected = ['/', '/settings', '/sessions'].sort();
+    for (const file of ['index.html', 'settings.html', 'sessions.html']) {
+      const links = navLinks(readWeb(file)).slice().sort();
+      assert.deepEqual(links, expected, `${file} 的导航链接`);
+    }
+  });
+
+  it('A34 sessions.html 不取数（无 fetch / XMLHttpRequest）', () => {
+    const html = readWeb('sessions.html');
+    assert.equal(/fetch\(/.test(html), false);
+    assert.equal(/XMLHttpRequest/.test(html), false);
+  });
+
+  it('A35 console.css 不含裸 body 规则（只允许 body[data-page=...] 前缀）', () => {
+    const css = readWeb('console.css');
+    assert.equal(/^\s*body\s*\{/m.test(css), false);
+  });
+});
+
+/** A26-A29 的共用静态扫描：危险 DOM/代码执行 API 一律禁止（防 XSS 回退）。 */
+function assertNoDangerousApis(file: string): void {
+  const text = readWeb(file);
+  const banned = ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'new Function'];
+  for (const needle of banned) {
+    assert.equal(text.includes(needle), false, `${file} 不应包含 ${needle}`);
+  }
+  assert.equal(/eval\s*\(/.test(text), false, `${file} 不应包含 eval(`);
+}

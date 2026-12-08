@@ -1,6 +1,6 @@
 # Synaptex 常驻桌面服务与 Web 控制台设计（M2 · 设计定稿）
 
-> 状态：**设计定稿，待开发**（2026-12-07）。本文定义目标产品形态；当前仓库仍是 CLI-first + stdio MCP 的过渡实现。
+> 状态：**设计定稿**（2026-12-07）；**2026-12-07 起 T5 已实现 Web 控制台骨架 + LLM/源设置/索引重建**（实现状态见 §12；`/mcp` 见 T6）。本文定义目标产品形态；当前仓库仍是 CLI-first + stdio MCP 的过渡实现。
 > 开发任务清单见 [m2-implementation-plan.md](m2-implementation-plan.md)；**所有需求、限制、已拍板决策、流程与验收以该文档 §0 为唯一来源**；实现层详细规格见 [m2-phase1-spec.md](m2-phase1-spec.md)。按其任务顺序开发到 Phase 1 验收完成。
 > 目标一句话：Synaptex 作为 **Windows 常驻后台服务**运行，任务栏右下角有托盘图标；点击打开 **Web 控制台**（管理页 / 检索页 / 会话页），AI Agent 通过 **HTTP MCP** 查询；**不再提供面向用户的 CLI**。
 
@@ -304,3 +304,59 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 * 管理页必须可配置 **OpenViking 源**：单源旧配置兼容 + 多 `sources[]` 新增/编辑/启停/测试连接/热应用，新增或修改源后可按 source 重建索引（见 §4.3）；已纳入 Phase 1 范围。
 
 > 至此设计无阻塞待拍板项；实现细节（如托盘宿主选用 .NET 还是 PowerShell、热应用的重建边界）在实现计划中确定，不改变上述产品决策。
+
+## 12. 实现状态（M2 Phase 1 · T5，2026-12-07）
+
+> 落地基线：T1-T4 已完成，T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」。**`/mcp`、托盘宿主、无 CLI 迁移不在 T5**（T6/T7/T8）。
+> 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`）。
+
+### 12.1 §3 页面与导航
+
+| 路由 | 状态 | 实现位置 |
+| :--- | :--- | :--- |
+| `/` | **已实现（保留检索页 + 统一导航/样式链接）** | `web/index.html`；`server/static.ts` 的 `PAGE_ROUTES` |
+| `/settings` | **已实现（四区块：服务状态 / LLM / OpenViking 源 / 日志路径）** | `web/settings.html`、`web/console.js`、`web/console.css` |
+| `/sessions` | **已实现占位**（不取数、不造假数据） | `web/sessions.html` |
+| `/mcp` | 未实现（T6） | — |
+
+* 导航为三页静态复制的同一片段（`nav.syn-nav`，仅 `aria-current` 不同），不依赖 JS 注入。
+
+### 12.2 §4 管理页区块
+
+| 设计条目 | 状态 | 说明 / 指针 |
+| :--- | :--- | :--- |
+| §4.1 版本/运行时长/端口/数据目录 | 已实现 | `GET /api/settings/overview`（`server/overview.ts`） |
+| §4.1 OpenViking 连通性 | 已实现（默认不探测） | 页面按钮触发 `POST /api/settings/sources/test`；overview 仅 `?probe=1` 才探测 |
+| §4.1 索引状态 + `/api/stats` 摘要 | 已实现 | overview 的 `index` / `stats` 段（复用 `HttpIndex`，读失败退零值） |
+| §4.1 最近错误/日志入口 | **部分**：只展示路径 | 无日志在线查看/导出（Phase 2） |
+| §4.2 LLM 全字段 + 测试连接 + 保存/清除 + 答案参数（可折叠） | 已实现 | `web/settings.html` 的 `#llm`；`GET/PUT /api/settings/llm`、`POST /api/settings/llm/test`（`server/routes-settings.ts`） |
+| §4.2 key 不回显/不落明文/来源显示 | 已实现 | 视图无 key 字段；`type="password"` 输入永不回填；落盘 `config.json` 无 key（I2 canary 断言） |
+| §4.2 思考强度按模型能力展示/校验 | 已实现 | `availableReasoningEfforts` + `source==='fallback'` 提示；非法档位 400 + 可选档位 |
+| §4.3 单源/多源、增删改启停、测试连接、热应用、按 source 重建、索引状态 | 已实现 | `GET/PUT /api/settings/sources`、`POST /api/settings/sources/test`、`POST /api/index/rebuild` |
+| §4.3 删除源二次确认 | 已实现 | 行内「删除」+ 保存时确认（`window.confirm`） |
+| §4.4 检索/知识库参数（topK/网关权重等） | **未实现**（无写路由，页面不提供输入框） | 避免"有 UI 无接口"的假功能 |
+| §4.5 记忆后端查询开关 | 未实现（Phase 2） | — |
+| §4.6 配置导出/导入/备份回滚、日志在线查看 | 未实现（Phase 2） | — |
+
+### 12.3 §5 接口草案
+
+| 草案条目 | 状态 | 实际契约 |
+| :--- | :--- | :--- |
+| `GET /api/settings/llm` | 已实现 | `LlmSettingsView`（无 key 字段、无 digest） |
+| `PUT /api/settings/llm` | 已实现 | `LlmSettingsSaveInput` → `LlmSettingsSaveResult` |
+| `POST /api/settings/llm/test` | 已实现 | 200 + `{ok,latencyMs,model,detail?}`；连接失败也是 200 |
+| `POST /api/settings/llm/key` | **未实现（按裁决并入 PUT）** | 清除密钥 = `PUT {clearKey:true}`（Q2） |
+| `GET/PUT /api/settings/sources`、`POST .../test` | 已实现 | 形状见 `docs/architecture.md` §16.5 |
+| `POST /api/index/rebuild` | 已实现（同步执行） | 200 + `SourcesRebuildResult`；并发 409 `EBUSY` |
+| `GET /api/settings/overview` | 已实现 | 形状见 `docs/architecture.md` §17.2 |
+| `GET /api/sessions` | 已实现（恒定占位） | `{supported:false, reason:'coming in Phase 3', items:[]}` |
+| `POST /api/shutdown` | 已实现 | 202 `{ok:true, closing:true}`；先写响应再退出 |
+| `GET /api/settings/openviking-memory` | 未实现（Phase 2） | — |
+| `POST /mcp` | 未实现（T6） | — |
+
+### 12.4 与设计的偏差（已裁决 / 已登记）
+
+1. 写接口的 `Origin` 允许集是**同端口回环三写法**（`127.0.0.1` / `localhost` / `[::1]`），设计 §4 只写 `127.0.0.1`（Q3 裁决：同一监听器的同源等价写法，端口强校验）。
+2. overview 的 `tray` 段固定 `{supported:false, reason}`：托盘宿主是独立进程，服务侧不可探测（Q7，不假装有数据）。
+3. `/settings`、`/sessions` 加 `Content-Security-Policy`；`/` 不加（内联脚本页，加 CSP 只能 `'unsafe-inline'`，Q9）。
+4. 页面**不提供**网关/检索参数、记忆开关、日志查看等无接口能力的输入项（Phase 2 随接口一起做）。

@@ -14,6 +14,7 @@ import type {
   SearchContext,
   SourceScope,
 } from '../types.js';
+import type { HttpConsoleDeps } from './console-types.js';
 
 /** 结构化访问日志中的 scopes：请求上下文快照；未提供为 null。 */
 export type LoggedScopes = readonly SourceScope[] | null;
@@ -101,4 +102,9 @@ export interface HttpServerOptions {
    * （它们只作为构造期的初始快照，静态模式下行为逐字不变）。
    */
   runtime?: HttpRuntime;
+  /**
+   * 控制台 API 依赖（T5）：缺省 = 未装配，`/api/settings/*`、`/api/shutdown` 一律 503；
+   * 页面与静态资源不受影响（页面本身就是静态文件）。
+   */
+  console?: HttpConsoleDeps;
 }

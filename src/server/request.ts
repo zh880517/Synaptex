@@ -11,6 +11,12 @@ import { HttpError } from './errors.js';
 /** 请求体上限：64KB，超出返回 413。 */
 export const MAX_BODY_BYTES = 64 * 1024;
 
+/**
+ * 控制台写接口的请求体上限：256KB（t5-plan §2.5 / spec §6.1）。
+ * 既有 64KB 语义逐字不动：本常量只给 `readOptionalJsonObject` 用。
+ */
+export const MAX_CONSOLE_BODY_BYTES = 256 * 1024;
+
 export const MAX_TOP_K = 50;
 /** 检索可见范围枚举；HTTP 与 Gateway 共用同一字面量集合。 */
 export const SOURCE_SCOPES: readonly SourceScope[] = ['project', 'global'];
@@ -42,11 +48,16 @@ export function readRequestBody(req: IncomingMessage, maxBytes: number): Promise
   });
 }
 
-/** 解析 JSON 对象请求体；空体 / 非法 JSON / 非对象均 400。 */
-export async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const raw = await readRequestBody(req, MAX_BODY_BYTES);
+/**
+ * JSON 对象体解析的唯一实现；两个导出函数只在「空体是否合法」上分叉。
+ * 空体且不允许 → 400 `request body must be a JSON object`（旧语义逐字保留）。
+ */
+function parseJsonObject(raw: Buffer, options: { allowEmpty: boolean }): Record<string, unknown> {
   const text = raw.toString('utf8').trim();
-  if (!text) throw new HttpError(400, 'request body must be a JSON object');
+  if (!text) {
+    if (options.allowEmpty) return {};
+    throw new HttpError(400, 'request body must be a JSON object');
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -57,6 +68,24 @@ export async function readJsonObject(req: IncomingMessage): Promise<Record<strin
     throw new HttpError(400, 'request body must be a JSON object');
   }
   return parsed as Record<string, unknown>;
+}
+
+/** 解析 JSON 对象请求体；空体 / 非法 JSON / 非对象均 400（既有 3 个 POST 用，语义逐字不动）。 */
+export async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const raw = await readRequestBody(req, MAX_BODY_BYTES);
+  return parseJsonObject(raw, { allowEmpty: false });
+}
+
+/**
+ * 控制台写接口用：读 JSON 对象体，**空体视为 `{}`**（`POST /api/shutdown` 允许空体）。
+ * 上限缺省 256KB；非法 JSON / 非对象 400；超限 413（复用 `readRequestBody` 的同一语义）。
+ */
+export async function readOptionalJsonObject(
+  req: IncomingMessage,
+  maxBytes: number = MAX_CONSOLE_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const raw = await readRequestBody(req, maxBytes);
+  return parseJsonObject(raw, { allowEmpty: true });
 }
 
 /** 解析可选 project：undefined/null 视为未提供；空串/非 string 一律 400。 */

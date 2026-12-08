@@ -14,7 +14,7 @@ import path from 'node:path';
 import { dataDir, defaultConfig, loadConfig } from '../config.js';
 import type { FederationTool } from '../federation.js';
 import { createHttpServer } from '../server/index.js';
-import type { HttpLogEntry, HttpServerOptions } from '../server/index.js';
+import type { HttpConsoleDeps, HttpLogEntry, HttpServerOptions } from '../server/index.js';
 import { buildHttpSearchGateway } from '../server/federated.js';
 import { closeMemoryTools } from '../sources/index.js';
 import {
@@ -156,6 +156,7 @@ function toHttpOptions(
   handles: ServiceHandles,
   index: IndexStore | undefined,
   log: ((entry: HttpLogEntry) => void) | null | undefined,
+  consoleDeps: HttpConsoleDeps | undefined,
 ): HttpServerOptions {
   const base: HttpServerOptions = {
     gateway: handles.gateway,
@@ -165,6 +166,7 @@ function toHttpOptions(
     memoryTools: handles.memoryTools,
     ...(handles.defaultProject === undefined ? {} : { defaultProject: handles.defaultProject }),
     ...(log === undefined ? {} : { log }),
+    ...(consoleDeps === undefined ? {} : { console: consoleDeps }),
   };
   return { ...base, gateway: buildHttpSearchGateway(base) };
 }
@@ -181,6 +183,8 @@ async function disposeHandles(previous: ServiceHandles, drainTimeoutMs = DRAIN_T
 }
 
 export async function startService(options: StartServiceOptions = {}): Promise<ServiceHandle> {
+  /** 控制台 overview.uptimeMs 的起点（进程 uptime 在测试进程里会包含更早的启动）。 */
+  const startedAt = Date.now();
   const info = options.info ?? ((message: string) => console.log(message));
   const error = options.error ?? ((message: string) => console.error(message));
   const dir = path.resolve(options.dataDir ?? dataDir());
@@ -372,6 +376,20 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       error,
     });
 
+    // 控制台依赖（T5）：只构造一次；门面内部读 `settings.config()`，热应用后天然看到新配置。
+    // `close` 定义在下方（:316），此处闭包引用安全（调用发生在服务启动完成之后）。
+    const consoleDeps: HttpConsoleDeps = {
+      settings,
+      llm: llmSettings,
+      sources: sourcesSettings,
+      dataDir: dir,
+      startedAt,
+      shutdown: () => {
+        void close();
+      },
+      log: info,
+    };
+
     // 快照按「当前句柄 + 当前 index store」做身份缓存：稳态下每个请求零分配。
     // store 身份参与缓存键，是因为重建可能**新建** index.db —— 不加就会让 /api/index/status
     // 继续显示「未构建」，而检索日志/统计写进旧库句柄（Q6/§4.7）。
@@ -384,7 +402,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       if (snapshotOptions === undefined || snapshotHandles !== handles || snapshotStore !== store) {
         snapshotHandles = handles;
         snapshotStore = store;
-        snapshotOptions = toHttpOptions(handles, store, options.log);
+        snapshotOptions = toHttpOptions(handles, store, options.log, consoleDeps);
       }
       return snapshotOptions;
     };

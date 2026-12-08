@@ -133,9 +133,16 @@
   }
   .empty { margin: 20px 2px; color: var(--muted); font-size: 14px; }
 </style>
+<link rel="stylesheet" href="/console.css" />
 </head>
-<body>
+<body data-page="search">
 <main>
+  <nav class="syn-nav" aria-label="主导航">
+    <span class="syn-brand">Synaptex</span>
+    <a class="syn-nav-link" href="/" aria-current="page">检索</a>
+    <a class="syn-nav-link" href="/settings">管理</a>
+    <a class="syn-nav-link" href="/sessions">会话</a>
+  </nav>
   <header>
     <h1>Synaptex 本地检索</h1>
     <p>章节级检索 · 数据来自本地 OpenViking 知识库</p>

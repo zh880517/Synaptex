@@ -1,0 +1,1142 @@
+/*
+ * Synaptex Web 控制台共享脚本（T5，零依赖、无构建链）。
+ *
+ * 安全硬规则（t5-plan §5.4，代码评审逐条对照）：
+ * 1. 只用 textContent / createElement / replaceChildren 组装 DOM；不拼 HTML 字符串，
+ *    不使用任何「把字符串当 HTML 写进节点」的 API（静态扫描锁定）。
+ * 2. API Key 仅存在于密码输入框的当前值与本次请求体里：不回填、不上屏、不写任何 Web Storage、
+ *    不进 URL、不打印日志；请求结束立即清空输入框。
+ * 3. 所有服务端字符串（模型名、告警、source id、错误文案）一律经 textContent。
+ * 4. 请求在飞时全部按钮 disabled + aria-busy；失败必须给可读文案（message + fields）。
+ * 5. 409 → 提示「配置已被其它页面或进程修改」并给刷新入口。
+ */
+(function () {
+  'use strict';
+
+  /** 写接口自定义头（与 src/server/csrf.ts 同名）。 */
+  var REQUEST_HEADER = 'X-Synaptex-Request';
+  /** `PUT /api/settings/llm` 的密钥字段名（协议契约，只在此处出现一次）。 */
+  var KEY_FIELD = 'apiKey';
+  /** 重建索引的页面等待上限（服务端 requestTimeout=300s；180s 留余量）。 */
+  var REBUILD_TIMEOUT_MS = 180000;
+
+  var state = {
+    configDigest: '',
+    sourcesDigest: '',
+    defaultProject: '',
+    mode: 'single',
+    llm: null,
+    sources: null,
+    overview: null,
+    rows: []
+  };
+
+  // ---------------------------------------------------------------------------
+  // 网络出口（唯一）：自动加 JSON 头与 CSRF 头，解析 `{error:{code,message,fields?}}`
+  // ---------------------------------------------------------------------------
+
+  function requestFailure(message, status, code, fields) {
+    var err = new Error(message);
+    err.status = status;
+    err.code = code;
+    err.fields = fields;
+    return err;
+  }
+
+  function describeError(err) {
+    if (err && typeof err.message === 'string' && err.message !== '') return err.message;
+    return String(err);
+  }
+
+  async function api(method, path, body, options) {
+    var opts = options || {};
+    var init = { method: method, headers: { accept: 'application/json' } };
+    init.headers[REQUEST_HEADER] = '1';
+    if (body !== undefined) {
+      init.headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    if (opts.signal !== undefined) init.signal = opts.signal;
+
+    var response;
+    try {
+      response = await fetch(path, init);
+    } catch (err) {
+      // 中止（AbortController 超时）必须保留原名，供调用方走专用提示（F1）；其余包成可读错误。
+      if (err && err.name === 'AbortError') throw err;
+      throw requestFailure('请求失败：' + describeError(err), 0, '', []);
+    }
+    var text = '';
+    try {
+      text = await response.text();
+    } catch (err) {
+      text = '';
+    }
+    var payload = null;
+    if (text !== '') {
+      try {
+        payload = JSON.parse(text);
+      } catch (err) {
+        payload = null;
+      }
+    }
+    if (response.ok === false) {
+      var bodyError = payload !== null && typeof payload === 'object' && payload.error !== null
+        && typeof payload.error === 'object' ? payload.error : {};
+      var fields = Array.isArray(bodyError.fields) ? bodyError.fields : [];
+      var message = typeof bodyError.message === 'string' && bodyError.message !== ''
+        ? bodyError.message
+        : '请求失败：HTTP ' + response.status;
+      throw requestFailure(message, response.status, typeof bodyError.code === 'string' ? bodyError.code : '', fields);
+    }
+    return payload;
+  }
+
+  async function request(task) {
+    inFlight += 1;
+    syncBusy();
+    try {
+      return await task();
+    } finally {
+      inFlight -= 1;
+      syncBusy();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // DOM 原语（只 textContent / createElement）
+  // ---------------------------------------------------------------------------
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clear(node) {
+    if (node) node.replaceChildren();
+  }
+
+  function setValue(id, value) {
+    var node = byId(id);
+    if (!node) return;
+    var text = value === undefined || value === null ? '' : String(value);
+    if (node.tagName === 'SELECT') {
+      ensureOption(node, text);
+      node.value = text;
+      return;
+    }
+    node.value = text;
+  }
+
+  function ensureOption(select, value) {
+    if (value === '') return;
+    for (var i = 0; i < select.options.length; i += 1) {
+      if (select.options[i].value === value) return;
+    }
+    select.append(el('option', null, value));
+  }
+
+  function formatDuration(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) return '-';
+    var totalSeconds = Math.floor(ms / 1000);
+    if (totalSeconds < 60) return totalSeconds + ' 秒';
+    var minutes = Math.floor(totalSeconds / 60);
+    if (minutes < 60) return minutes + ' 分 ' + (totalSeconds % 60) + ' 秒';
+    var hours = Math.floor(minutes / 60);
+    return hours + ' 时 ' + (minutes % 60) + ' 分';
+  }
+
+  function formatMs(value) {
+    return typeof value === 'number' && isFinite(value) ? value + ' ms' : '-';
+  }
+
+  // ---------------------------------------------------------------------------
+  // 提示 / 字段级错误 / 忙碌状态
+  // ---------------------------------------------------------------------------
+
+  var inFlight = 0;
+
+  function syncBusy() {
+    var busy = inFlight > 0;
+    var buttons = document.querySelectorAll('button');
+    for (var i = 0; i < buttons.length; i += 1) {
+      buttons[i].disabled = busy;
+      if (busy) buttons[i].setAttribute('aria-busy', 'true');
+      else buttons[i].removeAttribute('aria-busy');
+    }
+  }
+
+  function noticeItem(kind, text) {
+    var li = el('li', 'syn-' + kind, text);
+    var host = byId('flash');
+    if (host) {
+      host.append(li);
+      host.hidden = false;
+    }
+    return li;
+  }
+
+  function notice(kind, lines) {
+    clearNotices();
+    var items = Array.isArray(lines) ? lines : [lines];
+    for (var i = 0; i < items.length; i += 1) {
+      if (items[i] === undefined || items[i] === null || items[i] === '') continue;
+      noticeItem(kind, String(items[i]));
+    }
+  }
+
+  function noticeAction(kind, lines, label, action) {
+    clearNotices();
+    var items = Array.isArray(lines) ? lines : [lines];
+    for (var i = 0; i < items.length; i += 1) {
+      if (items[i] === undefined || items[i] === null || items[i] === '') continue;
+      noticeItem(kind, String(items[i]));
+    }
+    var last = byId('flash') ? byId('flash').lastElementChild : null;
+    if (last) {
+      var button = el('button', 'syn-btn syn-btn-ghost syn-btn-small', label);
+      button.type = 'button';
+      button.addEventListener('click', function () {
+        action();
+      });
+      last.append(' ');
+      last.append(button);
+    }
+  }
+
+  function clearNotices() {
+    var host = byId('flash');
+    if (!host) return;
+    clear(host);
+    host.hidden = true;
+  }
+
+  function clearFieldErrors() {
+    var errors = document.querySelectorAll('.syn-field-error');
+    for (var i = 0; i < errors.length; i += 1) errors[i].remove();
+    var invalid = document.querySelectorAll('[aria-invalid="true"]');
+    for (var j = 0; j < invalid.length; j += 1) invalid[j].removeAttribute('aria-invalid');
+  }
+
+  /**
+   * 字段级错误：先对 `[data-field]` 建一次 `path → element`（null 原型，避免 `__proto__` 等键命中
+   * Object 原型），再按 `field.path` 精确取值 —— **不**把服务端字符串拼进选择器（F7：
+   * `a"b` 这类未知键会让 `querySelector` 抛 SyntaxError，整段错误提示失效）。
+   */
+  function fieldErrors(fields) {
+    clearFieldErrors();
+    if (!Array.isArray(fields)) return;
+    var nodes = document.querySelectorAll('[data-field]');
+    var targets = Object.create(null);
+    for (var t = 0; t < nodes.length; t += 1) {
+      var key = nodes[t].getAttribute('data-field');
+      if (typeof key === 'string' && key !== '') targets[key] = nodes[t];
+    }
+    for (var i = 0; i < fields.length; i += 1) {
+      var field = fields[i];
+      if (!field || typeof field.path !== 'string') continue;
+      var target = targets[field.path];
+      if (!target || typeof target.setAttribute !== 'function') continue;
+      target.setAttribute('aria-invalid', 'true');
+      var message = el('p', 'syn-field-error', field.message);
+      target.insertAdjacentElement('afterend', message);
+    }
+  }
+
+  function showRequestError(err) {
+    var lines = [err && err.message ? err.message : '请求失败'];
+    if (err && Array.isArray(err.fields) && err.fields.length > 0) {
+      for (var i = 0; i < err.fields.length; i += 1) {
+        var field = err.fields[i] || {};
+        var path = typeof field.path === 'string' && field.path !== '' ? field.path + '：' : '';
+        lines.push('· ' + path + String(field.message === undefined ? '' : field.message));
+      }
+      fieldErrors(err.fields);
+    }
+    if (err && err.status === 409) {
+      lines.push('配置已被其它页面或进程修改，请刷新后重试。');
+      noticeAction('warn', lines, '刷新', function () {
+        void refreshAll();
+      });
+      return;
+    }
+    notice('error', lines);
+  }
+
+  function confirmAction(text) {
+    return window.confirm(text);
+  }
+
+  function keyStateText(configured, source) {
+    var where = source === 'dpapi' ? '本地加密存储（DPAPI）' : source === 'env' ? '环境变量' : '无';
+    return (configured ? '已配置' : '未配置') + ' · 来源：' + where;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 服务状态区块
+  // ---------------------------------------------------------------------------
+
+  function appendKv(dl, label, value) {
+    dl.append(el('dt', null, label));
+    dl.append(el('dd', null, value === undefined || value === null || value === '' ? '-' : String(value)));
+  }
+
+  function codeNode(text) {
+    return el('code', 'syn-code', text === undefined || text === null || text === '' ? '-' : String(text));
+  }
+
+  function appendKvCode(dl, label, value, options) {
+    var dd = el('dd');
+    dd.append(codeNode(value));
+    if (options && options.copy && value) {
+      var button = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '复制');
+      button.type = 'button';
+      button.addEventListener('click', function () {
+        copyText(String(value));
+      });
+      dd.append(' ', button);
+    }
+    dl.append(el('dt', null, label));
+    dl.append(dd);
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        notice('ok', ['已复制。']);
+      }, function () {
+        /* 剪贴板失败静默（不打扰用户） */
+      });
+    }
+  }
+
+  function renderIndexRows(tbodyId, bySource) {
+    var tbody = byId(tbodyId);
+    if (!tbody) return;
+    clear(tbody);
+    var rows = Array.isArray(bySource) ? bySource : [];
+    if (rows.length === 0) {
+      var empty = el('tr');
+      var cell = el('td', null, '暂无索引数据');
+      cell.colSpan = 5;
+      empty.append(cell);
+      tbody.append(empty);
+      return;
+    }
+    for (var i = 0; i < rows.length; i += 1) {
+      var row = rows[i] || {};
+      var tr = el('tr');
+      tr.append(el('td', null, row.id));
+      var configured = el('td', null, row.configured === false ? '待清理' : (row.enabled === false ? '已停用' : '已配置'));
+      if (row.configured === false) configured.append(' ', el('span', 'syn-badge', '孤儿'));
+      tr.append(configured);
+      tr.append(el('td', null, row.indexed ? '已索引' : '未索引'));
+      tr.append(el('td', null, String(row.documents === undefined ? 0 : row.documents)));
+      tr.append(el('td', null, String(row.sections === undefined ? 0 : row.sections)));
+      tbody.append(tr);
+    }
+  }
+
+  function renderWarnings(listId, warnings) {
+    var host = byId(listId);
+    if (!host) return;
+    clear(host);
+    var items = Array.isArray(warnings) ? warnings : [];
+    for (var i = 0; i < items.length; i += 1) {
+      host.append(el('li', 'syn-warn', String(items[i])));
+    }
+    host.hidden = items.length === 0;
+  }
+
+  function renderStatus() {
+    var view = state.overview;
+    var dl = byId('status-kv');
+    if (!dl) return;
+    clear(dl);
+    if (!view) {
+      appendKv(dl, '状态', '未加载');
+      return;
+    }
+    appendKv(dl, '版本', view.version);
+    appendKv(dl, '运行时长', formatDuration(view.uptimeMs));
+    if (view.server) appendKvCode(dl, '服务地址', view.server.url, { copy: true });
+    appendKvCode(dl, '数据目录', view.dataDir, { copy: true });
+    if (view.paths) {
+      appendKvCode(dl, '配置', view.paths.config, { copy: true });
+      appendKvCode(dl, '索引库', view.paths.index, { copy: true });
+      appendKvCode(dl, 'DSH profile', view.paths.dshProfile, { copy: true });
+      appendKvCode(dl, '日志目录', view.paths.logs, { copy: true });
+    }
+    var llm = view.llm || {};
+    appendKv(
+      dl,
+      'LLM',
+      String(llm.model || '-') + ' · effort=' + String(llm.reasoningEffort || 'auto')
+        + ' · key=' + keyStateText(llm.keyConfigured === true, llm.keySource)
+        + ' · /api/answer ' + (llm.answerAvailable ? '可用' : '不可用（需要 LLM key）')
+    );
+    var ov = view.openviking || {};
+    appendKv(
+      dl,
+      'OpenViking',
+      String(ov.mode || '-') + ' · ' + String(ov.baseUrl || '-') + ' · kbUri=' + String(ov.kbUri || '-')
+        + ' · project=' + String(ov.project || '-')
+        + ' · sources ' + String(ov.enabledCount === undefined ? 0 : ov.enabledCount)
+        + '/' + String(ov.sourceCount === undefined ? 0 : ov.sourceCount)
+        + (ov.defaultProject === undefined ? '' : ' · defaultProject=' + String(ov.defaultProject))
+    );
+    appendKv(
+      dl,
+      '索引',
+      view.index && view.index.built
+        ? String(view.index.documents) + ' docs / ' + String(view.index.sections) + ' sections'
+        : '未构建（检索走实时 OpenViking）'
+    );
+    var stats = view.stats || {};
+    var retrieval = stats.retrieval || {};
+    var feedback = stats.feedback || {};
+    appendKv(
+      dl,
+      '统计',
+      '检索 ' + String(retrieval.count === undefined ? 0 : retrieval.count)
+        + '（降级 ' + String(retrieval.degraded === undefined ? 0 : retrieval.degraded) + '）'
+        + ' · p50 ' + formatMs(retrieval.p50) + ' · p95 ' + formatMs(retrieval.p95)
+        + ' · 反馈 ' + String(feedback.count === undefined ? 0 : feedback.count)
+        + '（negative ' + String(feedback.negative === undefined ? 0 : feedback.negative) + '）'
+    );
+    if (view.sessions) appendKv(dl, '会话页', '未实现：' + String(view.sessions.reason || ''));
+    if (view.tray) appendKv(dl, '托盘', '不可探测：' + String(view.tray.reason || ''));
+
+    var invalid = byId('status-invalid');
+    var configOk = byId('status-config-ok');
+    if (invalid && configOk) {
+      clear(invalid);
+      var fields = view.config && Array.isArray(view.config.invalid) ? view.config.invalid : [];
+      for (var i = 0; i < fields.length; i += 1) {
+        var field = fields[i] || {};
+        invalid.append(el('li', 'syn-error', String(field.path || '<config>') + '：' + String(field.message || '')));
+      }
+      invalid.hidden = fields.length === 0;
+      configOk.hidden = fields.length !== 0;
+    }
+    if (view.index) renderIndexRows('status-index-rows', view.index.bySource);
+    if (view.openviking) renderWarnings('status-warnings', view.openviking.warnings);
+    renderLogs(view);
+  }
+
+  /** 区块 4：日志/诊断只展示路径（不读文件、无新路由/权限面）。 */
+  function renderLogs(view) {
+    var dl = byId('logs-kv');
+    if (!dl) return;
+    clear(dl);
+    if (!view || !view.paths) {
+      appendKv(dl, '状态', '未加载');
+      return;
+    }
+    appendKvCode(dl, '日志目录', view.paths.logs, { copy: true });
+    appendKvCode(dl, '配置文件', view.paths.config, { copy: true });
+    appendKvCode(dl, '索引库', view.paths.index, { copy: true });
+    appendKvCode(dl, 'DSH profile', view.paths.dshProfile, { copy: true });
+    appendKv(dl, '在线查看', '本版本不提供（Phase 2）；托盘宿主写 logs/tray.log');
+  }
+
+  // ---------------------------------------------------------------------------
+  // LLM 区块
+  // ---------------------------------------------------------------------------
+
+  function effortOptions(view) {
+    var efforts = ['auto'];
+    var available = Array.isArray(view.availableReasoningEfforts) ? view.availableReasoningEfforts : [];
+    for (var i = 0; i < available.length; i += 1) {
+      if (efforts.indexOf(available[i]) < 0) efforts.push(available[i]);
+    }
+    if (view.reasoningEffort && efforts.indexOf(view.reasoningEffort) < 0) efforts.push(view.reasoningEffort);
+    return efforts;
+  }
+
+  function renderLlm() {
+    var view = state.llm;
+    if (!view) return;
+    setValue('llm-base-url', view.baseUrl);
+    setValue('llm-model', view.model);
+    var select = byId('llm-effort');
+    if (select) {
+      clear(select);
+      var efforts = effortOptions(view);
+      for (var i = 0; i < efforts.length; i += 1) select.append(el('option', null, efforts[i]));
+      select.value = view.reasoningEffort || 'auto';
+    }
+    var note = byId('llm-effort-note');
+    if (note) note.hidden = view.availableReasoningEffortsSource !== 'fallback';
+    setValue('llm-api-key-env', view.apiKeyEnv);
+    setValue('llm-api-key', '');
+    var keyState = byId('llm-key-state');
+    if (keyState) keyState.textContent = '密钥：' + keyStateText(view.keyConfigured === true, view.keySource);
+    var answer = view.answer || {};
+    setValue('llm-answer-mode', answer.mode);
+    setValue('llm-answer-topk', answer.candidateTopK);
+    setValue('llm-answer-timeout', answer.timeoutMs);
+    setValue('llm-answer-citation', answer.citationCheck);
+    var lastTest = byId('llm-last-test');
+    if (lastTest) {
+      if (view.lastTest) {
+        var suffix = view.lastTest.detail ? '（' + String(view.lastTest.detail) + '）' : '';
+        lastTest.textContent = '最近测试：' + (view.lastTest.ok ? '成功' : '失败')
+          + ' · ' + String(view.lastTest.at || '') + suffix;
+        lastTest.hidden = false;
+      } else {
+        lastTest.textContent = '';
+        lastTest.hidden = true;
+      }
+    }
+  }
+
+  function llmFormValue(id) {
+    var node = byId(id);
+    return node && typeof node.value === 'string' ? node.value.trim() : '';
+  }
+
+  function llmTestBody() {
+    var body = {
+      baseUrl: llmFormValue('llm-base-url'),
+      model: llmFormValue('llm-model'),
+      apiKeyEnv: llmFormValue('llm-api-key-env'),
+      reasoningEffort: llmFormValue('llm-effort')
+    };
+    var secret = byId('llm-api-key') ? byId('llm-api-key').value : '';
+    if (secret !== '') body[KEY_FIELD] = secret;
+    return body;
+  }
+
+  function llmSaveBody() {
+    var secret = byId('llm-api-key') ? byId('llm-api-key').value : '';
+    var body = {
+      baseUrl: llmFormValue('llm-base-url'),
+      api: 'chat-completions',
+      model: llmFormValue('llm-model'),
+      reasoningEffort: llmFormValue('llm-effort'),
+      apiKeyEnv: llmFormValue('llm-api-key-env'),
+      answer: {
+        mode: llmFormValue('llm-answer-mode'),
+        citationCheck: llmFormValue('llm-answer-citation')
+      },
+      expectedDigest: state.configDigest
+    };
+    // 数字项留空 = 不修改（不要用 Number('') 的 0 去触发服务端校验错误）。
+    var topK = llmFormValue('llm-answer-topk');
+    if (topK !== '') body.answer.candidateTopK = Number(topK);
+    var timeout = llmFormValue('llm-answer-timeout');
+    if (timeout !== '') body.answer.timeoutMs = Number(timeout);
+    if (secret !== '') body[KEY_FIELD] = secret;
+    return body;
+  }
+
+  function clearKeyInput() {
+    var input = byId('llm-api-key');
+    if (input) input.value = '';
+  }
+
+  async function onLlmTest() {
+    clearFieldErrors();
+    await request(async function () {
+      try {
+        var result = await api('POST', '/api/settings/llm/test', llmTestBody());
+        var detail = result && result.detail ? '（' + String(result.detail) + '）' : '';
+        notice(result && result.ok ? 'ok' : 'warn', [
+          '测试连接' + (result && result.ok ? '成功' : '失败')
+            + ' · ' + String(result && result.latencyMs !== undefined ? result.latencyMs : '-') + ' ms' + detail
+        ]);
+        clearKeyInput();
+        await reloadLlm();
+      } catch (err) {
+        // F8：请求结束（含失败）先清空密钥输入，避免明文留在 DOM 里。
+        clearKeyInput();
+        showRequestError(err);
+      }
+    });
+  }
+
+  async function onLlmSave(event) {
+    if (event) event.preventDefault();
+    clearFieldErrors();
+    if (!confirmAction('保存并立即应用 LLM 设置？')) return;
+    await request(async function () {
+      try {
+        var result = await api('PUT', '/api/settings/llm', llmSaveBody());
+        clearKeyInput();
+        if (result && typeof result.digest === 'string') state.configDigest = result.digest;
+        var changed = result && Array.isArray(result.changed) ? result.changed : [];
+        notice('ok', [
+          result && result.noop ? '设置未变化（noop）。' : 'LLM 设置已保存并热应用。',
+          changed.length > 0 ? '变更项：' + changed.join(', ') : '无配置项变更。'
+        ]);
+        await reloadLlmAndOverview();
+      } catch (err) {
+        clearKeyInput();
+        showRequestError(err);
+      }
+    });
+  }
+
+  async function onLlmClear() {
+    clearFieldErrors();
+    var view = state.llm;
+    if (!view) return;
+    if (!confirmAction('清除本地保存的 API Key？之后只有环境变量方式可用。')) return;
+    await request(async function () {
+      try {
+        var body = {
+          baseUrl: view.baseUrl,
+          api: 'chat-completions',
+          model: view.model,
+          reasoningEffort: view.reasoningEffort,
+          apiKeyEnv: view.apiKeyEnv,
+          clearKey: true,
+          expectedDigest: state.configDigest
+        };
+        var result = await api('PUT', '/api/settings/llm', body);
+        clearKeyInput();
+        if (result && typeof result.digest === 'string') state.configDigest = result.digest;
+        notice('ok', ['API Key 已清除（密钥来源：' + String(result && result.keySource ? result.keySource : '-') + '）。']);
+        await reloadLlmAndOverview();
+      } catch (err) {
+        showRequestError(err);
+      }
+    });
+  }
+
+  async function reloadLlm() {
+    try {
+      state.llm = await api('GET', '/api/settings/llm');
+      renderLlm();
+    } catch (err) {
+      showRequestError(err);
+    }
+  }
+
+  async function reloadLlmAndOverview() {
+    try {
+      state.llm = await api('GET', '/api/settings/llm');
+      renderLlm();
+    } catch (err) {
+      showRequestError(err);
+    }
+    try {
+      state.overview = await api('GET', '/api/settings/overview');
+      renderStatus();
+    } catch (err) {
+      showRequestError(err);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // OpenViking 源区块
+  // ---------------------------------------------------------------------------
+
+  function blankSource() {
+    return { id: '', baseUrl: '', kbUri: '', project: '', scope: 'project', enabled: true };
+  }
+
+  function toggleSourcesMode() {
+    var single = byId('sources-single');
+    var multi = byId('sources-multi');
+    if (single) single.hidden = state.mode !== 'single';
+    if (multi) multi.hidden = state.mode !== 'multi';
+    var singleRadio = byId('sources-mode-single');
+    var multiRadio = byId('sources-mode-multi');
+    if (singleRadio) singleRadio.checked = state.mode === 'single';
+    if (multiRadio) multiRadio.checked = state.mode === 'multi';
+  }
+
+  function rowField(row, key, type) {
+    var input = el('input');
+    input.type = type || 'text';
+    input.value = row[key] === undefined || row[key] === null ? '' : String(row[key]);
+    input.addEventListener('input', function () {
+      row[key] = input.value;
+    });
+    return input;
+  }
+
+  function renderRows() {
+    var tbody = byId('sources-rows');
+    if (tbody) {
+      clear(tbody);
+      for (var i = 0; i < state.rows.length; i += 1) {
+        tbody.append(sourceRow(state.rows[i], i));
+      }
+    }
+    renderDefaultProject();
+  }
+
+  function sourceRow(row, index) {
+    var tr = el('tr');
+    tr.append(cellInput(row, index, 'id'));
+    tr.append(cellInput(row, index, 'baseUrl'));
+    tr.append(cellInput(row, index, 'kbUri'));
+    tr.append(cellInput(row, index, 'project'));
+
+    var scopeCell = el('td');
+    var scope = el('select');
+    scope.append(el('option', null, 'project'));
+    scope.append(el('option', null, 'global'));
+    scope.value = row.scope === 'global' ? 'global' : 'project';
+    scope.addEventListener('change', function () {
+      row.scope = scope.value;
+      renderDefaultProject();
+    });
+    scopeCell.append(scope);
+    tr.append(scopeCell);
+
+    var enabledCell = el('td');
+    var enabled = el('input');
+    enabled.type = 'checkbox';
+    enabled.checked = row.enabled !== false;
+    enabled.addEventListener('change', function () {
+      row.enabled = enabled.checked;
+      renderDefaultProject();
+    });
+    enabledCell.append(enabled);
+    tr.append(enabledCell);
+
+    var actions = el('td');
+    var test = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '测试');
+    test.type = 'button';
+    test.addEventListener('click', function () {
+      void testRow(row);
+    });
+    var rebuild = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '重建此源');
+    rebuild.type = 'button';
+    rebuild.addEventListener('click', function () {
+      void onRebuildRow(row);
+    });
+    var remove = el('button', 'syn-btn syn-btn-danger syn-btn-small', '删除');
+    remove.type = 'button';
+    remove.addEventListener('click', function () {
+      if (!confirmAction('删除源 ' + (row.id || '(未命名)') + '？保存后才会生效；索引中的旧数据在重建时清理。')) return;
+      state.rows.splice(index, 1);
+      if (state.rows.length === 0) state.rows.push(blankSource());
+      renderRows();
+    });
+    actions.append(test, ' ', rebuild, ' ', remove);
+    tr.append(actions);
+    return tr;
+  }
+
+  function cellInput(row, index, key) {
+    var td = el('td');
+    var input = rowField(row, key, 'text');
+    input.setAttribute('data-field', 'sources[' + index + '].' + key);
+    td.append(input);
+    return td;
+  }
+
+  function projectChoices() {
+    var choices = [];
+    for (var i = 0; i < state.rows.length; i += 1) {
+      var row = state.rows[i];
+      if (row.enabled === false || row.scope === 'global') continue;
+      var project = (row.project || '').trim();
+      if (project !== '' && choices.indexOf(project) < 0) choices.push(project);
+    }
+    return choices;
+  }
+
+  function renderDefaultProject() {
+    var select = byId('sources-default-project');
+    if (!select) return;
+    var previous = select.value;
+    clear(select);
+    select.append(el('option', null, ''));
+    var choices = projectChoices();
+    for (var i = 0; i < choices.length; i += 1) select.append(el('option', null, choices[i]));
+    var want = previous !== '' ? previous : state.defaultProject;
+    if (want && choices.indexOf(want) >= 0) select.value = want;
+    else select.value = '';
+    state.defaultProject = select.value;
+  }
+
+  function renderSources() {
+    var view = state.sources;
+    if (!view) return;
+    state.mode = view.mode === 'multi' ? 'multi' : 'single';
+    toggleSourcesMode();
+    setValue('source-base-url', view.openviking && view.openviking.baseUrl);
+    setValue('source-kb-uri', view.openviking && view.openviking.kbUri);
+    setValue('source-project', view.openviking && view.openviking.project);
+    state.rows = Array.isArray(view.sources)
+      ? view.sources.map(function (source) {
+        return {
+          id: source.id,
+          baseUrl: source.baseUrl,
+          kbUri: source.kbUri,
+          project: source.project,
+          scope: source.scope === 'global' ? 'global' : 'project',
+          enabled: source.enabled !== false
+        };
+      })
+      : [];
+    if (state.rows.length === 0) state.rows.push(blankSource());
+    state.defaultProject = typeof view.defaultProject === 'string' ? view.defaultProject : '';
+    renderRows();
+    renderIndexRows('sources-index-rows', view.index ? view.index.bySource : []);
+    renderWarnings('sources-warnings', view.warnings);
+
+    var masked = isMasked(view.openviking && view.openviking.baseUrl)
+      || state.rows.some(function (row) { return isMasked(row.baseUrl); });
+    if (masked) {
+      notice('warn', ['当前配置含脱敏值（***）：请重新填写 baseUrl 后再保存，原样回传会被拒绝。']);
+    }
+  }
+
+  function isMasked(value) {
+    return typeof value === 'string' && value.indexOf('***') >= 0;
+  }
+
+  function sourcesSaveBody() {
+    if (state.mode === 'multi') {
+      return {
+        mode: 'multi',
+        sources: state.rows.map(function (row) {
+          return {
+            id: row.id.trim(),
+            baseUrl: row.baseUrl.trim(),
+            kbUri: row.kbUri.trim(),
+            project: row.project.trim(),
+            scope: row.scope,
+            enabled: row.enabled !== false
+          };
+        }),
+        defaultProject: state.defaultProject === '' ? null : state.defaultProject,
+        expectedDigest: state.sourcesDigest
+      };
+    }
+    return {
+      mode: 'single',
+      openviking: {
+        baseUrl: llmFormValue('source-base-url'),
+        kbUri: llmFormValue('source-kb-uri'),
+        project: llmFormValue('source-project')
+      },
+      expectedDigest: state.sourcesDigest
+    };
+  }
+
+  async function onSourcesSave() {
+    clearFieldErrors();
+    if (!confirmAction('保存并热应用 OpenViking 源配置？')) return;
+    await request(async function () {
+      try {
+        var result = await api('PUT', '/api/settings/sources', sourcesSaveBody());
+        if (result && typeof result.digest === 'string') state.sourcesDigest = result.digest;
+        if (result && result.view) state.sources = result.view;
+        renderSources();
+        var lines = [result && result.noop ? '源配置未变化（noop）。' : '源配置已保存并热应用。'];
+        if (result && result.requiresIndexRebuild) {
+          lines.push('生效形态已改变：建议点击“重建索引”让检索与新配置一致。');
+        }
+        notice('ok', lines);
+      } catch (err) {
+        showRequestError(err);
+      }
+    });
+  }
+
+  async function testRow(row) {
+    clearFieldErrors();
+    if (!row.baseUrl || !row.kbUri) {
+      notice('warn', ['请先填写该源的 baseUrl 与 kbUri。']);
+      return;
+    }
+    await request(async function () {
+      try {
+        var result = await api('POST', '/api/settings/sources/test', {
+          source: { baseUrl: row.baseUrl.trim(), kbUri: row.kbUri.trim() }
+        });
+        showProbeResult(result, (row.id || row.baseUrl) + '：');
+      } catch (err) {
+        showRequestError(err);
+      }
+    });
+  }
+
+  function showProbeResult(result, prefix) {
+    var ok = result && result.ok === true;
+    var text = String(prefix || '') + (ok ? '连通' : '不可用')
+      + ' · ' + String(result && result.latencyMs !== undefined ? result.latencyMs : '-') + ' ms'
+      + (result && result.baseUrl ? ' · ' + String(result.baseUrl) : '')
+      + (result && result.error ? ' · ' + String(result.error) : '');
+    var inline = byId('status-probe-result');
+    if (inline) inline.textContent = text;
+    notice(ok ? 'ok' : 'warn', [text]);
+  }
+
+  async function onSourcesTest() {
+    clearFieldErrors();
+    if (state.mode === 'multi') {
+      var row = state.rows.filter(function (item) { return item.enabled !== false; })[0] || state.rows[0];
+      if (!row) {
+        notice('warn', ['没有可测试的源。']);
+        return;
+      }
+      await testRow(row);
+      return;
+    }
+    var baseUrl = llmFormValue('source-base-url');
+    var kbUri = llmFormValue('source-kb-uri');
+    if (!baseUrl || !kbUri) {
+      notice('warn', ['请先填写单源 baseUrl 与 kbUri。']);
+      return;
+    }
+    await request(async function () {
+      try {
+        var result = await api('POST', '/api/settings/sources/test', { source: { baseUrl: baseUrl, kbUri: kbUri } });
+        showProbeResult(result, '单源：');
+      } catch (err) {
+        showRequestError(err);
+      }
+    });
+  }
+
+  async function onStatusProbe() {
+    var overview = state.overview;
+    var enabled = state.sources && Array.isArray(state.sources.sources)
+      ? state.sources.sources.filter(function (source) { return source.enabled !== false; })
+      : [];
+    var body;
+    if (enabled.length > 0) {
+      body = { sourceId: enabled[0].id };
+    } else if (overview && overview.openviking) {
+      body = { source: { baseUrl: overview.openviking.baseUrl, kbUri: overview.openviking.kbUri } };
+    } else {
+      notice('warn', ['尚未加载配置，请先刷新。']);
+      return;
+    }
+    await request(async function () {
+      try {
+        showProbeResult(await api('POST', '/api/settings/sources/test', body), '');
+      } catch (err) {
+        showRequestError(err);
+      }
+    });
+  }
+
+  async function runRebuild(body, label) {
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = null;
+    if (controller) {
+      timer = setTimeout(function () {
+        controller.abort();
+      }, REBUILD_TIMEOUT_MS);
+    }
+    var inline = byId('sources-result');
+    if (inline) {
+      inline.textContent = '重建中（' + label + '）…';
+      inline.hidden = false;
+    }
+    await request(async function () {
+      try {
+        var result = await api('POST', '/api/index/rebuild', body, controller ? { signal: controller.signal } : {});
+        var lines = [];
+        lines.push(result && result.ok ? '索引重建完成（' + label + '）。' : '索引重建结束（' + label + '，存在失败项）。');
+        var totals = result && result.totals ? result.totals : {};
+        lines.push(
+          'totals：total ' + String(totals.total === undefined ? 0 : totals.total)
+            + ' / indexed ' + String(totals.indexed === undefined ? 0 : totals.indexed)
+            + ' / skipped ' + String(totals.skipped === undefined ? 0 : totals.skipped)
+            + ' / removed ' + String(totals.removed === undefined ? 0 : totals.removed)
+            + ' / failed ' + String(totals.failed === undefined ? 0 : totals.failed)
+            + ' · prune=' + String(result && result.prune ? result.prune : '-')
+            + ' · ' + String(result && result.elapsedMs !== undefined ? result.elapsedMs : '-') + ' ms'
+        );
+        var sources = result && Array.isArray(result.sources) ? result.sources : [];
+        for (var i = 0; i < sources.length; i += 1) {
+          var source = sources[i] || {};
+          lines.push(
+            '· ' + String(source.id) + '：indexed ' + String(source.indexed === undefined ? 0 : source.indexed)
+              + ' / removed ' + String(source.removed === undefined ? 0 : source.removed)
+              + ' / failed ' + String(Array.isArray(source.failed) ? source.failed.length : 0)
+              + ' / ' + String(source.documents === undefined ? 0 : source.documents) + ' docs'
+              + ' / ' + String(source.sections === undefined ? 0 : source.sections) + ' sections'
+              + (source.error ? ' · 错误：' + String(source.error) : '')
+          );
+        }
+        var errors = result && Array.isArray(result.errors) ? result.errors : [];
+        for (var j = 0; j < errors.length; j += 1) lines.push('错误：' + String(errors[j]));
+        if (result && result.created && result.sectionsVisible === false) {
+          lines.push('索引已写入：章节富化将在下次保存配置或重启后生效。');
+        }
+        if (inline) {
+          inline.textContent = '重建结果（' + label + '）：ok=' + (result && result.ok ? 'true' : 'false')
+            + ' · ' + String(result && result.elapsedMs !== undefined ? result.elapsedMs : '-') + ' ms'
+            + ' · prune=' + String(result && result.prune ? result.prune : '-');
+          inline.hidden = false;
+        }
+        notice(result && result.ok ? 'ok' : 'warn', lines);
+        await reloadOverviewAndSources();
+      } catch (err) {
+        // 超时/中止走专用提示（F1）：不能先写成「重建失败：请求失败：…」再被覆盖。
+        if (err && err.name === 'AbortError') {
+          if (inline) {
+            inline.textContent = '重建超时（' + label + '）：服务端可能仍在执行。';
+            inline.hidden = false;
+          }
+          notice('error', ['重建索引超时（180s）：服务端可能仍在执行，请稍后用索引状态确认。']);
+          return;
+        }
+        if (inline) {
+          inline.textContent = '重建失败（' + label + '）：' + describeError(err);
+          inline.hidden = false;
+        }
+        showRequestError(err);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    });
+  }
+
+  async function onRebuild() {
+    clearFieldErrors();
+    if (!confirmAction('重建全部启用源的索引？首次可能需要 1–2 分钟，期间页面等待上限 180s。')) return;
+    await runRebuild({}, '全部源');
+  }
+
+  /** 行内「仅重建此源」：不 prune 其它源（`{sourceId}`）。 */
+  async function onRebuildRow(row) {
+    clearFieldErrors();
+    var id = (row.id || '').trim();
+    if (id === '') {
+      notice('warn', ['该行还没有 id：请先填写 id 并保存，再按源重建。']);
+      return;
+    }
+    if (!confirmAction('只重建源 ' + id + '？不会清理其它源的数据。')) return;
+    await runRebuild({ sourceId: id }, '源 ' + id);
+  }
+
+  async function reloadOverviewAndSources() {
+    try {
+      state.overview = await api('GET', '/api/settings/overview');
+      renderStatus();
+    } catch (err) {
+      showRequestError(err);
+    }
+    try {
+      state.sources = await api('GET', '/api/settings/sources');
+      renderSources();
+    } catch (err) {
+      showRequestError(err);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 装配与事件绑定
+  // ---------------------------------------------------------------------------
+
+  async function refreshAll() {
+    clearNotices();
+    clearFieldErrors();
+    await request(async function () {
+      var overviewTask = api('GET', '/api/settings/overview');
+      var llmTask = api('GET', '/api/settings/llm');
+      var sourcesTask = api('GET', '/api/settings/sources');
+      var results = await Promise.all([
+        overviewTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; }),
+        llmTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; }),
+        sourcesTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; })
+      ]);
+      var failures = [];
+      if (results[0].error) failures.push('服务状态：' + describeError(results[0].error));
+      else {
+        state.overview = results[0].value;
+        state.configDigest = state.overview && state.overview.config
+          ? String(state.overview.config.digest || '')
+          : '';
+        renderStatus();
+      }
+      if (results[1].error) failures.push('LLM 设置：' + describeError(results[1].error));
+      else {
+        state.llm = results[1].value;
+        renderLlm();
+      }
+      if (results[2].error) failures.push('OpenViking 源：' + describeError(results[2].error));
+      else {
+        state.sources = results[2].value;
+        state.sourcesDigest = state.sources && typeof state.sources.digest === 'string'
+          ? state.sources.digest
+          : '';
+        renderSources();
+      }
+      if (failures.length > 0) notice('error', failures);
+    });
+  }
+
+  function bindStaticControls() {
+    var refresh = byId('status-refresh');
+    if (refresh) refresh.addEventListener('click', function () { void refreshAll(); });
+    var probe = byId('status-probe');
+    if (probe) probe.addEventListener('click', function () { void onStatusProbe(); });
+
+    var form = byId('llm-form');
+    if (form) form.addEventListener('submit', function (event) { void onLlmSave(event); });
+    var test = byId('llm-test');
+    if (test) test.addEventListener('click', function () { void onLlmTest(); });
+    var clearKey = byId('llm-clear');
+    if (clearKey) clearKey.addEventListener('click', function () { void onLlmClear(); });
+
+    var singleRadio = byId('sources-mode-single');
+    if (singleRadio) {
+      singleRadio.addEventListener('change', function () {
+        state.mode = 'single';
+        toggleSourcesMode();
+      });
+    }
+    var multiRadio = byId('sources-mode-multi');
+    if (multiRadio) {
+      multiRadio.addEventListener('change', function () {
+        state.mode = 'multi';
+        toggleSourcesMode();
+        renderRows();
+      });
+    }
+    var add = byId('sources-add');
+    if (add) {
+      add.addEventListener('click', function () {
+        state.rows.push(blankSource());
+        renderRows();
+      });
+    }
+    var defaultProject = byId('sources-default-project');
+    if (defaultProject) {
+      defaultProject.addEventListener('change', function () {
+        state.defaultProject = defaultProject.value;
+      });
+    }
+    var sourcesTest = byId('sources-test');
+    if (sourcesTest) sourcesTest.addEventListener('click', function () { void onSourcesTest(); });
+    var sourcesSave = byId('sources-save');
+    if (sourcesSave) sourcesSave.addEventListener('click', function () { void onSourcesSave(); });
+    var rebuild = byId('sources-rebuild');
+    if (rebuild) rebuild.addEventListener('click', function () { void onRebuild(); });
+  }
+
+  async function bootSettings() {
+    bindStaticControls();
+    await refreshAll();
+  }
+
+  // 唯一对外的命名空间（调试/宿主可选使用；页面自身不依赖）。
+  window.Synaptex = {
+    api: api,
+    refresh: refreshAll,
+    state: state
+  };
+
+  var page = document.body.getAttribute('data-page');
+  if (page === 'settings') void bootSettings();
+})();

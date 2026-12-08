@@ -5,9 +5,9 @@
  * 测试锁定响应形状。这里只做路由与响应编排，不构造任何业务对象。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { FeedbackCounts, RetrievalStats } from '../index/store.js';
 import { HttpError } from './errors.js';
 import { emitHttpLog, truncateLogQuery } from './log.js';
+import { emptyFeedbackCounts, emptyRetrievalStats } from './overview.js';
 import {
   parseAnswerMode,
   parseFeedbackRequest,
@@ -15,18 +15,10 @@ import {
   parseSinceMs,
   readJsonObject,
 } from './request.js';
-import { sendHtml, sendJson, sendMethodNotAllowed } from './respond.js';
-import { readIndexHtml } from './static.js';
+import { sendJson, sendMethodNotAllowed } from './respond.js';
+import { handleConsoleRequest } from './routes-console.js';
+import { handleSettingsApi } from './routes-settings.js';
 import type { HttpServerOptions } from './types.js';
-
-/** /api/stats 的稳定零值形状（无索引 / 索引未实现统计方法时）。 */
-function emptyRetrievalStats(): RetrievalStats {
-  return { count: 0, degraded: 0, p50: null, p95: null, byProject: [], byScopes: [] };
-}
-
-function emptyFeedbackCounts(): FeedbackCounts {
-  return { count: 0, negative: 0, withQuery: 0 };
-}
 
 export async function handleRequest(
   options: HttpServerOptions,
@@ -39,16 +31,6 @@ export async function handleRequest(
   try {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const pathname = url.pathname;
-
-    if (pathname === '/') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        sendMethodNotAllowed(res, 'GET');
-        return;
-      }
-      const html = await readIndexHtml();
-      sendHtml(res, html);
-      return;
-    }
 
     if (pathname === '/health') {
       if (method !== 'GET' && method !== 'HEAD') {
@@ -241,6 +223,11 @@ export async function handleRequest(
       sendJson(res, 200, { ok: true });
       return;
     }
+
+    // T5 控制台：设置/索引 API（对象错误体）与页面/静态分发（失败落回下面同一 404）。
+    // `/mcp` 归 T6 —— 它的路由必须插在这两行**之前**（静态分发不会遮蔽它，但优先级由 T6 显式声明）。
+    if (await handleSettingsApi(options, req, res, url)) return;
+    if (await handleConsoleRequest(options, req, res, url)) return;
 
     sendJson(res, 404, { error: 'not found', path: pathname });
   } catch (err) {
