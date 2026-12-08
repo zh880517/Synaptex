@@ -6,7 +6,7 @@
  * 临时目录只用 `makeTempDir/cleanupTempDir`（`.tmp/tests`）。
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -231,6 +231,44 @@ describe('web 控制台页面与静态资源（T5）', () => {
     const res = await rawRequest(service.port, '/%2e%2e%2fpackage.json');
     assert.equal(res.status, 404);
     assert.equal(res.body.includes('"name": "@synaptex/cli"'), false);
+  });
+
+  it('A16d R-49：真逃逸载荷 /%2e%2e%2f.tmp/tests/<dir>/probe.css → 404（只有前缀断言能拦）', async () => {
+    // 编码形态有讲究（本次实测，见 t9-dev.md T9-B R-49）：
+    // - 裸 `%2e%2e` 会被 WHATWG URL 解析器当 dot-segment 归一化（`/%2e%2e/.tmp/x` → `/.tmp/x`），
+    //   所以 A14-A16 的 `..` 形态根本到不了 resolveAsset，404 实际由扩展名白名单兜住；
+    // - `%2e%2e%2f` 里的 `%2f` 让该段不是 dot-segment → 原样进 resolveAsset，解码一次后才是真 `/../`；
+    // - 落点选 web/ 之外**真实存在**的 .css（扩展名在白名单内）：缺了前缀断言就会 200 泄内容。
+    const outside = makeTempDir('t9-escape-');
+    const marker = 'T9-ESCAPE-MARKER-9c1f';
+    const probe = path.join(outside, 'probe.css');
+    writeFileSync(probe, `.probe{content:"${marker}"}\n`);
+    try {
+      const requestPath = `/%2e%2e%2f.tmp/tests/${path.basename(outside)}/probe.css`;
+      const escapedPath = `/../.tmp/tests/${path.basename(outside)}/probe.css`;
+      // 前置①：该载荷经 URL 层不被归一化，且解码一次后确实是 `..` 穿越。
+      assert.equal(new URL(requestPath, 'http://localhost').pathname, requestPath, '该载荷不得被 URL 解析器归一化');
+      assert.equal(decodeURIComponent(requestPath), escapedPath);
+      // 前置②：落点真实存在、扩展名在白名单内；若无前缀断言，readFile 就会读到这份文件
+      //        （复刻 resolveAsset 的 ④ 去前导分隔符 + ⑤ path.resolve 两步）。
+      const webRoot = path.join(WORKSPACE_ROOT, 'web');
+      const rel = escapedPath.replace(/^\/+/, '');
+      assert.equal(existsSync(probe), true);
+      assert.equal(path.extname(probe), '.css');
+      assert.equal(path.resolve(webRoot, rel), probe, '若没有前缀断言，readFile 就会读到这份文件');
+      assert.equal(probe.startsWith(`${webRoot}${path.sep}`), false, '前置：探针文件必须在 web/ 之外');
+
+      // 解析器层：同一载荷必须判不存在（否则下面 404 可能只是文件缺失造成的假象）。
+      assert.equal(resolveAsset(requestPath), undefined, '前缀断言必须拒绝 web/ 之外的真实 .css');
+
+      // 服务层：真实 HTTP 请求 → 404 且不回泄探针内容。
+      const res = await rawRequest(service.port, requestPath);
+      assert.equal(res.status, 404);
+      assert.equal(res.body.includes(marker), false, `穿越载荷泄漏了文件内容：${res.body.slice(0, 200)}`);
+      assert.match(res.headers['content-type'] ?? '', /^application\/json/, '404 走统一 JSON 形状');
+    } finally {
+      cleanupTempDir(outside);
+    }
   });
 
   it('A17 穿越 /a/../../package.json → 404', async () => {

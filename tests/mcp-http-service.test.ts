@@ -216,8 +216,11 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
         const { tools } = await client.listTools();
         assert.deepEqual(tools.map((tool) => tool.name).sort(), TOOL_NAMES);
       });
-      // 服务句柄端口与实际监听一致（不是配置里的缺省值）。
-      assert.equal(started.service.server.listening, true);
+      // R-53：`server.listening === true` 只证明 socket 绑上了，不证明能服务——改成真实请求。
+      const home = await fetch(`${started.url}/`);
+      assert.equal(home.status, 200);
+      assert.match(await home.text(), /id="query"/, '同一进程必须同时服务控制台页面');
+      assert.equal(started.service.port > 0, true, '端口是实际监听的随机端口');
     } finally {
       await stop(started);
     }

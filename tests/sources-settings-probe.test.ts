@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { createOpenVikingClient, probeOpenVikingSource } from '../src/kb/openviking.js';
+import { createOpenVikingClient, PROBE_ERROR_MAX, probeOpenVikingSource } from '../src/kb/openviking.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 import { startOpenVikingMock } from './helpers/openviking-mock.js';
 
@@ -165,17 +165,45 @@ describe('测试连接：失败路径可读', () => {
     }
   });
 
-  it('P13 错误体超长 → error ≤200 字符', async () => {
-    const huge = `x${'y'.repeat(4_000)}`;
+  it('P13 超长错误体不进 error：保留「HTTP 500」与地址、不含响应体指纹、长度封顶', async () => {
+    // 4KB 响应体里埋一个指纹：若实现把响应体拼进 error，下面两条「不含」断言至少破一条
+    // （旧写法只断言 length ≤ 200——消息天然只有几十字符，等于没证明体被排除）。
+    const fingerprint = 'BODY-FINGERPRINT-7f3c';
+    const huge = `${'y'.repeat(4_000)}${fingerprint}`;
     const mock = await startOpenVikingMock({ docs: DOCS, health: { status: 500 }, errorBody: huge });
     try {
       const result = await probeOpenVikingSource({ baseUrl: mock.url, kbUri: 'viking://kb/a' });
       assert.equal(result.ok, false);
       assert.ok(result.error !== undefined);
-      assert.ok(result.error.length <= 200, `error 长度 ${result.error.length} 应 ≤ 200`);
+      // ① 有用信息保留：状态码与已脱敏地址（不是"失败"二字，也不是空）。
+      assert.match(result.error, /^健康检查失败：HTTP 500/, result.error);
+      assert.ok(result.error.includes(`http://127.0.0.1:${mock.port}`), result.error);
+      // ② 响应体不泄漏：长串与指纹都不得出现。
+      assert.equal(result.error.includes(fingerprint), false, result.error);
+      assert.equal(/y{16,}/.test(result.error), false, result.error);
+      // ③ 上限口径仍是 200（用常量断言，改常量时测试跟着走）。
+      assert.ok(result.error.length <= PROBE_ERROR_MAX, `error 长度 ${result.error.length} 应 ≤ ${PROBE_ERROR_MAX}`);
     } finally {
       await mock.close();
     }
+  });
+
+  it('P13b 原始错误信息超长 → 截断到 PROBE_ERROR_MAX 并以省略号结尾（截断真的生效）', async () => {
+    // 走 describeProbeError 的「请求失败：<message>」分支：注入一个必抛、message 极长的 fetch，
+    // 制造 >200 的原文——这是唯一能验证 sanitizeProbeText 截断分支（而非天然短消息）的路径。
+    const boomFetch: typeof fetch = async () => {
+      throw new Error(`boom ${'z'.repeat(4_000)}`);
+    };
+    const result = await probeOpenVikingSource({
+      baseUrl: 'http://127.0.0.1:9',
+      kbUri: 'viking://kb/a',
+      fetchImpl: boomFetch,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.error !== undefined);
+    assert.equal(result.error.length, PROBE_ERROR_MAX, '超长原文必须被截到上限');
+    assert.ok(result.error.endsWith('…'), `截断标记缺失：${result.error.slice(-8)}`);
+    assert.match(result.error, /^请求失败：boom z{4}/, '截断后仍保留原文前缀（可诊断）');
   });
 });
 

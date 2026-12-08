@@ -973,11 +973,11 @@ describe('T5 独立端到端（真实 startService）', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 // 索引不可读的降级口径（D6）：overview 的 index 段与 warnings 必须原样来自 `sources.view()`。
 //
-// 实测说明（重要，见报告 §残余风险）：真实服务下**无法**用「运行期损坏 index.db」验证这条降级路径——
-// `createHttpServer` 每个请求先调 `runtime.current()`（`src/server/http.ts:28` → `service.ts:401`
-// → `index.current()`），损坏的 index.db 会在这里同步抛 `ERR_SQLITE_ERROR`，而该调用**不在**
-// try/catch 内 → 未捕获异常、进程崩溃（不是 500）。这是 T3/T4 既有接线行为（`http.ts` 不在 T5 写域），
-// 已在报告中单独登记；本组只覆盖 HTTP 层「视图怎么报，overview 就怎么透传」这一段。
+// 现状（T9 更新）：R-48 修复后，**真实运行期损坏 index.db 不再崩溃**——`startService` 的
+// `readIndexStore()` 把 `index.current()` 的异常降级成「无索引」（一条日志），`src/server/http.ts`
+// 的 `currentOptions()` 再加一层回归护栏，所以请求不会把 `ERR_SQLITE_ERROR` 抛成未捕获异常。
+// 那条真实链路由 `tests/service-corrupt-index.test.ts`（C1-C9）端到端覆盖；
+// 本组仍只覆盖 HTTP 层这一段：「视图怎么报，overview 就怎么透传」（用 fake 门面注入降级视图）。
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('T5 独立端到端：视图降级时 overview 如实透传（不 500、不造假）', () => {

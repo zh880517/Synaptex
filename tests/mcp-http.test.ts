@@ -302,7 +302,7 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
     });
   });
 
-  it('tools/list：恰好 synaptex_search / synaptex_answer / synaptex_expand 三个工具', async () => {
+  it('tools/list：恰好三个工具，且三份 inputSchema 是具体契约（非「是 object」）', async () => {
     await withClient(port, async (client) => {
       const { tools } = await client.listTools();
       assert.deepEqual(tools.map((tool) => tool.name).sort(), [
@@ -310,10 +310,29 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
         'synaptex_expand',
         'synaptex_search',
       ]);
-      for (const tool of tools) {
-        assert.equal(typeof tool.description, 'string');
-        assert.equal(typeof tool.inputSchema, 'object');
-      }
+      // R-53：原来只断言 `typeof description === 'string'` / `typeof inputSchema === 'object'`，
+      // 近乎恒真（任何注册过的工具都满足）。这里锁真实的 schema 形状（与 stdio 侧 mcp.test.ts 同源）。
+      const byName = new Map(tools.map((tool) => [tool.name, tool]));
+      const search = byName.get('synaptex_search');
+      assert.ok(search);
+      assert.match(String(search.description), /章节指针/);
+      const searchProps = search.inputSchema.properties as Record<string, any>;
+      assert.deepEqual(Object.keys(searchProps).sort(), ['federation', 'project', 'query', 'scopes', 'topK']);
+      assert.deepEqual(search.inputSchema.required, ['query'], '唯一必填参数是 query');
+      assert.equal(searchProps.federation?.type, 'boolean');
+      assert.deepEqual(searchProps.scopes?.items?.enum, ['project', 'global']);
+      assert.equal(searchProps.topK?.maximum, 50);
+
+      const expand = byName.get('synaptex_expand');
+      assert.ok(expand);
+      assert.deepEqual(Object.keys(expand.inputSchema.properties as object).sort(), ['heading', 'uri']);
+      assert.deepEqual([...(expand.inputSchema.required ?? [])].sort(), ['heading', 'uri']);
+
+      const answerTool = byName.get('synaptex_answer');
+      assert.ok(answerTool);
+      const answerProps = answerTool.inputSchema.properties as Record<string, any>;
+      assert.deepEqual(answerProps.mode?.enum, ['fast', 'deep', 'auto'], 'mode 三档必须是显式枚举');
+      assert.deepEqual(answerTool.inputSchema.required, ['query']);
     });
   });
 
@@ -372,25 +391,26 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
     });
   });
 
-  it('tools/call synaptex_expand：heading 不存在 → isError + `section not found:` 文案', async () => {
+  it('tools/call synaptex_expand：heading 不存在 → isError + 逐字 `section not found: uri#heading`', async () => {
     await withClient(port, async (client) => {
       const result = await client.callTool({
         name: 'synaptex_expand',
         arguments: { uri: SECTION.uri, heading: '不存在的章节' },
       });
       assert.equal(result.isError, true);
-      assert.match(firstText(result), /^section not found: /);
+      // R-53：前缀匹配太弱（换个人写 `section not found (x):` 也能过）；锁逐字文案，含 uri#heading。
+      assert.equal(firstText(result), `section not found: ${SECTION.uri}#不存在的章节`);
     });
   });
 
-  it('无 index 的 server：synaptex_expand → isError（NO_INDEX_SECTIONS 分支）', async () => {
+  it('无 index 的 server：synaptex_expand → isError（NO_INDEX_SECTIONS 分支，同款逐字文案）', async () => {
     await withClient(noIndexPort, async (client) => {
       const result = await client.callTool({
         name: 'synaptex_expand',
         arguments: { uri: SECTION.uri, heading: SECTION.heading },
       });
       assert.equal(result.isError, true);
-      assert.match(firstText(result), /^section not found: /);
+      assert.equal(firstText(result), `section not found: ${SECTION.uri}#${SECTION.heading}`);
     });
   });
 
@@ -404,6 +424,8 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
       assert.equal(res.headers.allow, MCP_ALLOWED_METHOD, `${method} 的 allow`);
       assert.equal(res.headers['access-control-allow-origin'], undefined, `${method} 不应有 CORS 头`);
       if (method === 'HEAD') {
+        // R-53 复核结论：这条**保留**——HEAD 不写 body 是传输层契约（不是行为弱断言），
+        // 且 HEAD 下 405 状态与 allow 头已在上方锁定；改动它只会把 Node 的 HEAD 语义测成实现细节。
         assert.equal(res.body, '', 'HEAD 不写 body');
       } else {
         assert.deepEqual(JSON.parse(res.body), { error: 'method not allowed; use POST' }, method);

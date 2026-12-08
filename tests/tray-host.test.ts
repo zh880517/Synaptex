@@ -233,4 +233,24 @@ describe('T8 托盘宿主契约（静态 + 解析）', () => {
     assert.match(trayPs1, /function Reset-ShutdownRequest/);
     assert.match(trayPs1, /Reset-ShutdownRequest/);
   });
+
+  it('R-60：F2 不可恢复失败必须「先 Stop-TrayUi 再 return 1」，且 Stop-TrayUi 定义/调用成对', () => {
+    // 缺口（t9-plan §2.5）：上面只断言了 hint 类型与气泡，**没锁清理顺序**——
+    // 顺序写反（先 return 1 再清理）会留下后台图标/未释放的 UI 资源，而静态断言看不出来。
+    const noNodeAt = trayPs1.indexOf("LastStartFailureKind -eq 'no-node'");
+    assert.ok(noNodeAt > 0, '找不到 no-node 不可恢复分支');
+    const branch = trayPs1.slice(noNodeAt, noNodeAt + 600);
+    assert.match(branch, /LastStartFailureKind -eq 'no-entry'/, '该分支必须同时覆盖 no-entry');
+    assert.match(
+      branch,
+      /Start-Sleep -Milliseconds 2000\s*\r?\n\s*Stop-TrayUi\s*\r?\n\s*return 1/,
+      '顺序必须是 2s 让气泡可见 → Stop-TrayUi → return 1（不得留后台图标）',
+    );
+    // 定义唯一 + 调用点仍在（Exit-Tray、错误兜底、F2 分支三处）。
+    assert.equal((trayPs1.match(/function Stop-TrayUi\b/g) ?? []).length, 1, 'Stop-TrayUi 只能定义一次');
+    const callCount = (trayPs1.match(/(?<!function )Stop-TrayUi/g) ?? []).length;
+    assert.ok(callCount >= 3, `Stop-TrayUi 调用点应 ≥3（Exit-Tray / 兜底 / F2），实际 ${callCount}`);
+    // 定义必须在首个调用点之前（PowerShell 此处按脚本顺序解析，先定义后使用）。
+    assert.ok(trayPs1.indexOf('function Stop-TrayUi') < trayPs1.indexOf('Stop-TrayUi', trayPs1.indexOf('function Stop-TrayUi') + 10));
+  });
 });

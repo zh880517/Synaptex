@@ -324,6 +324,52 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     // 懒打开句柄：启动时**不建库**（无库仍打印「索引: 未构建」）；重建时才 ensure()。
     index = createIndexHandle(dir);
 
+    // R-48：`index.db` 存在但不可读（非 SQLite 文件 / 损坏页）时 `index.current()` 会同步抛
+    // （`new IndexStore()` → `ERR_SQLITE_ERROR: file is not a database`）。这里统一兜底成「无索引」：
+    // 启动不再 ESTART、运行期不再把异常抛进请求回调（进程崩溃），只降级 + **一条**可见日志。
+    // `ensure()` 不放行：`POST /api/index/rebuild` 仍映射 EINDEX → 500（语义不变）。
+    // 一次性标记只在**一次完整读取成功之后**复位（见 `readIndexStore` / `readIndexCounts`）：
+    // 句柄读成功但 `counts()` 失败（header 合法、数据页损坏）时不得复位，否则每次统计都会重打日志。
+    let indexReadFailed = false;
+    const reportIndexFailure = (err: unknown): void => {
+      if (indexReadFailed) return;
+      indexReadFailed = true;
+      error(
+        `[service] 索引库不可读（${index?.file ?? path.join(dir, 'index.db')}）：${messageOf(err)}。`
+          + '已降级为「无索引」：检索走 OpenViking 实时查询、answer 关闭；'
+          + '删除或改名该 index.db 后再在管理页「重建索引」（损坏文件无法就地重建，ensure() 仍返回 EINDEX）。',
+      );
+    };
+    /** 只读句柄，**不碰**一次性标记：让调用方在「完整读取成功」后再复位（F5）。 */
+    const peekIndexStore = (): IndexStore | undefined => {
+      try {
+        return index?.current();
+      } catch (err) {
+        reportIndexFailure(err);
+        return undefined;
+      }
+    };
+    /** 读句柄即完整读取（调用方只用 store，不再二次查询）→ 成功即复位标记。 */
+    const readIndexStore = (): IndexStore | undefined => {
+      const store = peekIndexStore();
+      if (store !== undefined) indexReadFailed = false;
+      return store;
+    };
+    /** 启动统计用：`counts()` 自身也可能抛（读页失败），与打不开库同样降级。 */
+    const readIndexCounts = (): { documents: number; sections: number } | undefined => {
+      const store = peekIndexStore();
+      if (store === undefined) return undefined;
+      try {
+        const counts = store.counts();
+        // 只有「句柄 + 计数」都成功才算完整读取成功，此时才复位（否则 counts 类损坏每次重打）。
+        indexReadFailed = false;
+        return counts;
+      } catch (err) {
+        reportIndexFailure(err);
+        return undefined;
+      }
+    };
+
     // 密钥：DPAPI 优先注入 env（`buildAnswerService` 仍按 apiKeyEnv 读 env，唯一读取点不变）。
     const secret = options.secretStore ?? createDpapiSecretStore({ dataDir: dir, log: info });
     const keys = createLlmKeyManager({ secret, log: info });
@@ -334,8 +380,9 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     const deps: AssembleComponentsDeps = {
       dataDir: dir,
       // getter：每次装配按「当前已打开的库」求值（重建新建库后下一次热应用即可看到章节）。
+      // 损坏库经 `readIndexStore()` 降级为 undefined（= 无索引，answer 关闭、不补读正文）。
       get sections() {
-        return index?.current();
+        return readIndexStore();
       },
       error,
       profileDir: profile.paths.dir,
@@ -399,7 +446,8 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     let snapshotOptions: HttpServerOptions | undefined;
     const snapshot = (): HttpServerOptions => {
       const handles = components.current();
-      const store = index?.current();
+      // 快照也是每请求一次：损坏库的降级点必须在这里，否则异常会先于路由抛进请求回调。
+      const store = readIndexStore();
       if (snapshotOptions === undefined || snapshotHandles !== handles || snapshotStore !== store) {
         snapshotHandles = handles;
         snapshotStore = store;
@@ -412,7 +460,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     const bound = await listen(server, host, port);
     await lock.update({ host: bound.host, port: bound.port, url: bound.url });
 
-    const counts = index.current()?.counts();
+    const counts = readIndexCounts();
     info(`Synaptex 已启动: ${bound.url}`);
     info(
       `OpenViking: ${config.openviking.baseUrl} (kbUri=${config.openviking.kbUri}, project=${config.openviking.project})`,

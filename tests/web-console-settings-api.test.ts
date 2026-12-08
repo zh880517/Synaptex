@@ -769,6 +769,19 @@ describe('设置 / 索引 API 契约（T5）', () => {
     assert.equal(((await invalid.json()) as { error: { code: string } }).error.code, 'EINVALID');
   });
 
+  it('S24b R-50：PUT /api/settings/sources 300KB → 413 ETOOLARGE 且门面未被调用', async () => {
+    // S24 只覆盖 llm 路由；sources 路由是独立的读体入口，上限必须单独锁（同一 256KB 契约）。
+    resetRecords();
+    const big = await fetch(`http://127.0.0.1:${port}/api/settings/sources`, {
+      method: 'PUT',
+      headers: writeHeaders(),
+      body: JSON.stringify({ mode: 'single', pad: 'y'.repeat(300 * 1024) }),
+    });
+    assert.equal(big.status, 413);
+    assert.equal(((await big.json()) as { error: { code: string } }).error.code, 'ETOOLARGE');
+    assert.equal(records.sourcesSave.length, 0, '超限请求不得触达门面');
+  });
+
   it('S25 索引重建路由方法不匹配 → 405 + allow:POST', async () => {
     const res = await getRequest('/api/index/rebuild');
     assert.equal(res.status, 405);

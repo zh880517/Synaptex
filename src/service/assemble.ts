@@ -27,12 +27,6 @@ import type {
   SectionStore,
 } from '../types.js';
 
-/**
- * 按 source 构造独立 client：多 source 索引各自连自己的 baseUrl/kbUri。
- * T4 起**转发**到 `kb/openviking.ts` 的 `createOpenVikingClient`（唯一实现，不再自己 `new`）。
- */
-export { createOpenVikingClient as buildClientForSource };
-
 export interface GatewayScope {
   sources: KbSource[];
   defaultProject?: string;

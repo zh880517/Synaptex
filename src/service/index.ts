@@ -3,7 +3,6 @@
  */
 export {
   buildAnswerService,
-  buildClientForSource,
   buildGateway,
   resolveGatewayScope,
 } from './assemble.js';

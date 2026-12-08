@@ -352,31 +352,40 @@ describe('写接口 CSRF / Origin 守卫（T5）', () => {
     assert.equal(counters.llmSave, 0);
   });
 
-  it('C7a X-Synaptex-Request: 0 → 403', async () => {
+  /**
+   * C7 系列：非法的 `X-Synaptex-Request` 必须被「自定义头」这一条拒绝。
+   * 只锁 403 会漏掉「被 Content-Type/Origin 顺带拦下」的假通过——所以同时锁错误体 code/message，
+   * 并带一个**合法 body** 进门：红字必须是「没触达门面」，而不是「门面没被调用过」。
+   */
+  async function expectHeaderRejected(value: string): Promise<void> {
+    resetCounters();
     const res = await send(port, {
       method: 'PUT',
       path: '/api/settings/llm',
-      headers: { 'content-type': 'application/json', 'x-synaptex-request': '0', origin },
+      headers: { 'content-type': 'application/json', 'x-synaptex-request': value, origin },
+      body: JSON.stringify({ baseUrl: 'https://llm.example.com/v1', model: 'deepseek-flash', apiKeyEnv: 'K' }),
     });
-    assert.equal(res.status, 403);
+    assert.equal(res.status, 403, `x-synaptex-request=${JSON.stringify(value)} 应 403`);
+    const body = res.json() as { error?: { code?: string; message?: string } };
+    assert.equal(body.error?.code, 'EFORBIDDEN');
+    assert.match(
+      body.error?.message ?? '',
+      /X-Synaptex-Request: 1/,
+      '拒绝原因必须是自定义头本身（而非 Content-Type / Origin 分支）',
+    );
+    assert.equal(counters.llmSave, 0, '被拒请求不得触达门面（无副作用）');
+  }
+
+  it('C7a X-Synaptex-Request: 0 → 403 EFORBIDDEN（自定义头）且门面未被调用', async () => {
+    await expectHeaderRejected('0');
   });
 
-  it('C7b X-Synaptex-Request: true → 403', async () => {
-    const res = await send(port, {
-      method: 'PUT',
-      path: '/api/settings/llm',
-      headers: { 'content-type': 'application/json', 'x-synaptex-request': 'true', origin },
-    });
-    assert.equal(res.status, 403);
+  it('C7b X-Synaptex-Request: true → 403 EFORBIDDEN（自定义头）且门面未被调用', async () => {
+    await expectHeaderRejected('true');
   });
 
-  it('C7c X-Synaptex-Request 空串 → 403', async () => {
-    const res = await send(port, {
-      method: 'PUT',
-      path: '/api/settings/llm',
-      headers: { 'content-type': 'application/json', 'x-synaptex-request': '', origin },
-    });
-    assert.equal(res.status, 403);
+  it('C7c X-Synaptex-Request 空串 → 403 EFORBIDDEN（自定义头）且门面未被调用', async () => {
+    await expectHeaderRejected('');
   });
 
   it('C8 Origin 缺省（curl 风格）→ 通过', async () => {
