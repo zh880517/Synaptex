@@ -829,9 +829,9 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 ## 13. 打包与安装
 
 * 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
-* 包体积：`npm pack` 实测 **158 项 / ≈321327 B**（P3 收口 + 返修 F1–F8，2026-12-09；P3 新增 `dist/src/settings/rebuild-monitor.js` 及其 sourcemap 共 2 项，页面/文档回填与返修的页面/文档改动带来字节增长）。字节数写 `≈` 是刻意的：`size` 是 tar.gz 压缩后体积，**改文档里这个数字本身就会改变压缩字节**（实测跳 ±1 B），精确值以 `npm pack --dry-run --json` 的 `size` 为准。上一收口：P2 收口 156 项 / 303496 B（P2 新增 `dist/src/settings/openviking-memory.js` 及其 sourcemap 共 2 项，`web/**` 与 README/CHANGELOG 回填带来字节增长）。历史：T9 收口 154 项 / 278798 B、T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
+* 包体积：`npm pack` 实测 **162 项 / ≈346173 B**（P4 收口 + 独立测试，2026-12-09；P4 新增 `dist/src/service/log-buffer.js`、`dist/src/service/diagnostics.js` 及其 sourcemap 共 4 项，页面/文档回填带来字节增长）。字节数写 `≈` 是刻意的：`size` 是 tar.gz 压缩后体积，**改文档里这个数字本身就会改变压缩字节**（实测跳 ±1 B），精确值以 `npm pack --dry-run --json` 的 `size` 为准。上一收口：P3 收口 158 项 / 321354 B（P3 新增 `dist/src/settings/rebuild-monitor.js` 及其 sourcemap 共 2 项）；P2 收口 156 项 / 303496 B；历史：T9 收口 154 项 / 278798 B、T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
 * 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`；发布形态由部署方按发布流程安装 tgz（本仓库不执行全局安装）。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 对应章节。
-* **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 158 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
+* **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 162 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
 * 安装冒烟（T7 起，CI）：干净目录安装 tgz → 断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、**无** `node_modules/.bin/synaptex` → 启动服务入口 → 轮询 `/health` 200 → SIGTERM 后退出码 0 → 端口可重绑。本地等价验证由 `tests/server-entry.test.ts` 覆盖（真实 spawn 服务入口 + `/health` 200）。
 * **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查脚本见 §14.4。
 
@@ -1089,18 +1089,20 @@ preflight（sources-validate）→ patch
 
 | 文件 | 职责 | 禁止 |
 | :--- | :--- | :--- |
-| `src/server/console-types.ts` | `HttpConsoleDeps` 窄接口（settings 只读 + llm/sources 门面 + dataDir/startedAt/shutdown/log） | 运行期 import（纯类型，避免循环依赖） |
+| `src/server/console-types.ts` | `HttpConsoleDeps` 窄接口（settings 只读 + llm/sources 门面 + dataDir/startedAt/shutdown/log；P4 追加 `settings.snapshot` 可选 `text/raw`、`settings.listBackups?`、`logs?: HttpLogs`） | 运行期 import（纯类型，避免循环依赖） |
 | `src/server/api-errors.ts` | 控制台错误体 `{error:{code,message,fields?}}` 与 `SettingsError`/`SourcesRebuildError`/`HttpError` → 状态码的**唯一**映射；`sendApiMethodNotAllowed` | 输出 `details`、回显未知错误 `message`、加 CORS 头 |
 | `src/server/csrf.ts` | 写接口三条件（Content-Type / `X-Synaptex-Request` / Origin）+ 本连接端点推导（`requestOrigin`） | 在 router 做全局拦截（既有 3 个 POST 不得受影响） |
-| `src/server/routes-settings.ts` | R1-R7：`/api/settings/llm*`、`/api/settings/sources*`、`/api/index/rebuild` | 复制门面校验规则；guard 之前读 body |
-| `src/server/routes-console.ts` | R8-R14：overview / sessions / shutdown（关闭失败经 `deps.log` 诊断）/ 页面与静态分发 | 新写 404 分支；遮蔽 `/mcp`（T6 路由必须插在本分发之前） |
+| `src/server/routes-settings.ts` | R1-R7：`/api/settings/llm*`、`/api/settings/sources*`、`/api/index/rebuild`；P4 R16-R18（导出/备份） | 复制门面校验规则；guard 之前读 body |
+| `src/server/routes-console.ts` | R8-R14：overview / sessions / shutdown（关闭失败经 `deps.log` 诊断）/ 页面与静态分发；P4 R15 `/api/logs` | 新写 404 分支；遮蔽 `/mcp`（T6 路由必须插在本分发之前） |
 | `src/server/overview.ts` | `SettingsOverview` 装配、`emptyRetrievalStats`/`emptyFeedbackCounts`（router 复用）、`packageVersion()` | 默认探测网络（`?probe=1` 才探测） |
 | `src/server/static.ts` | `web/` 目录服务：精确页路由、MIME 白名单、防穿越、读文件 | 服务白名单外扩展名；路径算术不做前缀断言；保留旧 `readIndexHtml` |
 | `src/server/request.ts` | 新增 `MAX_CONSOLE_BODY_BYTES`(256KB) / `readOptionalJsonObject`（空体 → `{}`） | 改动 `readJsonObject`（64KB / 空体 400 语义逐字不动） |
 | `src/server/respond.ts` | 新增 `sendBytes()`（静态资源）；**删除** `sendHtml()` | 新旧两套 HTML 写出并存 |
 | `src/server/router.ts` | 末尾挂 `handleSettingsApi` + `handleConsoleRequest`；删除 `/` 的 HTML 分支 | 改既有分支顺序/错误体 |
-| `src/service/service.ts` | 接线：`startedAt`、`consoleDeps`（只构造一次）、`toHttpOptions` 第 4 参 | 改 `assembleComponents` 装配/事务；第二套 bootstrap |
-| `web/*` | 手写 HTML/CSS/JS（`console.js` 唯一网络出口 + CSRF 头） | 新依赖/构建链；HTML 字符串注入；密钥回显/存储 |
+| `src/service/service.ts` | 接线：`startedAt`、`consoleDeps`（只构造一次）、`toHttpOptions` 第 4 参；P4：环形缓冲 tee `info/error` + `createDiagnostics` → `consoleDeps.logs` + `ServiceHandle.logs` | 改 `assembleComponents` 装配/事务；第二套 bootstrap |
+| `src/service/log-buffer.ts`（P4） | 纯内存环形缓冲（500 条 / 256KB / 单条 300 / FIFO + `dropped`）、`redactLogText`、`teeLog`、`clampLogLimit` | 写盘/创建目录；让缓冲异常影响原 logger；采集栈 |
+| `src/service/diagnostics.ts`（P4） | 只读诊断门面：`logs`/`fileLog`/`exportConfig`/`backups`/`backupFile` + 极窄 `DiagnosticsFs`（有界读、realpath 锚定） | `mkdir`/写/删；跟随父目录符号链接；把外部路径当内部 |
+| `web/*` | 手写 HTML/CSS/JS（`console.js` 唯一网络出口 + CSRF 头；P4 `#logs` 面板、`<a download>` 直连、日志/备份两路错误隔离） | 新依赖/构建链；HTML 字符串注入；密钥回显/存储 |
 
 ### 17.2 路由表
 
@@ -1117,6 +1119,10 @@ preflight（sources-validate）→ patch
 | R9 | `GET /api/sessions` | — | 200 `{supported:false, reason, items:[]}`（恒定） | 405 `EMETHOD` |
 | R10 | `POST /api/shutdown` | 空体 / `{}` | 202 `{ok:true, closing:true}` | 403 `EFORBIDDEN` / 503 `EUNAVAILABLE` |
 | R11-R14 | `GET`/`HEAD` `/`、`/settings`、`/sessions`、`/<asset>` | — | 200 + MIME（`.html/.css/.js/.svg/.png/.ico/.webp`；**不含 `.json`**） | 405（非 GET/HEAD）/ **404 一律回 router 原 JSON 形状** |
+| R15 | `GET`/`HEAD` `/api/logs` | `?source=buffer\|file&name=&limit=` | 200 `LogsBufferView`（`source/lines/limit/total/dropped/truncated/files/warnings` 8 键）或 `LogsFileView`（同 8 键）；`source` 缺省=buffer | 400 `EINVALID`（name/source 非法）/ 405 `EMETHOD` / 503 `EUNAVAILABLE` / 500 `EINTERNAL` |
+| R16 | `GET`/`HEAD` `/api/settings/export` | `?what=config` | 200 脱敏 `config.json` 文本 + `content-disposition: attachment`；`what` 缺省=config | 400 `EINVALID`（非法/重复 `what`、>1MiB）/ 405 / 503 `EUNAVAILABLE` |
+| R17 | `GET`/`HEAD` `/api/settings/backups` | — | 200 **裸数组** `[{name,createdAt,size}]`（倒序、≤200、无 path/内容） | 405 / 503 `EUNAVAILABLE` |
+| R18 | `GET`/`HEAD` `/api/settings/backups/download` | `?name=` | 200 备份**原样字节** + `attachment; filename="<name>"`；≤1MiB | 400 `EINVALID`（缺/穿越/名单外/非普通/0 字节/过大）/ 405 / 503 `EUNAVAILABLE` |
 
 * 错误体：`{error:{code,message,fields?}}`（`fields` 空数组不输出）；**不设任何 CORS 头**。
 * **D4 前置防御**：`SecretStoreError{ENOTSUP}`（沿 `cause` 链 ≤4 层、按鸭子类型 `name + code` 识别）→ `503 EUNAVAILABLE`，**不新增** `ENOTSUP` 顶层错误码；`EDPAPI`/`EWRITE` 不特殊映射（仍走 `EBUILD`→500）。当前代码路径**不可达**（T2 已把 `beforePersist` 的密钥错误包成 `EBUILD`），属防御分支，只用假门面构造测试（S9b-S9e）。
@@ -1154,10 +1160,10 @@ preflight（sources-validate）→ patch
 | 文件 | 内容 |
 | :--- | :--- |
 | `web/index.html` | 原检索页 + 统一导航 + `/console.css` 链接（内联样式/脚本原样保留） |
-| `web/settings.html` | 四区块：服务状态（版本/时长/地址/路径/配置校验/连通性按钮/索引表/告警）、LLM（baseUrl/model/档位/apiKeyEnv/key/答案参数 + 测试/保存/清除）、OpenViking 源（单↔多切换、源行编辑、测试/保存/重建/按源结果）、日志路径（只展示路径） |
+| `web/settings.html` | 五区块：服务状态（版本/时长/地址/路径/配置校验/连通性按钮/索引表/告警 + P4 `#logs` 入口链接）、LLM（baseUrl/model/档位/apiKeyEnv/key/答案参数 + 测试/保存/清除）、OpenViking 源（单↔多切换、源行编辑、测试/保存/重建/按源结果）、记忆查询开关（P2）、日志/诊断（P4：`#logs-kv` 路径 + 缓冲尾部 + 托盘 3 文件只读尾部 + 配置导出 + 备份列表/下载） |
 | `web/sessions.html` | 占位：不 fetch、不造假数据，不加载 `console.js` |
-| `web/console.css` | 导航 + 管理页样式；**无裸 `body/main/header/form/button` 规则**（避免覆盖检索页内联样式） |
-| `web/console.js` | IIFE + 唯一网络出口 `api()`（自动 JSON 头 + CSRF 头 + 错误体解析）；全部渲染走 `textContent`/`createElement`/`replaceChildren`；密钥输入永不回填、请求后立即清空；请求在飞时按钮 `disabled`+`aria-busy`；409 提示刷新；重建索引 180s `AbortController` |
+| `web/console.css` | 导航 + 管理页样式；**无裸 `body/main/header/form/button` 规则**（避免覆盖检索页内联样式）；P4 日志行/徽标/尾部样式 |
+| `web/console.js` | IIFE + 唯一网络出口 `api()`（自动 JSON 头 + CSRF 头 + 错误体解析）；全部渲染走 `textContent`/`createElement`/`replaceChildren`；密钥输入永不回填、请求后立即清空；请求在飞时按钮 `disabled`+`aria-busy`；409 提示刷新；重建索引 180s `AbortController`；P4 `logs`/`backups` 两路独立错误态、`<a download>` 直连、`formatBytes` |
 
 导航是**三页静态复制的同一片段**（`nav.syn-nav`，仅 `aria-current` 不同），不依赖 JS 注入：`console.js` 挂掉时页面仍可读。
 
@@ -1165,7 +1171,7 @@ preflight（sources-validate）→ patch
 
 | # | 限制 | 影响 / 处置 |
 | :-- | :--- | :--- |
-| L1 | 无日志在线查看/导出、无配置导入/导出/备份回滚入口 | Phase 2；页面只展示 `<dataDir>/logs` 等路径 |
+| L1 | **已由 P4 关闭**：日志在线查看、配置导出、备份可见/下载均有只读路由与页面入口 | 配置**导入**与 `<dataDir>` 整包备份/回滚仍为 backlog（design `:202` 标「（后续）」）；P4 只列/下载已有 `config.json.bak-*` |
 | L2 | `/` 不加 CSP | 内联脚本页，加 CSP 只能 `'unsafe-inline'`，无实际收益（Q9） |
 | L3 | 静态服务不做 `realpath` | `web/` 若出现符号链接可逃逸（仓库只提交普通文件）；评审时确认无 symlink（R6） |
 | L4 | 索引重建**同步执行**（首次 1–2 分钟） | 页面 180s `AbortController` + 按钮禁用；服务端 `requestTimeout=300s`，不会 504；并发 409 `EBUSY` |
@@ -1174,6 +1180,11 @@ preflight（sources-validate）→ patch
 | L7 | 网关/检索参数、记忆查询开关无写路由 | 页面不提供对应输入框（避免"有 UI 无接口"）；随 Phase 2 接口一起做 |
 | L8 | overview 默认不探测 OpenViking | 打开管理页不会因 OpenViking 宕机卡住；连通性由显式按钮或 `?probe=1` 触发（Q4） |
 | L9 | `SecretStoreError{ENOTSUP}` → 503 属**前置防御**，当前端到端不可达 | T2 已把 `beforePersist` 的密钥错误包成 `SettingsError{EBUILD}`（500）；该分支只能由假门面/未来直抛触发，测试 S9b-S9e 锁定，不新增顶层错误码（D4） |
+| L10 | P4 旁路日志不进缓冲 | `router.ts` 请求级 500、`http.ts` 快照降级、MCP 内部错误、DSH boot 诊断、HTTP 访问日志直接写 stderr；页面文案已注明（P4-R7） |
+| L11 | P4 `level` 是**写入通道**不是严重度 | `assemble.ts` 让 `[answer] …` 走 `error` 通道；页面显示 `error` 徽标但语义是通道，文档已写明（P4-R8） |
+| L12 | P4 托盘日志文件每次托盘启动/重启**截断** | 尾部读取如实返回 `sizeBytes`/`truncated`；页面提示（P4-R12） |
+| L13 | P4 备份下载为**原样字节**（可能含 `memoryTools[].headers/env` 凭据） | 仅本机回环、无 CORS、名单成员 + 路径守卫；页面提示「勿外发」；不含 `secrets/llm.bin`（O3） |
+| L14 | P4 文件尾部/备份下载仍有 `lstat→open/read` 竞态残余 | 日志侧已用 `realpath(dataDir)` 根锚定 + `O_NOFOLLOW` + `fstat` 收窄；备份下载未做 realpath 锚（P4-C F5），本机单用户信任边界，记残余 |
 
 ## 18. M2 T6 MCP Streamable HTTP（2026-12-08）
 
@@ -1260,7 +1271,7 @@ preflight（sources-validate）→ patch
 ### 19.2 包面
 
 * `package.json` 删 `bin`、`scripts.check`、`scripts.start`；保留 `build`/`test`/`serve`/`search`/`index`/`probe:cli`/`release:check`/`prepublishOnly`。
-* `files` 白名单未动；`npm pack` 清单 **158 项 / ≈321327 B**（2026-12-09 P3 收口实测；P2 收口 156 项 / 303496 B、T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
+* `files` 白名单未动；`npm pack` 清单 **162 项 / ≈346173 B**（2026-12-09 P4 收口实测；P3 收口 158 项 / 321354 B、P2 收口 156 项 / 303496 B、T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
 * `scripts/release.mjs` 的 12 项检查不变（`dist/src/cli.js` 仍要求存在，与 `bin` 无关）；`scripts/cli-probe.mjs` 不变（3 条探针全走内部 `search`）——由 `tests/package-surface.test.ts` 与 CI 负断言双重锁定。
 
 ### 19.3 门禁耦合
@@ -1332,7 +1343,7 @@ wscript.exe tray-host\synaptex-tray.vbs
 | T8-L2 | CI 不执行托盘；图标/点击/气泡/多显示器/DPI/专注助手需手工验收 | 自动化只覆盖静态契约与解析；`tray-host/README.md` 给 7 条手工清单 |
 | T8-L3 | 无自定义图标（`SystemIcons.Application`） | 零二进制；后续可换 `.ico`。**T9 裁决：不做，记残余**（换图标需引入二进制资源与打包决策，收益不抵收口风险） |
 | T8-L4 | 日志不轮转（`service.err.log` 承载访问日志，长会话可达 MB 级） | 每次启动截断。**T9 裁决：不做，记残余**（轮转策略与保留期需产品口径，D-T8-7 仍未定；当前长会话可接受） |
-| T8-L5 | `tray-host/` 不在 npm 包内 | **T9 定稿（R-61）：不随 npm 包发布**，随仓库使用；`npm pack` 158 项中 0 个 `tray-host/` 文件（§13/§20 开头） |
+| T8-L5 | `tray-host/` 不在 npm 包内 | **T9 定稿（R-61）：不随 npm 包发布**，随仓库使用；`npm pack` 162 项中 0 个 `tray-host/` 文件（§13/§20 开头） |
 | T8-L6 | attach 模式不重启外部服务 | 外部服务不可达只告警；用户需自行处理（不误杀） |
 | T8-L7 | 多用户/终端服务会话下 `Global\` 命名对象的可见性未验证 | 当前定位单用户桌面；D-T8-4 明确不降级 `Local\` |
 
@@ -1507,3 +1518,93 @@ idle ──begin()──► running(phase=starting) ──sourceStart()──►
 3. **错误摘要上限**：状态视图 ≤3 条、历史 ≤5 条、单条 ≤300 字符（超出截断加 `…`）；完整文档级失败详情仍在重建响应的 `sources[].failed` 里。
 4. **无取消/暂停/异步队列**：重建仍是同步 HTTP 调用（页面等待上限 180s），监控只观测、不能中断；重复点击得到 `EBUSY`。
 5. **单实例内存口径**：同一 `dataDir` 多进程会各持一份状态机（互斥只在进程内），历史文件按最后写入者胜出。
+
+## 23. P4 日志与备份导出（2026-12-09）
+
+P4 把「日志只有 stdout/stderr、页面只显示路径、备份只能去文件夹翻」补成 **4 条只读路由 + `#logs` 面板**：
+全部 `GET/HEAD`、**无需 CSRF**、不写 `dataDir`、不加依赖、不改 `index.db` schema。方案与裁决见
+`.tmp/m2/reports/p4-plan.md`（D1–D6、O1–O6 全部采纳）。
+测试：P4 六个文件 **183** 例（`log-buffer` 33 / `diagnostics` 51 / `logs-api` 24 / `settings-export-api` 43 /
+`logs-service` 12 / `web-console-logs-page` 20）+ 独立测试 `tests/p4-independent.test.ts` **11** 例 = **194**；
+全量 **1445 例 / 95 文件**。
+
+### 23.1 模块与职责
+
+| 文件 | 职责 | 禁止 |
+| :--- | :--- | :--- |
+| `src/service/log-buffer.ts` | 纯内存环（500 条 / 256KB / 单条 300）、`redactLogText`（userinfo→`sk-`→`key=value`→`Authorization` 整段→控制字符→折叠→截断）、`teeLog`、`clampLogLimit`、深拷贝 `snapshot` | 写盘/建目录；缓冲异常影响原 logger；采集栈/请求头/配置值 |
+| `src/service/diagnostics.ts` | 只读门面：`logs`（缓冲 + 3 文件元信息）、`fileLog`（有界尾部）、`exportConfig`（`deepRedact` + `serializeConfig`）、`backups`/`backupFile`（列表/原样字节）+ 极窄 `DiagnosticsFs` | `mkdir`/写/删；跟随父目录符号链接；把外部路径当内部 |
+| `src/service/service.ts` | `startService` 在 `info/error` 定义处建缓冲并 tee（**唯一接线点**），再建 `createDiagnostics`；`consoleDeps.logs`、`ServiceHandle.logs` | 重建缓冲（热应用不重建）；第二套装配 |
+| `src/server/routes-console.ts` | R15 `GET/HEAD /api/logs`（`source=buffer|file`） | 写/CSRF；改既有 overview/sessions/shutdown |
+| `src/server/routes-settings.ts` | R16-R18：`/api/settings/export`、`/api/settings/backups`、`.../backups/download` | 写事务；改 R1-R7 语义 |
+| `src/server/console-types.ts` | `HttpLogs`（logs/fileLog/exportConfig/backups/backupFile）+ `settings.snapshot` 可选 `text/raw` + `settings.listBackups?` | 运行期 import（纯类型） |
+| `web/settings.html` / `console.js` / `console.css` | `#logs` 面板（缓冲尾部/托盘 3 文件/配置导出/备份列表）+ `#status` 入口；两路独立错误态；`<a download>` 直连 | `innerHTML`/`eval`/Storage/Blob；把日志预渲染进 HTML |
+
+### 23.2 环形缓冲（`log-buffer.ts`）
+
+* **常量**：`LOG_BUFFER_MAX_ENTRIES=500`、`LOG_BUFFER_MAX_BYTES=256KiB`、`LOG_ENTRY_OVERHEAD_BYTES=32`、
+  `LOG_LINE_CHARS=300`、`LOG_VIEW_LIMIT_DEFAULT/MAX=200`、`LOG_VIEW_MAX_BYTES=64KiB`。
+* **入队**：`redactLogText` → ISO `at` → push → 字节计账（message UTF-8 + 32/条）；超条数/字节即 `shift()` 最旧并 `dropped += 1`，
+  **至少保留 1 条**（即使注入的 `maxBytes` 比单条还小）。
+* **`snapshot(limit)`**：钳位（number/数字串；`0/负数/abc/空/缺省 → 200`，`>200 → 200`）；从尾部取，逐条累计
+  `JSON.stringify(entry)` + **数组括号/逗号**（`used=2` 起，每条 +1 逗号），超 64KiB 即停；反转为时间升序；
+  返回**深拷贝**且**纯读**；`truncated = dropped>0 || lines.length<total`。
+* **脱敏顺序强制**：`diff.ts#redactTextUserinfo`（`//u:p@` → `//***@`）→ `sk-[A-Za-z0-9_-]{6,}` → `key=value`/JSON 键
+  （`api_key|apikey|secret|token|password|passwd|credential`）→ `authorization`/`proxy-authorization` **整段值**（含 Basic/Digest/短 Bearer）
+  → 控制字符→空格 → 折叠空白 → ≤300 + `…` → 空串 `（空行）`；`Error` 只取 `message`，**不采集栈**。
+* **`teeLog`**：先写缓冲（**包 try/catch**），再**原样**调用 sink（不包 catch）→ 缓冲异常不影响原 logger，原 logger 抛错照常上抛；
+  `level` 恒等于调用通道（不是严重度）。
+* **旁路**：HTTP 访问日志、`router.ts` 请求级 500、`http.ts` 快照降级、MCP 内部错误、DSH boot 诊断**不经** `info/error`，不进缓冲。
+
+### 23.3 诊断门面与文件尾部（`diagnostics.ts`）
+
+* **`DiagnosticsFs`**（只读极窄）：`readdir`/`lstat`（`isFile/isDirectory/isSymbolicLink/size`）/`realpath`/`openTail`（`size` + 有界 `read` + `close`）/
+  `readFile(file,maxBytes?)`（有界，最多 `maxBytes+1`）/`statFile`；默认实现 `node:fs`，测试可注入。
+* **构造期零 IO**：只做 `path.resolve`/`join`；日志目录锚定在**首个请求**做：
+  `realRoot = realpath(dataDir)`（不可解析 → 拒绝文件读取）、`realLogs = realpath(<dataDir>/logs)`，要求
+  `realLogs === join(realRoot,'logs')` 且严格位于 `realRoot` 下；`logs/` 是符号链接/junction/非目录 → 一律不可用，**不 readdir/lstat/open**。
+* **文件尾部**：固定 3 名 `tray.log`/`service.out.log`/`service.err.log`（白名单 + `basename` + `isStrictlyInside`）；
+  打开用 `O_RDONLY|O_NOFOLLOW`（Windows 无该常量按 0），`fstat` 复核 `isFile`；打开后再用 `realpath` 以 `realRoot` 为根复核父目录/文件；
+  只读最后 **64KiB**、丢第一处换行前的半行/半字符、`\r?\n` 分行、空行丢弃、`redactLogText` 清洗、**取最新 200 行**再按 `limit` 截尾，
+  最后按 `lines` JSON 预算（含括号/逗号）裁到 ≤64KiB；不存在 → **200 + `exists:false`**（不创建）；非普通文件/打不开 → 200 + warning；
+  读取失败 → 200 + warning（诊断面不 500）。
+* **配置导出**：从 `settings.snapshot()` 取 `{exists,invalid,raw}`；`exists:false`/JSON 语法错（`invalid.path===''`）/无 `raw` → 503；
+  字段级 invalid 不阻断；`deepRedact`（`Object.create(null)`，敏感键与 `memoryTools[].headers/env` 整块 `'***'`，字符串 `redactUrlUserinfo`，
+  深度 ≤64、`WeakSet` 环检测，超限/环 → 400）→ `serializeConfig`（2 空格 + 尾换行）→ >1MiB → 400；**不落盘**。
+* **备份**：`backups(list)` 只输 `{name,createdAt,size}`（`createdAt` 优先解析文件名 `.bak-<UTC14>[-n]` 的时分秒，非法/解析失败回落 mtime；
+  倒序、≤200、过滤不安全名）；`backupFile` 三重守卫（basename/无 `..`/名单成员相等 + `isStrictlyInside`）+ `lstat.isFile` + 0 字节 → 400，
+  `readFile(file, 1MiB)` 有界读 + 读后复核 → `bytes` **原样返回**（`Buffer.equals` 字节保真）。
+
+### 23.4 HTTP 契约（只读）
+
+| # | 方法与路径 | 成功 | 失败 |
+| :-- | :--- | :--- | :--- |
+| R15 | `GET/HEAD /api/logs` | 200 `{source,lines,limit,total,dropped,truncated,files,warnings}`（8 键；`source=buffer` 时 `lines[{at,level,message}]`，`files[{name,exists,sizeBytes}]`；`source=file` 时 `lines:string[]`） | 400 `EINVALID`（`source` 非 buffer/file、`name` 缺/非白名单/穿越）/ 405 `EMETHOD`+`allow: GET` / 503 缺 console 或 `logs` / 500 `EINTERNAL` 固定文案 |
+| R16 | `GET/HEAD /api/settings/export?what=config` | 200 裸文本（`serializeConfig(deepRedact(raw))`）+ `content-type: application/json; charset=utf-8` + `content-length` + `no-store` + `content-disposition: attachment; filename="config.json"` + `nosniff` | 400 `EINVALID`（非法/重复 `what`、>1MiB）/ 405 / 503（缺依赖、无 `raw`、`exists:false`、JSON 语法错）/ 500 |
+| R17 | `GET/HEAD /api/settings/backups` | 200 **裸数组** `[{name,createdAt,size}]`（3 键/项，倒序、≤200、空 `[]`、无 path/内容） | 405 / 503（缺 `listBackups`） |
+| R18 | `GET/HEAD /api/settings/backups/download?name=` | 200 原样字节 + `attachment; filename="<name>"` + `nosniff` + `no-store` + `content-length`（HEAD 同长无 body） | 400 `EINVALID`（缺/穿越/名单外/非普通/0 字节/>1MiB）/ 405 / 503（缺依赖/读失败） |
+
+* 4 条都在写守卫**之前** return，**不需要 CSRF**；无 CORS；`cache-control: no-store`；未知 query 忽略。
+* `/api/settings/backups` 是控制台唯一的**裸数组**成功体（`docs/web-console-design.md` §5 已注明），其余路由仍用对象信封。
+* `POST /api/index/rebuild` 响应 11 键/状态码**逐字不变**；既有 14 条路由与 `/nope` 404 形状零回归。
+
+### 23.5 页面（`#logs`）
+
+* `web/settings.html`：`#logs` 面板（保留 `#logs-kv` 4 条路径）——来源提示、`#logs-refresh`、`#logs-meta`、`#logs-lines`（`<time>` + level 徽标 + `<code>`）、
+  `#logs-empty`/`#logs-error`、托盘文件表 `#logs-file-rows` + `#logs-file-tail` + `#logs-file-note`、`#logs-export`（静态 `<a download>`）、
+  备份表 `#logs-backup-rows` + `#logs-backups-empty` + `#logs-backups-error`、`#logs-warnings`；`#status` 有 `<a href="#logs">`。
+* `web/console.js`：`state.logs/backups/logTail`；`renderLogPanel/renderLogFileRows/renderLogTail/renderBackupRows` 全走 `textContent`/`createElement`；
+  `mergeBlockError`（`null` 保持、成功只清自己、失败写自己）+ `shouldShowEmpty`（成功且 0 条才显示空态）→ **两个错误态互不清除**；
+  失败清对应旧内容（含 `logTail`）；`formatBytes` 负数/NaN/Infinity → `—`；下载只 `<a>`（`encodeURIComponent`），不过 `api()`。
+* 页面无 `innerHTML`/`eval`/Storage/Blob；CSP 不变（`<a download>` 同源导航）。
+
+### 23.6 已知限制
+
+1. **旁路日志不进缓冲**（HTTP 访问日志/请求级 500/快照降级/MCP 内部/DSH boot）——用户查「这次 500」可能看不到，页面已注明。
+2. **`level` 是写入通道不是严重度**：`[answer] …` 走 `error` 通道，页面显示 error 徽标但语义是通道。
+3. **托盘日志每次启动截断**：`service.{out,err}.log` 只保留本次进程输出；尾部读取如实返回 `sizeBytes`/`truncated`。
+4. **备份下载为原样字节**：可能含 `memoryTools[].headers/env` 凭据；仅本机回环、无 CORS、名单守卫，页面提示勿外发；不含 `secrets/llm.bin`。
+5. **无浏览器自动化**：页面静态锁 + 真实 HTTP；点击流（刷新/查看尾部/导出/备份下载/错误态）需人工点验。
+6. **竞态残余**：日志侧 `lstat→open→realpath` 与备份下载 `lstat→statFile→readFile` 之间仍有极小窗口；日志已用根锚定 + `O_NOFOLLOW` 收窄，备份未做 realpath 锚（P4-C F5，本机单用户信任边界）。
+7. **不做**：配置导入、`<dataDir>` 整包备份/回滚（design `:202` 标「（后续）」）、日志轮转/级别配置/远程上报；记 backlog。
+8. **POSIX 权限**：备份/导出未在 Windows 之外实测 `0o600`；`deepRedact` 对 `Date/Buffer/undefined` 宿主注入形态不特殊处理（生产 raw 来自 JSON）。

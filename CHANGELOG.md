@@ -223,6 +223,24 @@ P3 · 索引重建进度/历史（Phase 2，2026-12-09）：
 
 * 重建监控：进程重启后 `running` 不保留（`status` 回 `idle`，历史跨进程保留）；历史写失败 best-effort（可能缺一条，不影响重建）；错误摘要 ≤3（状态）/≤5（历史）条且单条 ≤300 字符；无取消/暂停/异步队列；同一 `dataDir` 多进程各持一份内存状态。详见 `docs/architecture.md` §22.5。
 
+### Added
+
+P4 · 日志与备份导出（Phase 2，2026-12-09）：
+
+* `src/service/log-buffer.ts`：进程内环形缓冲（**500 条 / 256KB**，单条 ≤300 字符，FIFO 丢旧 + `dropped` 可见，深拷贝 `snapshot`、视图 ≤200 条/64KB）；`startService` 的 `info/error` **唯一 tee 点**（缓冲异常不影响原 logger，原 logger 异常照常上抛）；`redactLogText` 覆盖 URL userinfo/`sk-`/`api_key=`/`Authorization` 整段（含 Basic/Digest/短 Bearer）+ 控制字符清洗，**不采集栈**。
+* `src/service/diagnostics.ts`：只读诊断门面（`logs`/`fileLog`/`exportConfig`/`backups`/`backupFile`）+ 极窄 `DiagnosticsFs`；日志目录以 `realpath(dataDir)` 为根锚定（符号链接/junction/非目录一律拒绝）、`O_NOFOLLOW` + `fstat` 复核、有界尾读（≤64KB/≤200 行、丢半行）、不存在 200 空且**不创建目录**。
+* HTTP（只读、无需 CSRF）：`GET/HEAD /api/logs`（`source=buffer|file`，8 键，`limit` 钳位）；`GET/HEAD /api/settings/export?what=config`（深层脱敏、`attachment`、**不落盘**，不含 `secrets/llm.bin` 与 `ovcli.conf`）；`GET/HEAD /api/settings/backups`（裸数组，倒序、≤200、无 path/内容）；`GET/HEAD /api/settings/backups/download?name=`（原样字节，名单成员 + 路径 + ≤1MiB 守卫）。
+* 管理页 `/settings` 的 `#logs` 面板：缓冲日志尾部（刷新/来源口径/`dropped`）、3 个托盘日志文件只读尾部、配置导出下载、备份列表/下载（`<a download>` 直连）、日志/备份**两路独立错误态**与空态；`#status` 提供入口链接。
+* 测试：P4 六个文件 **183 例** + 独立测试 **11 例**（真实 `startService`/真实磁盘/坏文件/`node:vm` 真跑错误合并），全量 **1445 / 95 文件**；`npm pack` **162 项 / ≈346173 B**。
+
+### Changed
+
+* 服务启动时把 `info/error` 旁路进环形缓冲并装配只读诊断门面；热应用不重建缓冲；既有 `POST /api/index/rebuild`、14 条控制台路由与 `/nope` 404 形状**逐字不变**。
+
+### Known limits
+
+* P4：旁路日志（HTTP 访问日志、请求级 500、快照降级、MCP 内部、DSH boot）不进缓冲；`level` 是写入通道不是严重度；托盘日志每次启动截断；备份下载为原样字节（可能含连接凭据，页面提示勿外发）；无浏览器自动化；日志/备份文件读取存在极小 `lstat→open/read` 竞态窗口（日志侧已根锚定收窄）；**不做**配置导入与 `<dataDir>` 整包备份/回滚（backlog）。详见 `docs/architecture.md` §23.6。
+
 
 ## 0.1.0 (2026-12-05)
 

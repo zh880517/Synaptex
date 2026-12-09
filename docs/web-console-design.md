@@ -91,7 +91,7 @@
 * 版本、运行时长、端口、数据目录、单实例/托盘状态；
 * OpenViking 连通性（`/health` 与一次轻量 find）；
 * 索引状态（documents/sections/source）、`/api/stats` 摘要（检索量、degraded、p50/p95、反馈）；
-* 最近错误/日志入口。
+* 最近错误/日志入口（**P4 已实现**：`#status` 的「日志与备份：见下方『日志 / 诊断』」锚点）。
 
 ### 4.2 LLM 设置（本设计新增，必须包含）
 
@@ -196,14 +196,21 @@
 * **提示**：写入后**重启 DSH 生效**（本工具不 spawn、不重启 DSH）；插件安装状态按 `~/.dsh/profiles/*/package.json` 的
   `dsh.profile.bundles` 只读探测（不读 `DSH_HOME` 环境变量）。
 
-### 4.6 日志 / 诊断 / 备份
+### 4.6 日志 / 诊断 / 备份——**P4 已实现（2026-12-09）**
 
-* 运行日志尾部、结构化检索日志（`/api/stats` 聚合）；
-* **P3 已实现（2026-12-09）**：重建**历史**（`<dataDir>/index-history.json`，最近 50 次）在 §4.4 区块内展示；
-  历史读写失败（坏 JSON / 结构不符 / 跳过条目 / 上次写失败 / 读取失败）**逐条显示为页面 warning**
-  （`#rebuild-history-warnings`），不影响重建结果；读取失败时清空旧行、不拿旧数据冒充当前；
-* 配置导出（密钥脱敏）、配置导入、数据目录备份/回滚入口（后续）；
-* 诊断：OpenViking 连通性、索引完整性、DSH 内嵌运行时、MCP `/mcp` 自检。
+* **运行日志尾部**：`#logs` 面板展示进程内环形缓冲（本次进程启动后，500 条 / 256KB / 单条 ≤300 字符；`info/error`
+  统一 tee，缓冲异常不影响原 logger）；`GET/HEAD /api/logs?source=buffer` 返回 8 键，`dropped` 可见，最多 200 行 / 64KB。
+  **口径**：`level` 是写入通道（不是严重度）；HTTP 访问日志与部分直写 stderr 的诊断行**不进缓冲**；进程重启清空。
+* **托盘日志文件（只读补充）**：`#logs` 列出 `<dataDir>/logs` 的 `tray.log` / `service.out.log` / `service.err.log`
+  的存在与大小；`GET/HEAD /api/logs?source=file&name=` 只接受这 3 个固定名，读取**有界尾部**（≤64KB / ≤200 行，丢半行），
+  文件不存在返回 200 空且**不创建目录**；非普通文件/打不开降级为 warning。托盘每次启动会截断 `service.{out,err}.log`。
+* **结构化检索日志**：`/api/stats` 聚合已由 T5 覆盖，P4 不重复实现，面板提供入口链接。
+* **配置导出（密钥脱敏）**：`GET/HEAD /api/settings/export?what=config` → 200 脱敏 `config.json`（`attachment`，**不落盘**）；
+  敏感键与 `memoryTools[].headers/env` → `***`、URL userinfo 脱敏；**不导出** `ovcli.conf` 与 `secrets/llm.bin`；未知/重复 `what` → 400。
+* **备份可见/下载**：`GET/HEAD /api/settings/backups` → 已有 `config.json.bak-*` 裸数组（倒序、≤200）；
+  `/backups/download?name=` → 原样字节（名单成员 + 路径 + ≤1MiB 守卫；可能含连接凭据，页面提示勿外发）。
+* **配置导入 / 整包数据目录备份回滚**：**仍为 backlog**（原文标「（后续）」）；P4 不做。
+* **诊断**（OpenViking 连通性 / 索引完整性 / DSH 运行时 / `/mcp` 自检）：已由既有能力覆盖，P4 只做入口汇总。
 
 ## 5. 接口草案
 
@@ -287,7 +294,7 @@
 5. `/mcp` 可被 DSH 以 streamable-http 接入并调用 `synaptex_search`；
 6. 全程无需终端命令。
 
-**Phase 2**：索引重建高级操作（进度/历史）、记忆查询开关、日志与备份导出。
+**Phase 2**：索引重建高级操作（进度/历史，**P3 已实现**）、记忆查询开关（**P2 已实现**）、日志与备份导出（**P4 已实现**）。
 
 **Phase 3**：会话页（数据源 **A**，已拍板）——展示 Synaptex 自身的检索/答案/反馈请求记录：queryId、时间、project、命中 section、答案要点、延迟、反馈；DSH/OpenViking 的完整会话历史（数据源 B）不在本期，若后续需要另立设计。
 
@@ -336,17 +343,17 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 
 > 至此设计无阻塞待拍板项；实现细节（如托盘宿主选用 .NET 还是 PowerShell、热应用的重建边界）在实现计划中确定，不改变上述产品决策。
 
-## 12. 实现状态（M2 Phase 1 · T1–T8，2026-12-08；Phase 2 · P2，2026-12-09）
+## 12. 实现状态（M2 Phase 1 · T1–T8，2026-12-08；Phase 2 · P2–P4，2026-12-09）
 
-> 落地基线：T1-T4 已完成；T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」；**`/mcp` 由 T6 落地**（§12.1/§12.3）；**T7 完成无用户 CLI 迁移**（8 → 5 条内部维护命令）；**T8 落地 Windows 原生托盘宿主**（§12.5）；T9 收口完成。**Phase 2 P2「记忆查询开关」已实现**（§4.5/§12.6，`docs/architecture.md` §21）。
-> 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`、`tests/mcp-http*.test.ts`、`tests/tray-host*.test.ts`、`tests/openviking-memory*.test.ts`）。
+> 落地基线：T1-T4 已完成；T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」；**`/mcp` 由 T6 落地**（§12.1/§12.3）；**T7 完成无用户 CLI 迁移**（8 → 5 条内部维护命令）；**T8 落地 Windows 原生托盘宿主**（§12.5）；T9 收口完成。**Phase 2 P2「记忆查询开关」**（§4.5/§12.6，`docs/architecture.md` §21）、**P3「重建进度/历史」**（§4.4/§12.7，§22）、**P4「日志与备份导出」**（§4.6/§12.8，§23）均已实现。
+> 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`、`tests/mcp-http*.test.ts`、`tests/tray-host*.test.ts`、`tests/openviking-memory*.test.ts`、`tests/rebuild-monitor*.test.ts`、`tests/logs-*.test.ts`、`tests/settings-export-api.test.ts`）。
 
 ### 12.1 §3 页面与导航
 
 | 路由 | 状态 | 实现位置 |
 | :--- | :--- | :--- |
 | `/` | **已实现（保留检索页 + 统一导航/样式链接）** | `web/index.html`；`server/static.ts` 的 `PAGE_ROUTES` |
-| `/settings` | **已实现（五区块：服务状态 / LLM / OpenViking 源 / 记忆查询开关 / 日志路径）** | `web/settings.html`、`web/console.js`、`web/console.css` |
+| `/settings` | **已实现（五区块：服务状态 / LLM / OpenViking 源 / 记忆查询开关 / 日志与诊断）** | `web/settings.html`、`web/console.js`、`web/console.css` |
 | `/sessions` | **已实现占位**（不取数、不造假数据） | `web/sessions.html` |
 | `/mcp` | **已实现（T6）**：`POST` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404 | `src/mcp-http/`；`server/router.ts` 挂载（详见 `docs/architecture.md` §18） |
 
@@ -359,7 +366,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | §4.1 版本/运行时长/端口/数据目录 | 已实现 | `GET /api/settings/overview`（`server/overview.ts`） |
 | §4.1 OpenViking 连通性 | 已实现（默认不探测） | 页面按钮触发 `POST /api/settings/sources/test`；overview 仅 `?probe=1` 才探测 |
 | §4.1 索引状态 + `/api/stats` 摘要 | 已实现 | overview 的 `index` / `stats` 段（复用 `HttpIndex`，读失败退零值） |
-| §4.1 最近错误/日志入口 | **部分**：只展示路径 | 无日志在线查看/导出（Phase 2） |
+| §4.1 最近错误/日志入口 | **已实现（P4）** | `#status` 的入口锚点 + `#logs` 面板（缓冲尾部 / 托盘文件只读尾部 / 导出 / 备份） |
 | §4.2 LLM 全字段 + 测试连接 + 保存/清除 + 答案参数（可折叠） | 已实现 | `web/settings.html` 的 `#llm`；`GET/PUT /api/settings/llm`、`POST /api/settings/llm/test`（`server/routes-settings.ts`） |
 | §4.2 key 不回显/不落明文/来源显示 | 已实现 | 视图无 key 字段；`type="password"` 输入永不回填；落盘 `config.json` 无 key（I2 canary 断言） |
 | §4.2 思考强度按模型能力展示/校验 | 已实现 | `availableReasoningEfforts` + `source==='fallback'` 提示；非法档位 400 + 可选档位 |
@@ -368,7 +375,8 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | §4.4 检索/知识库参数（topK/网关权重等） | **未实现**（无写路由，页面不提供输入框） | 避免"有 UI 无接口"的假功能 |
 | §4.4 重建进度/历史（P3） | **已实现（P3，2026-12-09）** | `web/settings.html` 的 `#rebuild-status`/`#rebuild-history`（都在 `#sources` 内）；`GET /api/index/rebuild/{status,history}` + 页面 1s 轮询（`src/settings/rebuild-monitor.ts`，见 `docs/architecture.md` §22） |
 | §4.5 记忆后端查询开关 | **已实现（P2，2026-12-09）** | `web/settings.html` 的 `#memory`；`GET/POST /api/settings/openviking-memory`、`POST …/restore`（`src/settings/openviking-memory.ts`，见 `docs/architecture.md` §21） |
-| §4.6 配置导出/导入/备份回滚、日志在线查看 | 未实现（Phase 2） | — |
+| §4.6 日志在线查看 / 配置导出 / 备份可见下载 | **已实现（P4，2026-12-09）** | `#logs` 面板 + `GET/HEAD /api/logs`、`/api/settings/export?what=config`、`/api/settings/backups`、`/api/settings/backups/download`（`src/service/{log-buffer,diagnostics}.ts`，见 `docs/architecture.md` §23） |
+| §4.6 配置导入 / 数据目录整包备份回滚 | **backlog**（原文标「（后续）」） | P4 不做；不伪造入口 |
 
 ### 12.3 §5 接口草案
 
@@ -386,6 +394,10 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | `GET /api/settings/openviking-memory` | **已实现（P2）** | `OpenVikingMemoryView`（视图键集见 `docs/architecture.md` §21.4；不含任何凭据） |
 | `POST /api/settings/openviking-memory` | **已实现（P2）** | `{queryAccess:'on'|'off', expectedDigest?}` → `{applied,noop,queryAccess,changed,backupPath?,digest,restartRequired,view}` |
 | `POST /api/settings/openviking-memory/restore` | **已实现（P2）** | `{name \| backup, expectedDigest?}` → `{restoredFrom,…}`；整文件回备份，恢复前先备份当前态 |
+| `GET/HEAD /api/logs` | **已实现（P4）** | `?source=buffer\|file&name=&limit=` → 8 键视图；`source` 缺省 buffer；固定 3 个托盘日志名；≤200 行/64KB；400/405/503/500（`docs/architecture.md` §23.4） |
+| `GET/HEAD /api/settings/export?what=config` | **已实现（P4）** | 200 脱敏 `config.json` 裸文本 + `attachment`；不落盘；`what` 非法/重复 → 400；>1MiB → 400；缺依赖/坏 JSON → 503 |
+| `GET/HEAD /api/settings/backups` | **已实现（P4）** | 200 **裸数组** `[{name,createdAt,size}]`（倒序、≤200、无 path/内容）；503（缺 `listBackups`） |
+| `GET/HEAD /api/settings/backups/download?name=` | **已实现（P4）** | 200 原样字节 + `attachment; filename="<name>"`；名单成员/路径/≤1MiB 守卫；非法 400、读失败 503 |
 | `POST /mcp` | **已实现（T6）**：MCP Streamable HTTP，JSON-RPC 2.0、无 session、JSON 响应；协议与工具面见 `docs/architecture.md` §18 | — |
 
 ### 12.4 与设计的偏差（已裁决 / 已登记）
@@ -393,7 +405,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 1. 写接口的 `Origin` 允许集是**同端口回环三写法**（`127.0.0.1` / `localhost` / `[::1]`），设计 §4 只写 `127.0.0.1`（Q3 裁决：同一监听器的同源等价写法，端口强校验）。
 2. overview 的 `tray` 段固定 `{supported:false, reason}`：托盘宿主是独立进程，服务侧不可探测（Q7，不假装有数据）。
 3. `/settings`、`/sessions` 加 `Content-Security-Policy`；`/` 不加（内联脚本页，加 CSP 只能 `'unsafe-inline'`，Q9）。
-4. 页面**不提供**网关/检索参数、日志查看等无接口能力的输入项（Phase 2 随接口一起做）。**已部分收口**：记忆开关（P2）与重建进度/历史（P3）已随各自接口上线；网关参数仍无写接口、页面继续不提供。
+4. 页面**不提供**无接口能力的输入项。**已收口**：记忆开关（P2）、重建进度/历史（P3）、日志查看/导出/备份下载（P4）均已随各自接口上线；网关/检索参数仍无写接口、页面继续不提供。
 5. `/mcp` **不复用**控制台 CSRF：MCP 客户端非浏览器（不带 `Origin` / `X-Synaptex-Request`），套用守卫会让 DSH 全部 403；仍只 bind 回环，控制台写接口守卫不受影响（`docs/architecture.md` §18.3）。
 6. `dsh-check`（内嵌 DSH 自检）**无页面等价物**：它是内部维护命令（`node dist/src/cli.js dsh-check`），管理页只展示 DSH profile 路径与 answer 开关，不提供触发自检的接口（`docs/architecture.md` §19.1）。
 
@@ -440,3 +452,25 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 3. **错误摘要上限**：状态视图 ≤3 条、历史 ≤5 条、单条 ≤300 字符；完整文档级失败仍在重建响应的 `sources[].failed` 里。
 4. **无取消/暂停/异步队列**：重建仍是同步 HTTP 调用（页面等待上限 180s），监控只观测不能中断；重复点击得到 `EBUSY`。
 5. **单实例内存口径**：同一 `dataDir` 多进程各持一份状态机（互斥只在进程内），历史文件按最后写入者胜出。
+
+### 12.8 Phase 2 · P4 日志与备份导出（2026-12-09，已实现）
+
+| 项 | 状态 | 证据 / 指针 |
+| :--- | :--- | :--- |
+| 环形缓冲 + tee | **已实现** | `src/service/log-buffer.ts`（500 条 / 256KB / 单条 300 / `dropped` / 深拷贝）；`startService` 的 `info/error` 唯一 tee 点（`src/service/service.ts`）；`ServiceHandle.logs` |
+| 只读诊断门面 | **已实现** | `src/service/diagnostics.ts`（日志尾部/文件尾部/导出/备份）；`DiagnosticsFs` 注入；日志目录 `realpath(dataDir)` 根锚定 + `O_NOFOLLOW` + 有界尾读 |
+| HTTP 四条只读路由 | **已实现** | `GET/HEAD /api/logs`、`/api/settings/export?what=config`、`/api/settings/backups`、`/api/settings/backups/download?name=`（无需 CSRF；契约与错误映射见 §5/§12.3 与 `docs/architecture.md` §23.4） |
+| 管理页 `#logs` 面板 | **已实现** | `web/settings.html` 的 `#logs`（缓冲尾部/刷新/托盘 3 文件只读尾部/导出/备份/两路错误态/告警）+ `#status` 入口；静态锁 + 服务级 e2e `tests/web-console-logs-page.test.ts` / `tests/logs-service.test.ts` |
+| 装配与注入 | **已实现** | `startService({ diagnostics })` → `createLogBuffer` + `createDiagnostics` → `consoleDeps.logs` + `ServiceHandle.logs`（构造期零 IO）；e2e `tests/logs-service.test.ts` |
+| 用例 | **+194（1251 → 1445；183 开发 + 11 独立）** | `log-buffer`（33）、`diagnostics`（51）、`logs-api`（24）、`settings-export-api`（43）、`logs-service`（12）、`web-console-logs-page`（20）、`p4-independent`（11，真实 HTTP/磁盘/坏文件/`node:vm`） |
+
+**已知限制（如实登记）**
+
+1. **旁路日志不进缓冲**：HTTP 访问日志、请求级 500、快照降级、MCP 内部错误、DSH boot 诊断直接写 stderr；页面文案已注明。
+2. **`level` 是写入通道不是严重度**：`[answer] …` 走 `error` 通道，页面显示 error 徽标但语义是通道。
+3. **托盘日志每次启动截断**：`service.{out,err}.log` 只保留本次进程输出；尾部读取如实返回 `sizeBytes`/`truncated`。
+4. **备份下载原样字节**：可能含 `memoryTools[].headers/env` 凭据；仅本机回环、无 CORS、名单守卫，页面提示勿外发；不含 `secrets/llm.bin`。
+5. **无浏览器自动化**：页面静态锁 + 真实 HTTP；刷新/查看尾部/导出/备份下载/错误态交互需人工点验（本文 §13 之外的单列清单见 `.tmp/m2/reports/p4-test.md`）。
+6. **竞态残余**：日志侧已用根锚定 + `O_NOFOLLOW` 收窄；备份下载 `lstat→statFile→readFile` 仍有极小窗口（P4-C F5），本机单用户信任边界。
+7. **不做**：配置导入、`<dataDir>` 整包备份/回滚（design `:202` 标「（后续）」）、日志轮转/级别配置/远程上报（backlog）。
+8. **POSIX 权限**：备份/导出未在 Windows 之外实测 `0o600`；`deepRedact` 对 `Date/Buffer/undefined` 宿主注入形态不特殊处理（生产 raw 来自 JSON）。
