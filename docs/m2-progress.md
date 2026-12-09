@@ -1,11 +1,11 @@
-# Synaptex M2 Phase 1 进度与交接（2026-12-09 · T9 完成）
+# Synaptex M2 Phase 1 + Phase 2（P1/P2）进度与交接（2026-12-09）
 
-> 本文是 **M2 Phase 1 的最终交接快照**：T1–T9 全部完成、本地提交（未 push）。Phase 1 验收记录见 [m2-phase1-acceptance.md](m2-phase1-acceptance.md)。
+> 本文是 **M2 Phase 1 + Phase 2 首批任务**的交接快照：T1–T9、P1–P2 全部完成、本地提交（未 push）。Phase 1 验收记录见 [m2-phase1-acceptance.md](m2-phase1-acceptance.md)，Phase 2 见 [m2-phase2-acceptance.md](m2-phase2-acceptance.md)。
 > 需求/限制/决策的唯一来源仍是 [m2-implementation-plan.md](m2-implementation-plan.md) §0；实现规格见 [m2-phase1-spec.md](m2-phase1-spec.md)。本文只记录进度与证据。
 
 ## 1. 一句话状态
 
-**M2 Phase 1 完成**：T1–T9 全部 DONE，独立审查 + 独立测试 + 本地提交；Phase 1 验收矩阵 6 行中 5 行“通过”、4 行含“未执行·待人工”项（托盘桌面交互、真实 LLM 网关、真实 OpenViking、DSH cordis 插件级激活），已如实记录在验收记录 §2。
+**M2 Phase 1 完成；Phase 2 已交付 P1（R-30 清理）与 P2（OpenViking 记忆查询开关）**。T1–T9 与 P1–P2 均经独立审查 + 独立测试 + 本地提交；Phase 1 验收矩阵 6 行中 5 行“通过”、4 行含“未执行·待人工”项（托盘桌面交互、真实 LLM 网关、真实 OpenViking、DSH cordis 插件级激活），Phase 2 的手工项（浏览器点击 + 重启 DSH 观察）同样待人工，均已如实记录。
 
 | # | 任务 | 状态 | 提交 |
 | :-- | :--- | :--- | :--- |
@@ -18,20 +18,22 @@
 | T7 | 无 CLI 迁移（CLI 内部化、README/CI/AGENTS） | **DONE** | `f93bc70` |
 | T8 | 原生 Windows 托盘宿主 | **DONE** | `3eb0722` |
 | T9 | 回归/安全/文档/收口 + Phase 1 验收记录 | **DONE** | `b0fd028` + `4a3fd9f` + `9319f9a` |
+| P1 | Phase 2：R-30 死导出清理 + 现码核实 | **DONE** | `b188092` |
+| P2 | Phase 2：OpenViking 记忆查询开关（门面/API/装配/页面/文档） | **DONE** | `1532fd8` + 文档提交 |
 
 ## 2. 最终门禁基线（2026-12-09，本机 Windows / Node v26.13.1）
 
 ```powershell
 npm run build                              # exit 0
-npm test                                   # 1036 tests / 1035 pass / 1 skip / 0 fail（78 个测试文件）
+npm test                                   # 1150 tests / 1149 pass / 1 skip / 0 fail（83 个测试文件）
 node ./node_modules/typescript/bin/tsc --noEmit   # exit 0
 node scripts/cli-probe.mjs --self-test     # SELFTEST OK
 node scripts/release.mjs --check --skip-build      # 提交后重跑：10 PASS / 1 WARN / 1 SKIP（WARN=CHANGELOG Unreleased 未折段；SKIP=--skip-build）
 git diff --check                           # 干净
 ```
 
-* 用例：361（M1.4）→ T4 753 → T5 915 → T6 974 → T7 992 → T8 1019 → **T9 1036**；只增不删；1 skip 是 T2 的 POSIX `0o600` 权限用例（Windows 不适用）。
-* `npm pack --dry-run --json`：**154 项 / 278798 B**，含 `dist/src/server/main.js` + `dist/src/cli.js`，无 `.bin`、无 `dist/tests`、无 `tray-host/`（R-61）。
+* 用例：361（M1.4）→ T4 753 → T5 915 → T6 974 → T7 992 → T8 1019 → T9 1036 → **P2 1150**；只增不删；1 skip 是 T2 的 POSIX `0o600` 权限用例（Windows 不适用）。
+* `npm pack --dry-run --json`：**156 项 / 303496 B**，含 `dist/src/server/main.js` + `dist/src/cli.js` + `dist/src/settings/openviking-memory.js`，无 `.bin`、无 `dist/tests`、无 `tray-host/`（R-61）。
 * 工作区干净；版本仍 `0.1.0`、未 push、未 `npm install`。
 
 ## 3. 最终交付结构
@@ -63,6 +65,8 @@ docs/               architecture / web-console-design / m2-implementation-plan /
 ## 5. 提交记录（本地，未 push）
 
 ```text
+1532fd8 feat(P2): OpenViking memory query switch with guarded ovcli.conf writes
+b188092 chore(P1): remove zero-consumer settings exports and correct R-30
 9319f9a docs(T9): record post-commit release check and final pack size
 4a3fd9f docs(T9): add Phase 1 acceptance record and sync documentation
 b0fd028 fix(T9): degrade gracefully when index.db is unreadable; extend regression coverage
@@ -84,9 +88,10 @@ c23f94f feat(T1): single-process service composition + server split
 
 基线（M2 开工前）：`65260d3`（文档）；代码基线 `1755aa4`/`21323ad`。
 
-## 6. 下一步（Phase 2 入口）
+## 6. 下一步（Phase 2 后续）
 
-1. **P1 已完成（2026-12-09）**：`LlmKeyManager.state()` 已核实不存在；删除 `collectFieldErrors`/`SettingsSectionName` 死导出（`supportsReasoning`/`CONFIG_FILE_NAME` 有使用保留）。
-2. 记忆查询开关（F11/S6）：`plugin.dsh` = `~/.openviking/ovcli.conf` 的 `plugin.dsh` 点路径节；只改 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，**永不改 `enabled/autoCapture`**；写前备份、提示重启 DSH（P2 方案细化中）。
-3. 索引高级操作/历史、日志/备份导出；Phase 3 会话页（数据源 A）。
-4. 发布收口（M1.4 遗留）：bump 版本 + 折 CHANGELOG → push 触发 CI 首跑 → 内网 registry 人工 publish；按验收记录 §2 完成 7 条待人工项并回填。
+1. **P3 索引高级操作/历史**：进度/历史（基于 T4/T5 的 rebuild）；先方案细化再开发。
+2. **P4 日志与备份导出**：日志尾部、配置导出（脱敏）、数据目录备份/回滚入口；依赖 T2/T5。
+3. **P5 Phase 3 会话页**（数据源 A：`retrieval_log`/`feedback`/`stats`）：本期不做，后续评估。
+4. **手工验收**：P2 的 M1–M4（浏览器 `/settings` 关闭查询 → 重启 DSH → 观察工具消失/采集仍写入；恢复后复查）待桌面环境执行并回填 `docs/m2-phase2-acceptance.md` §5；Phase 1 的 7 条待人工项同见 `docs/m2-phase1-acceptance.md` §2。
+5. **发布收口（M1.4 遗留）**：bump 版本 + 折 CHANGELOG → push 触发 CI 首跑 → 内网 registry 人工 publish。

@@ -170,12 +170,24 @@
 * 索引操作：`重建索引`（需确认/进度/结果）、索引状态；
 * 网关参数（topK/candidateLimit/maxPerDoc/globalWeight/globalQuota/sourceTimeoutMs）。
 
-### 4.5 记忆后端（OpenViking）
+### 4.5 记忆后端（OpenViking）——**P2 已实现（2026-12-09）**
 
-* 显示 OpenViking 插件是否安装、当前 `ovcli.conf` 路径与解析结果；
-* **查询开关**：`query on/off`（仅改 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，**永远不改 `enabled/autoCapture`**，采集始终生效）；
-* 应用时备份 `~/.openviking/ovcli.conf`、原子替换 `plugin.dsh` 四个键，提示“重启 DSH 生效”；
-* 恢复原值/查看备份。
+* **载体**：`~/.openviking/ovcli.conf`（可被 `OPENVIKING_CLI_CONFIG_FILE` 覆盖）里的 **`plugin.dsh` 节**；本页只写
+  `mcpEnabled / autoRecall / noAutoInject / sessionHistoryPointer` 四个键，**永远不写 `enabled` / `autoCapture`**（采集恒定）。
+* **真值表**：`on` = `{mcpEnabled:true, autoRecall:true, noAutoInject:false, sessionHistoryPointer:true}`（= 插件四键默认值，
+  显式 pin 到 `plugin.dsh`，避免共享 `plugin` 或 `ov.conf` legacy 段的旧值把它关掉）；`off` = 四键**取反**。
+* **`off` 的真实副作用**：`mcpEnabled:false` 让插件在挂 MCP 工具与随包 skills **之前**返回 → 不挂 OpenViking 的 MCP 查询工具与
+  skills；同时 `autoRecall:false` **停止自动召回**、`noAutoInject:true` **停止 profile 注入**、`sessionHistoryPointer:false`
+  关掉会话历史指针。**采集与写入不受影响**（`enabled`/`autoCapture` 不在写入白名单里；采集/提交钩子在 `return` 之前注册）。
+* **口径（页面必须写明）**：展示的是 **ovcli.conf 的文件层解析值**（`plugin.dsh` > `plugin` > 插件默认）；DSH 进程环境变量
+  优先级更高、工作区 `.openviking/config.json` 也可能覆盖 `autoRecall`——页面不假装是「运行期实际生效值」。
+* **应用**：备份 `<file>.bak-<UTC14>`（同秒 `-2` 递补）→ 原子替换（只写四键）→ **读回校验**（文本逐字相等 → 重新
+  `JSON.parse` → 四键 == 目标值、`enabled`/`autoCapture` == 写前基线）→ 任一不符**回滚**到写前原文并报错。
+* **恢复**：整文件回到某个备份（逐字节写回，不重新序列化；恢复前先备份当前态，恢复本身可再恢复）。**采集守卫**：若备份会改变
+  `enabled`/`autoCapture`（按 `plugin.dsh` > `plugin` > 默认的有效值比较），一律 `ERESTORE` 拒绝、不写盘（采集恒定）；
+  当前文件坏 JSON/形状非法时跳过该比较（坏文件本身就是恢复对象），这是「文件存在但不可解析」的**唯一补救路径**。
+* **提示**：写入后**重启 DSH 生效**（本工具不 spawn、不重启 DSH）；插件安装状态按 `~/.dsh/profiles/*/package.json` 的
+  `dsh.profile.bundles` 只读探测（不读 `DSH_HOME` 环境变量）。
 
 ### 4.6 日志 / 诊断 / 备份
 
@@ -197,20 +209,25 @@
 | `POST /api/settings/sources` | 新增/编辑/删除/启停源（或拆为 PUT/DELETE 子路由）；校验失败 400 |
 | `POST /api/settings/sources/test` | 对指定源做连通性测试（health + ls/find），不落盘 |
 | `POST /api/index/rebuild` | 触发索引重建（按 source 增量/全量，带进度/结果） |
-| `GET /api/settings/openviking-memory` | 当前查询开关状态与配置路径 |
-| `POST /api/settings/openviking-memory` | `{queryAccess:"on"|"off"}`；采集键不动；备份+原子写 |
+| `GET /api/settings/openviking-memory` | 当前查询开关状态与配置路径（**已实现**，P2） |
+| `POST /api/settings/openviking-memory` | `{queryAccess:"on"|"off"}`；采集键不动；备份+原子写（**已实现**，P2） |
+| `POST /api/settings/openviking-memory/restore` | `{name}`（备份文件名）；整份文件回到该备份（**已实现**，P2/D6） |
 | `GET /api/sessions` | 会话页占位数据（本期返回未实现） |
 | `POST /mcp` | MCP Streamable HTTP 查询接口（search/answer/expand） |
 | `POST /api/shutdown` | 托盘/页面请求优雅退出（本地回环 + 同源保护） |
 
 所有写接口要求：仅回环地址、同源/自定义头校验（防 CSRF）、JSON 校验失败原样拒绝、错误不泄漏密钥。
 
+记忆查询相关错误映射（P2）：`EUNAVAILABLE`（配置文件缺失/不可读）→ **503**；`ECONFLICT`（digest 不匹配、坏 JSON、形状非法）→ **409**；
+`ERESTORE`（备份名非法/不存在/不可解析，或**备份会改变采集开关**）→ **400**；`EBACKUP` / `EWRITE`（备份或写入/读回校验失败）→ **500**，且错误体沿用
+`{error:{code,message,fields?}}`，不回显文件内容。
+
 ## 6. MCP 接口与 Agent 接入
 
 * `/mcp` 使用 MCP Streamable HTTP，复用 `src/mcp.ts` 的 `createMcpServer()` 工具定义（`synaptex_search / synaptex_answer / synaptex_expand`），与 stdio 共用同一份契约；工具调用直接走**本进程内**的 Gateway/AnswerService，`synaptex_answer` 经内嵌 DSH 接口执行，不 spawn 独立 DSH 进程。
 * DSH 接入用 `@deepseek-ai/dsh-mcp-client`：`transport: streamable-http`、`url: http://127.0.0.1:4318/mcp`、`serverName: synaptex`。
 * 过渡期 stdio 入口保留为内部兼容，但**不再作为产品文档入口**；M2 实施完成后评估移除。
-* 若同时使用 OpenViking 插件：建议在管理页把“查询”关掉（§4.4），保留其采集；Agent 只看到 Synaptex 的 3 个工具，避免上下文膨胀。
+* 若同时使用 OpenViking 插件：建议在管理页把“查询”关掉（§4.5），保留其采集；Agent 只看到 Synaptex 的 3 个工具，避免上下文膨胀。
 
 ## 7. 无 CLI 化与迁移
 
@@ -307,17 +324,17 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 
 > 至此设计无阻塞待拍板项；实现细节（如托盘宿主选用 .NET 还是 PowerShell、热应用的重建边界）在实现计划中确定，不改变上述产品决策。
 
-## 12. 实现状态（M2 Phase 1 · T1–T8，2026-12-08）
+## 12. 实现状态（M2 Phase 1 · T1–T8，2026-12-08；Phase 2 · P2，2026-12-09）
 
-> 落地基线：T1-T4 已完成；T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」；**`/mcp` 由 T6 落地**（§12.1/§12.3）；**T7 完成无用户 CLI 迁移**（8 → 5 条内部维护命令）；**T8 落地 Windows 原生托盘宿主**（§12.5）。T9 收口进行中。
-> 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`、`tests/mcp-http*.test.ts`、`tests/tray-host*.test.ts`）。
+> 落地基线：T1-T4 已完成；T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」；**`/mcp` 由 T6 落地**（§12.1/§12.3）；**T7 完成无用户 CLI 迁移**（8 → 5 条内部维护命令）；**T8 落地 Windows 原生托盘宿主**（§12.5）；T9 收口完成。**Phase 2 P2「记忆查询开关」已实现**（§4.5/§12.6，`docs/architecture.md` §21）。
+> 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`、`tests/mcp-http*.test.ts`、`tests/tray-host*.test.ts`、`tests/openviking-memory*.test.ts`）。
 
 ### 12.1 §3 页面与导航
 
 | 路由 | 状态 | 实现位置 |
 | :--- | :--- | :--- |
 | `/` | **已实现（保留检索页 + 统一导航/样式链接）** | `web/index.html`；`server/static.ts` 的 `PAGE_ROUTES` |
-| `/settings` | **已实现（四区块：服务状态 / LLM / OpenViking 源 / 日志路径）** | `web/settings.html`、`web/console.js`、`web/console.css` |
+| `/settings` | **已实现（五区块：服务状态 / LLM / OpenViking 源 / 记忆查询开关 / 日志路径）** | `web/settings.html`、`web/console.js`、`web/console.css` |
 | `/sessions` | **已实现占位**（不取数、不造假数据） | `web/sessions.html` |
 | `/mcp` | **已实现（T6）**：`POST` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404 | `src/mcp-http/`；`server/router.ts` 挂载（详见 `docs/architecture.md` §18） |
 
@@ -337,7 +354,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | §4.3 单源/多源、增删改启停、测试连接、热应用、按 source 重建、索引状态 | 已实现 | `GET/PUT /api/settings/sources`、`POST /api/settings/sources/test`、`POST /api/index/rebuild` |
 | §4.3 删除源二次确认 | 已实现 | 行内「删除」+ 保存时确认（`window.confirm`） |
 | §4.4 检索/知识库参数（topK/网关权重等） | **未实现**（无写路由，页面不提供输入框） | 避免"有 UI 无接口"的假功能 |
-| §4.5 记忆后端查询开关 | 未实现（Phase 2） | — |
+| §4.5 记忆后端查询开关 | **已实现（P2，2026-12-09）** | `web/settings.html` 的 `#memory`；`GET/POST /api/settings/openviking-memory`、`POST …/restore`（`src/settings/openviking-memory.ts`，见 `docs/architecture.md` §21） |
 | §4.6 配置导出/导入/备份回滚、日志在线查看 | 未实现（Phase 2） | — |
 
 ### 12.3 §5 接口草案
@@ -353,7 +370,9 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | `GET /api/settings/overview` | 已实现 | 形状见 `docs/architecture.md` §17.2 |
 | `GET /api/sessions` | 已实现（恒定占位） | `{supported:false, reason:'coming in Phase 3', items:[]}` |
 | `POST /api/shutdown` | 已实现 | 202 `{ok:true, closing:true}`；先写响应再退出 |
-| `GET /api/settings/openviking-memory` | 未实现（Phase 2） | — |
+| `GET /api/settings/openviking-memory` | **已实现（P2）** | `OpenVikingMemoryView`（视图键集见 `docs/architecture.md` §21.4；不含任何凭据） |
+| `POST /api/settings/openviking-memory` | **已实现（P2）** | `{queryAccess:'on'|'off', expectedDigest?}` → `{applied,noop,queryAccess,changed,backupPath?,digest,restartRequired,view}` |
+| `POST /api/settings/openviking-memory/restore` | **已实现（P2）** | `{name \| backup, expectedDigest?}` → `{restoredFrom,…}`；整文件回备份，恢复前先备份当前态 |
 | `POST /mcp` | **已实现（T6）**：MCP Streamable HTTP，JSON-RPC 2.0、无 session、JSON 响应；协议与工具面见 `docs/architecture.md` §18 | — |
 
 ### 12.4 与设计的偏差（已裁决 / 已登记）
@@ -372,4 +391,21 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | 用户面退出（无 CLI） | **已实现（T7）** | `package.json#bin` 删除；`src/cli.ts` 只剩 5 条内部维护命令（`index` / `search` / `answer` / `mcp` / `dsh-check`）；`tests/t7-independent.test.ts` 锁「README 零裸用户命令」 |
 | 托盘四件套（vbs / ps1 / install.ps1 / README） | **已实现（T8）** | `tray-host/`：`synaptex-tray.vbs`（无控制台启动）→ `synaptex-tray.ps1`（NotifyIcon + 守护 + 五项菜单）→ `install.ps1`（启动文件夹自启，三条件删除守卫）；静态/函数级证据见 `tests/tray-host*.test.ts` |
 | 门禁耦合 | **已实现（T8）** | 托盘只调 `node dist/src/server/main.js` 与 `/health`、`POST /api/shutdown`；不 spawn 业务、不 boot DSH |
-| 发布物边界 | **已登记（R-61）** | `tray-host/` **不随 npm 包发布**（`package.json#files` 与 `release.mjs` 白名单均不含；`npm pack` 154 项），随仓库使用（`docs/architecture.md` §13/§20.5） |
+| 发布物边界 | **已登记（R-61）** | `tray-host/` **不随 npm 包发布**（`package.json#files` 与 `release.mjs` 白名单均不含；`npm pack` 156 项），随仓库使用（`docs/architecture.md` §13/§20.5） |
+
+### 12.6 Phase 2 · P2 记忆查询开关（2026-12-09，已实现）
+
+| 项 | 状态 | 证据 / 指针 |
+| :--- | :--- | :--- |
+| 门面（视图 / 写事务 / 恢复） | **已实现** | `src/settings/openviking-memory.ts`（`createOpenVikingMemory`）；真值表与事务见 `docs/architecture.md` §21.2/§21.3 |
+| HTTP 三条路由 | **已实现** | `GET/HEAD /api/settings/openviking-memory`、`POST` 同路径、`POST …/restore`；契约与错误映射见 §5/§12.3 与 `docs/architecture.md` §21.4 |
+| 管理页区块 `#memory` | **已实现** | `web/settings.html` + `web/console.js`（只读视图 / 应用 / 恢复 / 备份选择 / 重启提示）；静态锁 `tests/web-console-memory-page.test.ts` |
+| 装配与注入 | **已实现** | `startService({ openvikingMemory })` → `consoleDeps.openvikingMemory`（构造期零 IO）；e2e `tests/openviking-memory-service.test.ts` |
+| 用例 | **+114（1036 → 1150）** | `tests/openviking-memory.test.ts`（60）、`openviking-memory-api.test.ts`（29）、`openviking-memory-service.test.ts`（11）、`web-console-memory-page.test.ts`（11）、`openviking-memory-gaps.test.ts`（3） |
+
+**已知限制（如实登记）**
+
+1. **无浏览器自动化**：页面只做静态锁（DOM/id/文案/禁用态）+ 真实 HTTP 200；交互（点击应用/恢复、409 提示）仍需人工点验。
+2. **跨进程写窗口**：`ovcli.conf` 的写事务只在**本进程内**用 digest 乐观锁 + 临时文件原子替换保护；另一个进程（如用户手改、DSH 插件自身）在「读 → 写」窗口内改名/改内容时，最后写入者胜出——旧值可从 `.bak-*` 备份恢复。
+3. **插件探测只认默认 DSH 根**：按 `~/.dsh/profiles/*/package.json` 只读探测；不读 `DSH_HOME` 环境变量（会被内嵌 boot 覆写），自定义 DSH home 暂不支持。
+4. **视图口径**：显示的是 `ovcli.conf` 文件层解析值，不是 DSH 运行期实际生效值（env 优先级更高、工作区 `.openviking/config.json` 可覆盖 `autoRecall`）。

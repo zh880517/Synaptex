@@ -481,12 +481,13 @@ src/
 ├─ config.ts              # 数据目录、默认配置、默认值/校验（parseConfig）、原子写委托
 ├─ settings/              # M2 T2：配置快照/校验/备份/原子写/热应用事务（唯一写入口）
 │  ├─ types.ts            #   快照/patch/diff/FileOps/TimerApi/句柄槽类型
-│  ├─ errors.ts           #   SettingsError（EINVALID/ECONFLICT/EBACKUP/EWRITE/EBUILD/EAPPLY/ERESTORE）
+│  ├─ errors.ts           #   SettingsError（EINVALID/ECONFLICT/EBACKUP/EWRITE/EBUILD/EAPPLY/ERESTORE/EUNAVAILABLE）
 │  ├─ config-store.ts     #   文档读取/备份/原子写/陈旧临时文件清扫/备份列表
 │  ├─ validate.ts         #   mergeDocument/findSecretFields/validateDocument/readConfigSnapshot
 │  ├─ diff.ts             #   字段级 diff + 脱敏 + 上限
 │  ├─ drain.ts            #   带超时的等待/释放
 │  ├─ hot-apply.ts        #   通用热应用事务引擎（build→beforeSwap→swap→dispose）
+│  ├─ openviking-memory.ts #  P2：ovcli.conf 的 plugin.dsh 记忆查询开关（视图/写事务/恢复，§21）
 │  ├─ service.ts          #   createSettingsService（唯一配置所有者；T3/T4 复用）
 │  └─ index.ts            #   稳定导出面
 ├─ types.ts               # 对外类型与接口
@@ -497,7 +498,7 @@ src/
 │  ├─ main.ts             #   进程入口：env / 信号 / 退出码（import 无副作用）
 │  ├─ http.ts             #   node:http server + 单层联邦包装 + memoryTools 关闭钩子
 │  ├─ router.ts           #   路由表 + 兜底错误（末尾先走 /mcp，再挂 T5 控制台分发）
-│  ├─ routes-settings.ts  #   T5：/api/settings/{llm,sources}* + /api/index/rebuild
+│  ├─ routes-settings.ts  #   T5：/api/settings/{llm,sources}* + /api/index/rebuild；P2：/api/settings/openviking-memory*
 │  ├─ routes-console.ts   #   T5：overview / sessions / shutdown + 页面与静态分发
 │  ├─ overview.ts         #   T5：SettingsOverview 装配 + 零值统计工厂 + packageVersion
 │  ├─ csrf.ts             #   T5：写接口三条件（Content-Type / X-Synaptex-Request / Origin）
@@ -822,9 +823,9 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 ## 13. 打包与安装
 
 * 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
-* 包体积：`npm pack` 实测 **154 项 / 278798 B**（T9 收口，2026-12-08；T9 删死导出 `buildClientForSource` 让 dist 略减，但 README/CHANGELOG 回填后净增）。历史：T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
+* 包体积：`npm pack` 实测 **156 项 / 303496 B**（P2 收口，2026-12-09；P2 新增 `dist/src/settings/openviking-memory.js` 及其 sourcemap 共 2 项，`web/**` 与 README/CHANGELOG 回填带来字节增长）。历史：T9 收口 154 项 / 278798 B、T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
 * 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`；发布形态由部署方按发布流程安装 tgz（本仓库不执行全局安装）。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 对应章节。
-* **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 154 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
+* **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 156 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
 * 安装冒烟（T7 起，CI）：干净目录安装 tgz → 断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、**无** `node_modules/.bin/synaptex` → 启动服务入口 → 轮询 `/health` 200 → SIGTERM 后退出码 0 → 端口可重绑。本地等价验证由 `tests/server-entry.test.ts` 覆盖（真实 spawn 服务入口 + `/health` 200）。
 * **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查脚本见 §14.4。
 
@@ -1253,7 +1254,7 @@ preflight（sources-validate）→ patch
 ### 19.2 包面
 
 * `package.json` 删 `bin`、`scripts.check`、`scripts.start`；保留 `build`/`test`/`serve`/`search`/`index`/`probe:cli`/`release:check`/`prepublishOnly`。
-* `files` 白名单未动；`npm pack` 清单 **154 项 / 278798 B**（T9 收口实测，2026-12-08；T7 收口时为 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
+* `files` 白名单未动；`npm pack` 清单 **156 项 / 303496 B**（2026-12-09 P2 收口实测；T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
 * `scripts/release.mjs` 的 12 项检查不变（`dist/src/cli.js` 仍要求存在，与 `bin` 无关）；`scripts/cli-probe.mjs` 不变（3 条探针全走内部 `search`）——由 `tests/package-surface.test.ts` 与 CI 负断言双重锁定。
 
 ### 19.3 门禁耦合
@@ -1325,6 +1326,91 @@ wscript.exe tray-host\synaptex-tray.vbs
 | T8-L2 | CI 不执行托盘；图标/点击/气泡/多显示器/DPI/专注助手需手工验收 | 自动化只覆盖静态契约与解析；`tray-host/README.md` 给 7 条手工清单 |
 | T8-L3 | 无自定义图标（`SystemIcons.Application`） | 零二进制；后续可换 `.ico`。**T9 裁决：不做，记残余**（换图标需引入二进制资源与打包决策，收益不抵收口风险） |
 | T8-L4 | 日志不轮转（`service.err.log` 承载访问日志，长会话可达 MB 级） | 每次启动截断。**T9 裁决：不做，记残余**（轮转策略与保留期需产品口径，D-T8-7 仍未定；当前长会话可接受） |
-| T8-L5 | `tray-host/` 不在 npm 包内 | **T9 定稿（R-61）：不随 npm 包发布**，随仓库使用；`npm pack` 154 项中 0 个 `tray-host/` 文件（§13/§20 开头） |
+| T8-L5 | `tray-host/` 不在 npm 包内 | **T9 定稿（R-61）：不随 npm 包发布**，随仓库使用；`npm pack` 156 项中 0 个 `tray-host/` 文件（§13/§20 开头） |
 | T8-L6 | attach 模式不重启外部服务 | 外部服务不可达只告警；用户需自行处理（不误杀） |
 | T8-L7 | 多用户/终端服务会话下 `Global\` 命名对象的可见性未验证 | 当前定位单用户桌面；D-T8-4 明确不降级 `Local\` |
+
+## 21. P2 OpenViking 记忆查询开关（2026-12-09）
+
+把「OpenViking 插件的**查询**能力」做成管理页一个开关：**只写 `~/.openviking/ovcli.conf` 的 `plugin.dsh` 四键**，
+采集（`enabled`/`autoCapture`）恒定、连接字段（`account`/`user`/`url`/`api_key`）只读不写。方案与裁决见
+`.tmp/m2/reports/p2-plan.md`（D1–D9 全部采纳推荐值）。测试：`tests/openviking-memory.test.ts`（60）+
+`tests/openviking-memory-api.test.ts`（29）+ `tests/openviking-memory-service.test.ts`（11）+ `tests/web-console-memory-page.test.ts`（11）+ `tests/openviking-memory-gaps.test.ts`（3）= **114**。
+
+### 21.1 模块与职责
+
+| 文件 | 职责 | 禁止 |
+| :--- | :--- | :--- |
+| `src/settings/openviking-memory.ts` | 路径解析（`confPath` > `OPENVIKING_CLI_CONFIG_FILE` > `~/.openviking/ovcli.conf`）、只读视图状态机、写事务（备份/原子写/读回校验/回滚）、恢复、白名单 diff、插件只读探测 | 自己 spawn/重启 DSH；创建缺失的配置文件/目录；写 `enabled`/`autoCapture`；回显文件内容或凭据 |
+| `src/settings/index.ts` | barrel：类型 + `QUERY_KNOBS`/`READONLY_KNOBS`/`QUERY_ACCESS_VALUES` + `createOpenVikingMemory`/`resolveOvcliConfPath`/`formatDisplayPath`/`changedLeafPaths` | 放逻辑 |
+| `src/server/routes-settings.ts` | P2-R8：`GET/HEAD` + `POST /api/settings/openviking-memory`；P2-R9：`POST …/restore`（CSRF 三条件、405、未知键/枚举 400） | 复制事务语义（全部交门面） |
+| `src/server/console-types.ts` | `HttpConsoleDeps.openvikingMemory?`（可选依赖；缺省 → 503） | 让门面进 `overview`（保持 overview 键集不变） |
+| `src/service/service.ts` | 装配 `createOpenVikingMemory({...options.openvikingMemory, log: info})`，放入 `consoleDeps` 与 `ServiceHandle`；**构造期零 IO** | 启动时读 `ovcli.conf` |
+| `web/settings.html` / `web/console.js` | `#memory` 区块（kv/四键/采集只读/开关/备份/恢复/警告/错误）+ 应用与恢复交互 | 展示凭据；`innerHTML`/`eval`/Storage |
+
+### 21.2 载体、层序与真值表
+
+* 载体是**单个 JSON 文件**（插件只 `JSON.parse` 读取），`plugin` 是顶层键，`plugin.dsh` 是 per-harness 段；`plugin.dsh` 覆盖 `plugin`。
+* 视图层序：`plugin.dsh[key]` > `plugin[key]` > **插件默认值**；`source` 随值返回（`plugin.dsh` / `plugin` / `default`）。
+* 生效层序（插件侧，页面不假装计算）：`OPENVIKING_*` env > 工作区 `.openviking/config.json` > `plugin.dsh` > `plugin` >
+  `ov.conf` legacy 段 > 默认。→ 视图是**文件层解析值**，`warnings` 固定说明这一点。
+* **真值表**（D1）：
+
+| 键 | 默认 | `on` | `off` |
+| :--- | :-- | :-- | :-- |
+| `mcpEnabled` | true | true | false |
+| `autoRecall` | true | true | false |
+| `noAutoInject` | false | false | true |
+| `sessionHistoryPointer` | true | true | false |
+
+* 派生 `queryAccess`：四键全等 on 列 → `on`；全等 off 列 → `off`；否则 `mixed`。
+* **为什么 off 必须四键同关**：只关 `autoRecall` 时 profile 注入仍在（唯一门是 `noAutoInject`）；而 `mcpEnabled:false`
+  卸载 MCP 工具后若 `sessionHistoryPointer` 仍为 true，指针会指引模型调用不存在的工具。
+* **off 的真实副作用**：`mcpEnabled:false` 让插件在挂 MCP 工具与随包 skills **之前**返回 → 不挂 OpenViking 的 MCP 查询工具与
+  skills；同时 `autoRecall:false` **停止自动召回**、`noAutoInject:true` **停止 profile 注入**、`sessionHistoryPointer:false`
+  关掉会话历史指针。**采集与写入不受影响**：`enabled`/`autoCapture` 不在写入白名单里，且采集/提交钩子在 `return` 之前注册。
+
+### 21.3 写事务、恢复与不可变保证
+
+**apply 顺序**（不可变）：输入校验 → FIFO 串行 → 重读盘（缺失/不可读 `EUNAVAILABLE`；坏 JSON/形状非法 `ECONFLICT`）→
+digest 乐观锁（`ECONFLICT`）→ 按真值表取目标四键 → 深拷贝合并 → **noop 判定**（`plugin.dsh` 四键均为布尔且等于目标 → 不写/不备份）
+→ **写前白名单 diff**（`whitelistViolations(before, next)` 只允许 `plugin.dsh.<四键>`，否则 `EWRITE` 且**未写盘**）→
+父目录防御（不创建）→ 备份 `<file>.bak-<UTC14>`（同秒 `-2`，`EBACKUP`）→ tmp+rename 原子写（`EWRITE`）→
+**读回校验**（文本逐字 + 重新 `JSON.parse` 后：四键 == 目标、采集两键 == 写前基线）→ 失败回滚（`rolledBack:true|false`）。
+
+**restore**：`name`（别名 `backup`）必须是当前配置文件 basename 的合法备份名 → `isStrictlyInside` → 备份须为 JSON 对象 →
+当前文件缺失/不可读才拒绝（坏 JSON/形状允许被恢复覆盖）→ **采集守卫**：当前文件可读时，比较备份与当前的
+`enabled`/`autoCapture`（`plugin.dsh` > `plugin` > 默认的有效值），不同则 `ERESTORE` 且不写盘 → 先备份当前态 →
+逐字节写回备份原文（不重新序列化）→ 同样的读回校验/回滚。
+
+**`enabled`/`autoCapture` 不可变（真实机制，三层）**：① 写入白名单常量只有四条 `plugin.dsh.<key>`，代码里不存在第二个写键点；
+② **写前**全树 `changedLeafPaths` 断言（越界即中止、未写盘；`whitelistViolations` 是该断言的纯函数谓词，有独立单测）；
+③ **写后读回**重新 `JSON.parse` 并断言四键 == 目标、采集两键 == 写前基线（不是拿同一份内存对象再 diff 一次）。
+测试侧另有 A6/A7/A9 用例逐路径断言 `plugin.enabled/autoCapture` 与 `plugin.dsh.enabled/autoCapture` 写前写后不变、
+未知键保留、字符串布尔不被归一，并在 canonical fixture 下做**整文件黄金文本**比对（D2：语义级零改动 + canonical 字节级）。
+
+**并发边界**：乐观锁与原子写只覆盖**本进程内**事务；跨进程同时写时最后写入者胜出（旧值可从 `.bak-*` 恢复）。
+
+### 21.4 API 与页面
+
+| 方法与路径 | 成功 | 错误 |
+| :--- | :--- | :--- |
+| `GET/HEAD /api/settings/openviking-memory` | 200 `OpenVikingMemoryView`（`path/displayPath/pathSource/available/reason/exists/digest/sizeBytes/mtimeMs/plugin/knobs/readOnly/queryAccess/backups/warnings`） | 503 `EUNAVAILABLE`（依赖未装配）；405 + `allow: GET, POST` |
+| `POST /api/settings/openviking-memory` | 200 `{applied,noop,queryAccess,changed,backupPath?,digest,restartRequired,view}` | 403 `EFORBIDDEN`；400 `EINVALID`+fields；409 `ECONFLICT`；503 `EUNAVAILABLE`；500 `EBACKUP`/`EWRITE`/`EINTERNAL` |
+| `POST /api/settings/openviking-memory/restore` | 200 `{applied,noop,restoredFrom,backupPath,digest,restartRequired,view}` | 400 `EINVALID`/`ERESTORE`；409 `ECONFLICT`；503 `EUNAVAILABLE`；500 `EWRITE` |
+
+* GET **永不 500**：缺失/不可读/坏 JSON/形状非法都映射成 `available:false + reason`（`missing`/`unreadable`/`invalid-json`/`invalid-shape`）。
+* 错误体沿用控制台 `{error:{code,message,fields?}}`；未知异常固定 `internal server error`（不回显 message/栈）。
+* 页面 `#memory`：显示插件安装（profile/版本，只读探测 `~/.dsh/profiles/*/package.json`）、`displayPath`（可复制）、四键与
+  采集两键（只读，标注「采集恒定」）、`queryAccess`、备份下拉（最新在前）、应用/恢复（二次确认）、409/503 自定义提示、
+  「需重启 DSH」提示。**控件禁用规则**：`available:true` → 全可用；`available:false` 且 `reason` 为 `invalid-json` /
+  `invalid-shape`（文件存在但不可解析）→ **只启用「恢复」**（应用与 radio 禁用；恢复是唯一补救路径，采集守卫仍生效）；
+  `missing` / `unreadable` → 全禁用。此外恢复在坏文件下会先备份坏字节，可再回退。
+
+### 21.5 已知限制
+
+1. **无浏览器自动化**：页面只做静态锁 + 真实 HTTP 200；点击流（应用/恢复/409 提示）需人工点验。
+2. **跨进程写窗口**：见 §21.3「并发边界」；无跨进程锁。
+3. **插件探测只认默认 DSH 根**（`~/.dsh`；可注入 `dshHome` 供测试/宿主），不读 `DSH_HOME`（内嵌 boot 会覆写该变量）。
+4. **视图不是运行期真值**：env 与工作区 `.openviking/config.json` 可在文件层之上覆盖（尤其 `autoRecall`）。
+5. **`off` 会连带隐藏 OpenViking 的 skills**（插件既定行为），页面与本文均已写明。

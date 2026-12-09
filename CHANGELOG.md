@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (M1.1 ~ M1.4 / M2 Phase 1, 2026-12-05 ~ 2026-12-08)
+## Unreleased (M1.1 ~ M1.4 / M2 Phase 1 / Phase 2 P2, 2026-12-05 ~ 2026-12-09)
 
 ### Added
 
@@ -176,6 +176,31 @@ M2 Phase 1：常驻服务 + Web 控制台 + HTTP MCP + 托盘（2026-12-07 ~ 202
 * 24 条已登记残余风险 + 8 条手工验收项（其中 R-13 已有 T3 手工证据、其余 7 条待人工）见 `docs/m2-phase1-acceptance.md` §4 与 `docs/architecture.md` 各节「已知限制」。
 * 托盘使用系统默认图标、日志不轮转（T9 裁决：不做，记残余）。
 * CLI 仍是第二套装配序列（`src/cli.ts` 的 `search`/`answer`/`mcp`），内部维护面、不进产品面（T9 裁决 D-T9-2：记残余）。
+
+### Added
+
+P2 · OpenViking 记忆查询开关（Phase 2，2026-12-09）：
+
+* 门面 `src/settings/openviking-memory.ts`：只读视图（插件安装探测 + `plugin.dsh` > `plugin` > 默认的四键解析 + `on/off/mixed` 派生 + 备份列表）、写事务、恢复；依赖全可注入（路径/DSH 根/home/env/fs/时钟），**构造期零 IO**。
+* HTTP：`GET/HEAD /api/settings/openviking-memory`（视图，永不 500）、`POST` 同路径（`{queryAccess:'on'|'off', expectedDigest?}`）、`POST /api/settings/openviking-memory/restore`（`{name|backup, expectedDigest?}`）；沿用控制台 CSRF 三条件与 `{error:{code,message,fields?}}` 错误体。
+* 新增错误码 `EUNAVAILABLE` → **503**（配置文件缺失/不可读）；`src/service/service.ts` 装配 `openvikingMemory`（`StartServiceOptions.openvikingMemory` 注入项）并放入 `consoleDeps`/`ServiceHandle`。
+* 管理页 `/settings` 新增 `#memory` 区块（四键/采集两键只读/开关/备份/应用/恢复/重启提示）；测试 5 个文件共 **114 例**。
+
+### Changed
+
+* 记忆查询开关的「开」把插件四键默认值显式 **pin 到 `plugin.dsh`**（`mcpEnabled:true, autoRecall:true, noAutoInject:false, sessionHistoryPointer:true`）；「关」= 四键取反。`enabled`/`autoCapture` 永不写（采集恒定）。
+
+### Fixed
+
+* 记忆查询写入不再有「只关召回却仍注入 profile / 指针指向已卸载工具」的断层：`off` 四键同关，且写入经白名单 diff + 读回校验 + 失败回滚。
+* restore **采集守卫**：备份会改变 `enabled`/`autoCapture` 时一律 `ERESTORE` 拒绝、不写盘（采集恒定）；写后读回改为**重新解析 JSON** 校验四键 == 目标、采集键 == 写前基线。
+* 坏 JSON / 形状非法的 `ovcli.conf` 可从备份恢复：页面在该状态下**只启用「恢复」**（应用与开关禁用），恢复前先备份坏字节可再回退。
+
+### Known limits
+
+* 记忆查询：无浏览器自动化（页面仅静态锁 + 真实 HTTP 200）；跨进程同时写 `ovcli.conf` 时最后写入者胜出（旧值可从 `.bak-*` 恢复）；插件探测只认默认 `~/.dsh`（不读 `DSH_HOME`）；视图是文件层解析值（env / 工作区配置可覆盖）。详见 `docs/architecture.md` §21.5。
+* `off` 会连带隐藏 OpenViking 的 MCP 工具与随包 skills，并停止自动召回/注入（`autoRecall:false`、`noAutoInject:true`）；采集与写入不受影响（`enabled`/`autoCapture` 不在写入白名单里）。
+
 
 ## 0.1.0 (2026-12-05)
 
