@@ -31,7 +31,7 @@ git diff --check                           # 干净
 ```
 
 * 用例：361（M1.4）→ T4 753 → T5 915 → T6 974 → T7 992 → T8 1019 → **T9 1036**；只增不删；1 skip 是 T2 的 POSIX `0o600` 权限用例（Windows 不适用）。
-* `npm pack --dry-run --json`：**154 项 / 278929 B**，含 `dist/src/server/main.js` + `dist/src/cli.js`，无 `.bin`、无 `dist/tests`、无 `tray-host/`（R-61）。
+* `npm pack --dry-run --json`：**154 项 / 278798 B**，含 `dist/src/server/main.js` + `dist/src/cli.js`，无 `.bin`、无 `dist/tests`、无 `tray-host/`（R-61）。
 * 工作区干净；版本仍 `0.1.0`、未 push、未 `npm install`。
 
 ## 3. 最终交付结构
@@ -56,9 +56,9 @@ docs/               architecture / web-console-design / m2-implementation-plan /
 ## 4. 验收与残余
 
 * **Phase 1 验收矩阵**（`docs/m2-phase1-acceptance.md` §1）：1 托盘（自动化通过、桌面交互待人工）、2 LLM（自动化通过、真实网关待人工）、3 源（自动化通过、真实 OpenViking 待人工）、4 `/mcp`（协议/工具面通过、DSH 插件级待人工）、5 无 CLI/用例只增/零回归（**通过**）、6 文档一致 + 独立审查/测试（**通过**）。
-* **残余风险**：验收记录 §4 公开 **62 条**（7P/10D/12C/24R/8M/1X）：24 条 R 残余、8 条手工验收（R-13 已有 T3 证据、其余 7 条待人工）、R-30 明文 key 零调用（Phase 2 首项删除）、R-48 已修（损坏 `index.db` 降级不崩）、R-61 托盘不入包、R-55 CLI 第二套装配序列记残余。
+* **残余风险**：验收记录 §4 公开 **62 条**（7P/10D/12C/24R/8M/1X）：24 条 R 残余、8 条手工验收（R-13 已有 T3 证据、其余 7 条待人工）、R-30 已核实不存在（P1，2026-12-09：`llm-key.ts` 无 `state()`）、R-48 已修（损坏 `index.db` 降级不崩）、R-61 托盘不入包、R-55 CLI 第二套装配序列记残余。
 * **待人工**（需桌面/key/live 依赖环境）：托盘 M1–M14、真实 LLM 测试连接与 answer、真实 OpenViking 源测试/重建、DSH cordis 插件级 `/mcp` 激活；以及 push 后 CI 首跑（R-57）。
-* **未做（Phase 2/3）**：记忆查询开关（只改 `plugin.dsh` 四键，采集恒定）、索引高级操作/历史、日志/备份导出、会话页内容（数据源 A）。
+* **Phase 2 已开工（2026-12-09）**：P1 死导出清理完成（`collectFieldErrors`/`SettingsSectionName`/`SourceInput`；R-30 已核实不存在）；记忆查询开关（`plugin.dsh` 四键）、索引高级操作/历史、日志/备份导出、会话页内容（Phase 3）待做。
 
 ## 5. 提交记录（本地，未 push）
 
@@ -86,7 +86,7 @@ c23f94f feat(T1): single-process service composition + server split
 
 ## 6. 下一步（Phase 2 入口）
 
-1. 先做 **R-30**：删除 `LlmKeyManager.state()` 等零调用死导出（`src/settings/**`），并补「无明文 key 返回」测试。
-2. 记忆查询开关（F11/S6）：只改 OpenViking 插件 `plugin.dsh` 的 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，**永不改 `enabled/autoCapture`**；写前备份、提示重启 DSH。
+1. **P1 已完成（2026-12-09）**：`LlmKeyManager.state()` 已核实不存在；删除 `collectFieldErrors`/`SettingsSectionName` 死导出（`supportsReasoning`/`CONFIG_FILE_NAME` 有使用保留）。
+2. 记忆查询开关（F11/S6）：`plugin.dsh` = `~/.openviking/ovcli.conf` 的 `plugin.dsh` 点路径节；只改 `mcpEnabled/autoRecall/noAutoInject/sessionHistoryPointer`，**永不改 `enabled/autoCapture`**；写前备份、提示重启 DSH（P2 方案细化中）。
 3. 索引高级操作/历史、日志/备份导出；Phase 3 会话页（数据源 A）。
 4. 发布收口（M1.4 遗留）：bump 版本 + 折 CHANGELOG → push 触发 CI 首跑 → 内网 registry 人工 publish；按验收记录 §2 完成 7 条待人工项并回填。

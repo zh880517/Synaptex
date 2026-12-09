@@ -10,19 +10,9 @@
  * - 错误消息**不回显**凭据：`baseUrl` 只给半脱敏 `协议//***@host`，解析失败时不回显原值。
  */
 import { validateSources } from '../config.js';
-import type { KbSourceConfig, SourceScope } from '../types.js';
+import type { KbSourceConfig } from '../types.js';
 import { fieldMessage, isConfigValidationError } from './errors.js';
 import type { FieldError } from './types.js';
-
-/** PUT / test 里的单源输入；`id` 只在多源列表里必填（单源走 `openviking.*`，不用本形状）。 */
-export interface SourceInput {
-  id?: string;
-  baseUrl: string;
-  kbUri: string;
-  project: string;
-  scope: SourceScope;
-  enabled?: boolean;
-}
 
 /** 校验结果：`ok` 判别，便于调用方先收集错误再取值（不存在半成品值）。 */
 export type Checked<T> = { ok: true; value: T } | { ok: false; error: FieldError };

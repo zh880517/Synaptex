@@ -8,7 +8,7 @@ import { defaultConfig, parseConfig } from '../config.js';
 import { readConfigDocument } from './config-store.js';
 import { SettingsError, fieldMessage, toSettingsError } from './errors.js';
 import { SETTINGS_SECTIONS } from './types.js';
-import type { FileOps, FieldError, SettingsPatch, SettingsSnapshot } from './types.js';
+import type { FileOps, SettingsPatch, SettingsSnapshot } from './types.js';
 import type { AppConfig } from '../types.js';
 
 /** 密钥槽位键名：写路径命中即拒绝（合法鉴权头 `memoryTools[*].headers/env` 不在此列）。 */
@@ -108,16 +108,6 @@ export function validateDocument(raw: unknown): AppConfig {
     return parseConfig(raw);
   } catch (err) {
     throw toSettingsError(err);
-  }
-}
-
-/** 校验并返回字段错误（不抛）：给 `snapshot().invalid` 用。 */
-export function collectFieldErrors(raw: unknown): FieldError[] {
-  try {
-    validateDocument(raw);
-    return [];
-  } catch (err) {
-    return [...toSettingsError(err).fields];
   }
 }
 

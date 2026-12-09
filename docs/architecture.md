@@ -822,7 +822,7 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 ## 13. 打包与安装
 
 * 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
-* 包体积：`npm pack` 实测 **154 项 / 278929 B**（T9 收口，2026-12-08；T9 删死导出 `buildClientForSource` 让 dist 略减，但 README/CHANGELOG 回填后净增）。历史：T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
+* 包体积：`npm pack` 实测 **154 项 / 278798 B**（T9 收口，2026-12-08；T9 删死导出 `buildClientForSource` 让 dist 略减，但 README/CHANGELOG 回填后净增）。历史：T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
 * 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`；发布形态由部署方按发布流程安装 tgz（本仓库不执行全局安装）。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 对应章节。
 * **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 154 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
 * 安装冒烟（T7 起，CI）：干净目录安装 tgz → 断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、**无** `node_modules/.bin/synaptex` → 启动服务入口 → 轮询 `/health` 200 → SIGTERM 后退出码 0 → 端口可重绑。本地等价验证由 `tests/server-entry.test.ts` 覆盖（真实 spawn 服务入口 + `/health` 200）。
@@ -1253,7 +1253,7 @@ preflight（sources-validate）→ patch
 ### 19.2 包面
 
 * `package.json` 删 `bin`、`scripts.check`、`scripts.start`；保留 `build`/`test`/`serve`/`search`/`index`/`probe:cli`/`release:check`/`prepublishOnly`。
-* `files` 白名单未动；`npm pack` 清单 **154 项 / 278929 B**（T9 收口实测，2026-12-08；T7 收口时为 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
+* `files` 白名单未动；`npm pack` 清单 **154 项 / 278798 B**（T9 收口实测，2026-12-08；T7 收口时为 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
 * `scripts/release.mjs` 的 12 项检查不变（`dist/src/cli.js` 仍要求存在，与 `bin` 无关）；`scripts/cli-probe.mjs` 不变（3 条探针全走内部 `search`）——由 `tests/package-surface.test.ts` 与 CI 负断言双重锁定。
 
 ### 19.3 门禁耦合

@@ -16,7 +16,6 @@ export type {
   FileOps,
   ServiceComponents,
   SettingsPatch,
-  SettingsSectionName,
   SettingsSnapshot,
   TimerApi,
 } from './types.js';
@@ -46,7 +45,7 @@ export {
 } from './config-store.js';
 export type { ConfigBackupInfo } from './config-store.js';
 
-export { collectFieldErrors, findSecretFields, mergeDocument, readConfigSnapshot, validateDocument } from './validate.js';
+export { findSecretFields, mergeDocument, readConfigSnapshot, validateDocument } from './validate.js';
 
 export { DIFF_MAX_ENTRIES, SENSITIVE_KEY, diffDocuments, formatDiffLine, isSensitivePath, redactUrlUserinfo } from './diff.js';
 
@@ -164,7 +163,7 @@ export {
   requireTextField,
   validateSourceList,
 } from './sources-validate.js';
-export type { Checked, SourceInput } from './sources-validate.js';
+export type { Checked } from './sources-validate.js';
 
 export { SourcesRebuildError, createSourcesSettings } from './sources.js';
 export type {

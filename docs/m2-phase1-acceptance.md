@@ -3,7 +3,7 @@
 > 唯一需求来源：[m2-implementation-plan.md](m2-implementation-plan.md) §0；完成定义：同文档 §6 六行验收矩阵。
 > 实现规格：[m2-phase1-spec.md](m2-phase1-spec.md)；产品设计：[web-console-design.md](web-console-design.md)；架构现状：[architecture.md](architecture.md)。
 > 本记录**只写已发生的证据**：自动化能证明的写「测试数字 / 命令输出」，未执行的一律写「待人工 + 原因 + 可执行步骤」，**绝不把待人工写成通过**。
-> 收口基线：T8 收口 `669a6f4`；T9 收口提交 `b0fd028`（代码/测试）+ `4a3fd9f`（文档/验收记录）。用例 **1036 / 1035 pass / 1 skip / 0 fail（78 个测试文件）**；`npm pack` **154 项 / 278929 B**；`release.mjs --check` PASS（提交前 9 PASS / 2 WARN / 1 SKIP；提交后重跑 10 PASS / 1 WARN / 1 SKIP，唯一 WARN = CHANGELOG Unreleased 未折段）。
+> 收口基线：T8 收口 `669a6f4`；T9 收口提交 `b0fd028`（代码/测试）+ `4a3fd9f`（文档/验收记录）。用例 **1036 / 1035 pass / 1 skip / 0 fail（78 个测试文件）**；`npm pack` **154 项 / 278798 B**；`release.mjs --check` PASS（提交前 9 PASS / 2 WARN / 1 SKIP；提交后重跑 10 PASS / 1 WARN / 1 SKIP，唯一 WARN = CHANGELOG Unreleased 未折段）。
 > 过程产物（`t*-plan/dev/review/test.md`、`t9-plan.md`）只在仓库内 `.tmp/m2/reports/`（**不入库**）；本记录引用的权威证据是**测试 + 门禁命令 + 本地提交**。
 
 ## 1. 验收矩阵（§6 六行，口径未改）
@@ -61,7 +61,7 @@ npm test                                         # exit 0
 node ./node_modules/typescript/bin/tsc --noEmit   # exit 0
 node scripts/cli-probe.mjs --self-test            # SELFTEST OK（4 条守卫拒绝用例 + WORKSPACE_ROOT）
 node scripts/release.mjs --check --skip-build     # 提交前 exit 0：9 PASS / 2 WARN / 1 SKIP；提交后重跑：10 PASS / 1 WARN / 1 SKIP（唯一 WARN = CHANGELOG Unreleased 未折段）
-npm pack --dry-run --json                        # 154 项 / 278929 B；tray-host 命中 0；无 dist/tests、无 .bin/
+npm pack --dry-run --json                        # 154 项 / 278798 B；tray-host 命中 0；无 dist/tests、无 .bin/
 git status --short                               # 仅 T9 写域（见 §5）
 ```
 
@@ -93,7 +93,7 @@ WARN  git 工作区状态 —— dirty：本批 T9 改动未提交（节选改�
 | R-04 | 目录依赖方向（与 R-26 合并） | 复核：`server/federated` 单向委托 `service/federated`，无环 | 新增模块时保持方向 |
 | R-05 | `main.ts` 直接运行判定的 symlink/相对路径边缘 | 托盘与 `npm run serve` 都不走该形态 | 若将来支持符号链接安装再处理 |
 | R-06 | `close()` 无超时 | 托盘侧以 10s + 强制 kill 兜底；服务侧逐段 try/catch 不抛 | 可在 Phase 2 加总超时 |
-| R-07 | 与 R-20/R-30 同组（settings 死导出） | `src/settings/**` 写域外 | 随 R-30 一起在 Phase 2 删 |
+| R-07 | 与 R-20/R-30 同组（settings 死导出） | **P1 已处置（2026-12-09）**：`collectFieldErrors`/`SettingsSectionName`/`SourceInput` 已删；`CONFIG_FILE_NAME` 有 `overview.ts` 使用、保留 | 关闭 |
 | R-08 | keep-alive / in-flight 请求下的关闭时序 | 需长请求注入；`server-close-apply.test.ts` 已覆盖主干 | 观察真实长答案场景 |
 | R-10 | `lock.update()` 失败路径 | 需只读目录注入，Windows 权限语义不稳 | 用 mock fs 补 |
 | R-11 | 锁文件被篡改/权限错误 | 同 R-10 | 同上 |
@@ -103,7 +103,7 @@ WARN  git 工作区状态 —— dirty：本批 T9 改动未提交（节选改�
 | R-17 | 未知键保留不一致（`answer` 保留、其它丢弃） | 统一契约需改 `src/settings/**` | Phase 2 定契约 |
 | R-18 | `saveConfig` 第二写入口（`config.ts:823`） | 仅内部 CLI 用，不进产品面 | 可随 CLI 收敛删除 |
 | R-19 | `listBackups()` / `restore()` 命名口径不一致 | 命名问题，行为正确 | 可随手改 |
-| R-20 | `collectFieldErrors` / `CONFIG_FILE_NAME` 死导出 | `src/settings/**` 写域外 | 与 R-30 同批删 |
+| R-20 | `collectFieldErrors` / `CONFIG_FILE_NAME` 死导出 | **P1 已处置（2026-12-09）**：`collectFieldErrors`/`SourceInput` 已删；`CONFIG_FILE_NAME` 不是死导出（`overview.ts:22/207` 使用） | 关闭 |
 | R-21 | 嵌套 `__proto__` 被 JSON 序列化丢弃 | 安全上是「不写入」，行为可接受 | 文档说明即可 |
 | R-24 | DPAPI `keyConfigured` 口径（有值 vs 可解密） | `settings` 写域外 | Phase 2 统一 |
 | R-25 | 旧 patch 缺失 + config 落盘失败的回滚窗口 | 极小概率；已有备份/原子写兜底 | 可加补偿事务 |
@@ -119,7 +119,7 @@ WARN  git 工作区状态 —— dirty：本批 T9 改动未提交（节选改�
 | :-- | :--- | :--- |
 | R-29 | 空白与 JSDoc 行 | 空白部分**已闭合**（`architecture.md` 无行尾空白、`git diff --check` 干净）；`src/settings/llm-profile.ts` 的 JSDoc 与 `export function` 同行属 `src/settings/**` → **记残余** |
 | R-36 | `sources` 校验的 8 处分支 | 7 处已被 T4 独立测试覆盖（`tests/sources-settings-independent.test.ts`），剩 `openviking.<未知键>` 与 R-17 同源 → **并入 R-17** |
-| R-30 | `LlmKeyManager.state()` 返回**明文 key** 且全仓零调用；`supportsReasoning`、`collectFieldErrors`、`CONFIG_FILE_NAME` 死导出 | **D-T9-1 裁决：记残余**（零调用、运行期不可达；删除属 `src/settings/**` 写域外）→ **Phase 2 首项删除**，并在本记录留档。安全影响：仅当未来有人新增调用才会泄漏，故列为**已知高风险但当前不可达** |
+| R-30 | `LlmKeyManager.state()` 返回**明文 key** | **P1 核实（2026-12-09）：该函数不存在**（`llm-key.ts` 仅 `source/sync/preview/clear/current`；`HotApply.state()` 是无关接口且有用例）→ **无需删除、本项关闭**。同组死导出 `collectFieldErrors`/`SettingsSectionName`/`SourceInput` 已由 P1 删除；`supportsReasoning` 有 3 处测试引用、`CONFIG_FILE_NAME` 有使用，保留 |
 
 ### 4.3 手工验收（8 条 M：R-13 已执行·通过，其余 7 条待人工）
 
@@ -147,7 +147,7 @@ WARN  git 工作区状态 —— dirty：本批 T9 改动未提交（节选改�
 * **未 push**：全部为本地提交（见 §6）；CI 未在 GitHub Actions 真跑（R-57）。
 * **未 `npm install`**：零新增依赖。
 * **发布物边界（R-61 定稿）**：`tray-host/` **不随 npm 包发布**（`package.json#files` 8 项与 `release.mjs` 7 项白名单均不含；`npm pack` 154 项里 0 个 `tray-host/` 文件），随仓库使用。
-* **Phase 1 范围**：T1–T8 交付；**Phase 2 未做**（索引重建高级操作/历史、记忆后端查询开关、日志与备份导出、删除 R-30/R-07/R-20 死导出）；**Phase 3 未做**（`/sessions` 内容，数据源 A）。
+* **Phase 1 范围**：T1–T8 交付；**Phase 2 已开工（2026-12-09）**：P1 死导出清理完成（R-30 已核实不存在），记忆查询开关/索引高级操作/日志与备份导出待做；**Phase 3 未做**（`/sessions` 内容，数据源 A）。
 * **写域纪律**：本批只改 `docs/**`（+ T9-A/B 的 `src/**`/`tests/**`，见 `.tmp/m2/reports/t9-dev.md`）；未改 `package.json`、版本号、`web/**`、`src/settings/**`、`docs/m2-progress.md`。
 
 ## 6. 证据索引
@@ -189,4 +189,4 @@ T9 的改动由 Lead 收口时统一提交（本记录落盘时未提交）。
 | 3 | R-37：`docs/architecture.md` 三处过期行号（`771-777` / `167-169` / `160-163`） | 文档（T9 未做，登记） |
 | 4 | `docs/m2-phase1-spec.md` 的状态/数字回填（361 → 当前）与 §11 风险段（**:150 的 R-40 重建口径已在 T9 返修中改为已交付契约**） | 文档（T9 未做，登记） |
 | 5 | R-57：push 后观察 CI 首跑 | 发布 |
-| 6 | R-30/R-07/R-20：删除明文 `state()` 与死导出 | Phase 2 首项 |
+| 6 | R-30/R-07/R-20：**已完成（P1，2026-12-09）** — `state()` 已核实不存在；`collectFieldErrors`/`SettingsSectionName`/`SourceInput` 已删；`CONFIG_FILE_NAME`/`supportsReasoning` 保留（有使用/测试） | Phase 2 首项 |

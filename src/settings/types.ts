@@ -35,8 +35,6 @@ export const SETTINGS_SECTIONS = [
   'federation',
 ] as const;
 
-export type SettingsSectionName = (typeof SETTINGS_SECTIONS)[number];
-
 /** 字段级错误（settings 层与 HTTP 层共用）。 */
 export interface FieldError {
   /** 配置路径，如 `llm.reasoningEffort`；JSON 语法错误/整份文档非法时为空串。 */
