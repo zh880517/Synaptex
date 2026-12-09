@@ -37,6 +37,10 @@ import type { HotApplyComponents } from '../settings/hot-apply.js';
 import type { SettingsService } from '../settings/service.js';
 import { createSourcesSettings } from '../settings/sources.js';
 import type { SourcesSettings } from '../settings/sources.js';
+import { createDiagnostics } from './diagnostics.js';
+import type { DiagnosticsFs } from './diagnostics.js';
+import { createLogBuffer, teeLog } from './log-buffer.js';
+import type { LogBuffer } from './log-buffer.js';
 import type { AppConfig, GatewayRunner } from '../types.js';
 import {
   assembleComponents,
@@ -94,6 +98,18 @@ export interface StartServiceOptions {
    * 缺省：`<dataDir>/index-history.json` + node fs + 系统时钟 + 50 条；构造期零 IO。
    */
   rebuildMonitor?: RebuildMonitorInjection;
+  /**
+   * P4：日志缓冲与只读诊断门面的注入项（缓冲上限 / 只读 fs / 尾部字节上限）。
+   * 缺省：500 条 256KB + node fs + 64KB；构造期零 IO。
+   */
+  diagnostics?: DiagnosticsInjection;
+}
+
+/** `StartServiceOptions.diagnostics` 的形状（`dataDir` 由服务提供，这里只给可选覆盖）。 */
+export interface DiagnosticsInjection {
+  fs?: DiagnosticsFs;
+  logBuffer?: { maxEntries?: number; maxBytes?: number };
+  fileTailBytes?: number;
 }
 
 /** `StartServiceOptions.rebuildMonitor` 的形状（`dataDir` 由服务提供，这里只给可选覆盖）。 */
@@ -137,6 +153,8 @@ export interface ServiceHandle {
   readonly openvikingMemory: OpenVikingMemory;
   /** P3 重建进度/历史（`GET /api/index/rebuild/{status,history}` 直接用；宿主也可只读轮询）。 */
   readonly rebuildMonitor: RebuildMonitor;
+  /** P4 进程内日志缓冲（`GET /api/logs` 的 `source=buffer` 直接用；宿主可只读 `snapshot()`）。 */
+  readonly logs: LogBuffer;
   /** `<dataDir>/index.db` 的懒打开句柄（**只读视图**用；重建经 `sources.rebuild()`）。 */
   readonly index: IndexStoreHandle;
   /** HTTP → answer/DSH → index → memoryTools → 锁；幂等（缓存同一 Promise），不抛。 */
@@ -226,9 +244,21 @@ async function disposeHandles(previous: ServiceHandles, drainTimeoutMs = DRAIN_T
 export async function startService(options: StartServiceOptions = {}): Promise<ServiceHandle> {
   /** 控制台 overview.uptimeMs 的起点（进程 uptime 在测试进程里会包含更早的启动）。 */
   const startedAt = Date.now();
-  const info = options.info ?? ((message: string) => console.log(message));
-  const error = options.error ?? ((message: string) => console.error(message));
+  // P4：日志环形缓冲（纯内存、构造期零 IO）必须在 info/error 之前建好；tee 是**唯一**的接线点，
+  // 因此服务自身与全部下游组件的诊断行都进缓冲（旁路直写的不进，见 docs/architecture.md §23）。
+  const logBuffer = createLogBuffer(options.diagnostics?.logBuffer);
+  const info = teeLog(logBuffer, 'info', options.info ?? ((message: string) => console.log(message)));
+  const error = teeLog(logBuffer, 'error', options.error ?? ((message: string) => console.error(message)));
   const dir = path.resolve(options.dataDir ?? dataDir());
+  // 只读诊断门面（日志文件尾部）：构造期零 IO，只做 path 拼接与越界守卫。
+  const diagnostics = createDiagnostics({
+    dataDir: dir,
+    buffer: logBuffer,
+    ...(options.diagnostics?.fs === undefined ? {} : { fs: options.diagnostics.fs }),
+    ...(options.diagnostics?.fileTailBytes === undefined
+      ? {}
+      : { fileTailBytes: options.diagnostics.fileTailBytes }),
+  });
 
   try {
     mkdirSync(dir, { recursive: true });
@@ -490,6 +520,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       sources: sourcesSettings,
       openvikingMemory,
       rebuildMonitor,
+      logs: diagnostics,
       dataDir: dir,
       startedAt,
       shutdown: () => {
@@ -547,6 +578,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       sources: sourcesSettings,
       openvikingMemory,
       rebuildMonitor,
+      logs: logBuffer,
       index,
       close,
     };

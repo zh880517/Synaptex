@@ -23,7 +23,7 @@ import {
 import type { ApiErrorField } from './api-errors.js';
 import { guardWriteRequest } from './csrf.js';
 import { readOptionalJsonObject } from './request.js';
-import { sendJson } from './respond.js';
+import { sendBytes, sendJson } from './respond.js';
 import type { HttpServerOptions } from './types.js';
 
 /** `PUT /api/settings/llm` 的未知顶层字段白名单（Q5）。 */
@@ -77,6 +77,9 @@ const SETTINGS_PATHS: ReadonlySet<string> = new Set([
   '/api/settings/sources/test',
   '/api/settings/openviking-memory',
   '/api/settings/openviking-memory/restore',
+  '/api/settings/export',
+  '/api/settings/backups',
+  '/api/settings/backups/download',
   '/api/index/rebuild',
   '/api/index/rebuild/status',
   '/api/index/rebuild/history',
@@ -412,7 +415,107 @@ async function handleRebuildHistory(
 }
 
 /**
- * 7 条 settings/index 路由 + 2 条记忆查询 + 2 条重建只读路由（共 11 条）。
+ * P4-B：`GET/HEAD /api/settings/export?what=config` —— **脱敏配置导出**（附件、只读、不落盘）。
+ *
+ * - `what` 缺省或 `config` → 200（`content-disposition: attachment; filename="config.json"` +
+ *   `x-content-type-options: nosniff` + `cache-control: no-store`）；其它值 → 400 `EINVALID` + `fields[path=what]`；
+ * - `console` 未装配 / `logs` 缺省 / `settings.snapshot()` 无 `raw`（老假 deps）/ `exists:false` / JSON 语法错 → 503 `EUNAVAILABLE`；
+ * - 导出文本 >1MiB → 400 `EINVALID`（固定文案，不带路径）；
+ * - 不需要 CSRF：GET/HEAD 在写守卫之前直接返回（与 `/api/index/rebuild/*` 同口径）。
+ */
+async function handleExport(
+  options: HttpServerOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<true> {
+  if (!isReadMethod(methodOf(req))) {
+    sendApiMethodNotAllowed(res, 'GET');
+    return true;
+  }
+  const deps = options.console;
+  if (deps === undefined || deps.logs === undefined) return unavailable(res);
+  // F3：重复 `what` 一律 400（不允许「第一个是 config 就放行」的 order-dependent 行为）。
+  const values = url.searchParams.getAll('what');
+  if (values.length > 1 || (values.length === 1 && values[0] !== 'config')) {
+    sendApiError(res, 400, 'EINVALID', '导出失败：what 只能是 config（且不能重复）。', [
+      { path: 'what', message: 'what 只能是 config，且不能重复' },
+    ]);
+    return true;
+  }
+  const snapshot = deps.settings.snapshot();
+  const view = deps.logs.exportConfig({
+    exists: snapshot.exists,
+    invalid: snapshot.invalid,
+    ...(snapshot.raw === undefined ? {} : { raw: snapshot.raw }),
+  });
+  sendBytes(res, Buffer.from(view.text, 'utf8'), {
+    contentType: 'application/json; charset=utf-8',
+    headers: {
+      'content-disposition': `attachment; filename="${view.name}"`,
+      'x-content-type-options': 'nosniff',
+    },
+  });
+  return true;
+}
+
+/**
+ * P4-C：`GET/HEAD /api/settings/backups` —— 备份**裸数组**（`[{name,createdAt,size}]`，倒序、≤200）。
+ *
+ * - 空列表 → `[]`（200，不是 404/204）；**不含** `path`、也**不含**任何备份内容；
+ * - `settings.listBackups` 或 `logs` 缺省 → 503 `EUNAVAILABLE`；非 GET/HEAD → 405 + `allow: GET`。
+ */
+async function handleBackups(options: HttpServerOptions, req: IncomingMessage, res: ServerResponse): Promise<true> {
+  if (!isReadMethod(methodOf(req))) {
+    sendApiMethodNotAllowed(res, 'GET');
+    return true;
+  }
+  const deps = options.console;
+  if (deps === undefined || deps.logs === undefined || deps.settings.listBackups === undefined) {
+    return unavailable(res);
+  }
+  sendJson(res, 200, deps.logs.backups(deps.settings.listBackups()));
+  return true;
+}
+
+/**
+ * P4-C：`GET/HEAD /api/settings/backups/download?name=…` —— **字节保真**的单个备份下载。
+ *
+ * - `name` 缺省/穿越/不在名单/非普通文件/过大 → 400 `EINVALID` + `fields[path=name]`；
+ * - 读失败 / `listBackups` 或 `logs` 缺省 → 503 `EUNAVAILABLE`；
+ * - 200 头与导出同口径（`attachment; filename="<name>"` + `nosniff` + `no-store`），body 是磁盘**原样字节**；
+ * - 不写 dataDir、不删备份、不创建目录。
+ */
+async function handleBackupDownload(
+  options: HttpServerOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<true> {
+  if (!isReadMethod(methodOf(req))) {
+    sendApiMethodNotAllowed(res, 'GET');
+    return true;
+  }
+  const deps = options.console;
+  if (deps === undefined || deps.logs === undefined || deps.settings.listBackups === undefined) {
+    return unavailable(res);
+  }
+  const view = deps.logs.backupFile({
+    name: url.searchParams.get('name'),
+    list: deps.settings.listBackups(),
+  });
+  sendBytes(res, view.bytes, {
+    contentType: 'application/json; charset=utf-8',
+    headers: {
+      'content-disposition': `attachment; filename="${view.name}"`,
+      'x-content-type-options': 'nosniff',
+    },
+  });
+  return true;
+}
+
+/**
+ * 8 条 settings/index 路由 + 2 条记忆查询 + 2 条重建只读路由 + 3 条 P4-B/C 只读路由（共 15 条）。
  * 返回 true = 已写响应；false = 不归我管（调用方继续走下一条）。
  */
 export async function handleSettingsApi(
@@ -437,6 +540,12 @@ export async function handleSettingsApi(
         return await handleMemory(options, req, res);
       case '/api/settings/openviking-memory/restore':
         return await handleMemoryRestore(options, req, res);
+      case '/api/settings/export':
+        return await handleExport(options, req, res, url);
+      case '/api/settings/backups':
+        return await handleBackups(options, req, res);
+      case '/api/settings/backups/download':
+        return await handleBackupDownload(options, req, res, url);
       case '/api/index/rebuild/status':
         return await handleRebuildStatus(options, req, res);
       case '/api/index/rebuild/history':

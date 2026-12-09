@@ -41,6 +41,7 @@
     </table>
     <h3>告警</h3>
     <ul id="status-warnings" class="syn-flash" hidden></ul>
+    <p class="syn-hint">日志尾部、配置导出与备份见 <a href="#logs">日志 / 诊断</a>。</p>
   </section>
 
   <!-- 区块 2：LLM 设置 -->
@@ -235,9 +236,53 @@
 
   <!-- 区块 5：日志 / 诊断 -->
   <section id="logs" class="syn-panel">
-    <h2>日志 / 诊断</h2>
+    <h2>日志 / 诊断
+      <button type="button" id="logs-refresh" class="syn-btn syn-btn-ghost syn-btn-small">刷新日志</button>
+    </h2>
     <dl id="logs-kv" class="syn-kv"></dl>
-    <p class="syn-hint">服务日志输出到进程 stdout/stderr（托盘宿主写入 logs/tray.log）；本版本不提供日志在线查看/导出（Phase 2）。</p>
+    <p id="logs-source-hint" class="syn-hint">
+      来源：<strong>进程内日志环形缓冲</strong>（最近 500 条 / 上限 256KB）。<strong>不含</strong> HTTP 访问日志与部分直接写
+      stderr 的诊断行；每行的 <code>level</code> 是<strong>写入通道</strong>（info / error），不是严重度。
+    </p>
+
+    <h3>缓冲尾部</h3>
+    <p id="logs-meta" class="syn-hint">未加载。</p>
+    <ul id="logs-lines" class="syn-log-list"></ul>
+    <p id="logs-empty" class="syn-hint" hidden>暂无日志行。</p>
+    <p id="logs-error" class="syn-hint" hidden></p>
+    <ul id="logs-warnings" class="syn-flash" hidden></ul>
+
+    <h3>托盘日志文件（只读尾部）</h3>
+    <table class="syn-table">
+      <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>操作</th></tr></thead>
+      <tbody id="logs-file-rows"></tbody>
+    </table>
+    <p id="logs-file-note" class="syn-hint">
+      只读最后 64KB / 最多 200 行；托盘每次重启会<strong>截断</strong>
+      <code>service.out.log</code> / <code>service.err.log</code>，所以重启后旧内容不可恢复。
+    </p>
+    <ul id="logs-file-tail" class="syn-log-tail"></ul>
+
+    <h3>配置导出</h3>
+    <p class="syn-hint">
+      导出<strong>已脱敏</strong>的 <code>config.json</code>：<code>llm.apiKey</code>、
+      <code>memoryTools[].headers/env</code>、URL 里的 userinfo 都会打码；只读、不落盘。
+    </p>
+    <p>
+      <a id="logs-export" class="syn-btn syn-btn-ghost" href="/api/settings/export?what=config" download>下载 config.json</a>
+    </p>
+
+    <h3>配置备份</h3>
+    <p class="syn-hint">
+      下载内容是<strong>原样字节</strong>（可能含连接凭据），<strong>勿外发</strong>；仅列出本机
+      <code>config.json.bak-*</code>，最多 200 条。
+    </p>
+    <table class="syn-table">
+      <thead><tr><th>备份文件</th><th>完成时间</th><th>大小</th><th>下载</th></tr></thead>
+      <tbody id="logs-backup-rows"></tbody>
+    </table>
+    <p id="logs-backups-error" class="syn-hint" hidden></p>
+    <p id="logs-backups-empty" class="syn-hint" hidden>暂无备份。</p>
   </section>
 </main>
 <script src="/console.js" defer></script>

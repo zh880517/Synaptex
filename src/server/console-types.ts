@@ -4,11 +4,19 @@
  * 纯类型（运行期零 import）→ 不产生任何循环依赖；门面内部读 `settings.config()`，
  * 因此热应用后 `/api/settings/*` 天然看到新配置（本层不做缓存）。
  */
+import type { ConfigBackupInfo } from '../settings/config-store.js';
 import type { LlmSettings } from '../settings/llm.js';
 import type { OpenVikingMemory } from '../settings/openviking-memory.js';
 import type { RebuildHistoryView, RebuildStatusView } from '../settings/rebuild-monitor.js';
 import type { SourcesSettings } from '../settings/sources.js';
 import type { SettingsSnapshot } from '../settings/types.js';
+import type {
+  BackupFileView,
+  BackupViewItem,
+  ConfigExportView,
+  LogsBufferView,
+  LogsFileView,
+} from '../service/diagnostics.js';
 
 /**
  * P3：重建进度/历史的**只读窄接口**（路由只需要 status/history；`begin` 留在服务层）。
@@ -19,10 +27,39 @@ export interface HttpRebuildMonitor {
   history(options?: { limit?: unknown }): RebuildHistoryView;
 }
 
+/** P4-B：导出用的只读快照（字段与 `ExportSnapshot` 同形；`raw` 缺省 = 老假 deps → 503）。 */
+export interface HttpExportSnapshot {
+  readonly exists: boolean;
+  readonly invalid: readonly { readonly path: string; readonly message: string }[];
+  readonly raw?: unknown;
+}
+
+/**
+ * P4：日志 + 导出的**只读窄接口**（路由只需要「缓冲视图 / 文件尾部视图 / 配置导出」）。
+ * 真实 `Diagnostics`（`src/service/diagnostics.ts`）结构兼容，可直接传入。
+ */
+export interface HttpLogs {
+  logs(options?: { limit?: unknown }): LogsBufferView;
+  /** 非法 `name` → `SettingsError{EINVALID}` → 400。 */
+  fileLog(input: { name: unknown; limit?: unknown }): LogsFileView;
+  /** P4-B：脱敏配置导出；`!exists`/语法错 → `EUNAVAILABLE`(503)，>1MiB → `EINVALID`(400)。 */
+  exportConfig(snapshot: HttpExportSnapshot): ConfigExportView;
+  /** P4-C：备份列表（裸数组、倒序、≤200）。 */
+  backups(list: readonly ConfigBackupInfo[]): BackupViewItem[];
+  /** P4-C：单个备份的原样字节；名单外/穿越/非普通文件/过大 → `EINVALID`，读失败 → `EUNAVAILABLE`。 */
+  backupFile(input: { name: unknown; list: readonly ConfigBackupInfo[] }): BackupFileView;
+}
+
 export interface HttpConsoleDeps {
-  /** T2 服务（只读用途：磁盘快照摘要；config 用不到，故不暴露——F6 删除死接口）。 */
+  /**
+   * T2 服务（只读用途：磁盘快照摘要）。
+   * P4-B：`raw`/`text` 为**可选**追加（老假 deps 只给 digest/invalid/exists 仍编译）。
+   * P4-C：`listBackups?` 缺省 → 备份两条路由 503（既有假 deps 不受影响）。
+   */
   readonly settings: {
-    snapshot(): Pick<SettingsSnapshot, 'digest' | 'invalid' | 'exists'>;
+    snapshot(): Pick<SettingsSnapshot, 'digest' | 'invalid' | 'exists'>
+      & Partial<Pick<SettingsSnapshot, 'text' | 'raw'>>;
+    listBackups?(): ConfigBackupInfo[];
   };
   /** T3 LLM 设置门面（view/save/test）。 */
   readonly llm: LlmSettings;
@@ -37,6 +74,10 @@ export interface HttpConsoleDeps {
    * P3：重建进度/历史（只读）。**可选**：缺省时 `/api/index/rebuild/{status,history}` 返回 503 `EUNAVAILABLE`。
    */
   readonly rebuildMonitor?: HttpRebuildMonitor;
+  /**
+   * P4：日志（只读：缓冲视图 + 托盘日志文件尾部）。**可选**：缺省时 `GET /api/logs` 返回 503 `EUNAVAILABLE`。
+   */
+  readonly logs?: HttpLogs;
   /** `<dataDir>` 绝对路径（overview 展示 + 路径入口）。 */
   readonly dataDir: string;
   /** `startService` 入口时刻（overview.uptimeMs 用；不是进程 uptime）。 */

@@ -2,6 +2,7 @@
  * 控制台级路由 + 页面/静态分发（T5 §1.6/§4）。
  *
  *   GET  /api/settings/overview   （`?probe=1` 才探测 OpenViking）
+ *   GET  /api/logs                （P4：`source=buffer` 缺省 = 进程内日志缓冲；`source=file&name=` = 托盘日志尾部）
  *   GET  /api/sessions            （恒返回 supported:false，不假装有数据）
  *   POST /api/shutdown            （先写 202，再在响应 flush 后优雅退出）
  *   GET|HEAD /、/settings、/sessions、/<asset>   （`web/` 目录服务）
@@ -163,6 +164,33 @@ export async function handleConsoleRequest(
         setImmediate(() => scheduleShutdown(shutdown, options.console?.log));
       });
       sendJson(res, 202, { ok: true, closing: true });
+      return true;
+    }
+
+    if (pathname === '/api/logs') {
+      if (!isReadMethod(method)) {
+        sendApiMethodNotAllowed(res, 'GET');
+        return true;
+      }
+      const logs = options.console?.logs;
+      if (logs === undefined) {
+        sendApiError(res, 503, 'EUNAVAILABLE', CONSOLE_UNAVAILABLE_MESSAGE);
+        return true;
+      }
+      const source = url.searchParams.get('source');
+      if (source !== null && source !== 'buffer' && source !== 'file') {
+        sendApiError(res, 400, 'EINVALID', '日志来源不支持：source 只能是 buffer 或 file。', [
+          { path: 'source', message: 'source 只能是 buffer 或 file' },
+        ]);
+        return true;
+      }
+      const limit = url.searchParams.get('limit');
+      if (source === 'file') {
+        // 非法 name（缺省/非白名单/含路径）由门面抛 `SettingsError{EINVALID}` → 外层 catch 映射 400。
+        sendJson(res, 200, logs.fileLog({ name: url.searchParams.get('name'), limit }));
+        return true;
+      }
+      sendJson(res, 200, logs.logs({ limit }));
       return true;
     }
 
