@@ -44,6 +44,17 @@ export function redactUrlUserinfo(value: string): string {
   return parsed.toString();
 }
 
+/**
+ * 任意文本里的 URL userinfo 脱敏（`//u:p@h` → `//***@h`），**全局替换**。
+ *
+ * 与 `redactUrlUserinfo` 的分工：后者按 URL 解析（保留 host/path、只用于单个字段值）；
+ * 本函数用于**错误摘要/日志**这类自由文本（里面可能夹着半截 URL），无法解析也必须脱敏。
+ * 单点定义（P3 审查 F7）：`settings/sources.ts` 与 `settings/rebuild-monitor.ts` 都复用它。
+ */
+export function redactTextUserinfo(value: string): string {
+  return value.replace(/\/\/[^/\s@]+@/g, '//***@');
+}
+
 /** 值脱敏：敏感 → '***'；字符串 URL → userinfo 脱敏；其余原样（对象/数组整体替换为占位描述）。 */
 function redactValue(path: string, value: unknown): unknown {
   if (isSensitivePath(path)) return '***';

@@ -12,6 +12,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SettingsError } from '../settings/errors.js';
 import type { LlmSettingsSaveInput } from '../settings/llm.js';
+import { clampHistoryLimit } from '../settings/rebuild-monitor.js';
 import type { SourcesSaveInput, SourcesTestInput } from '../settings/sources.js';
 import {
   CONSOLE_UNAVAILABLE_MESSAGE,
@@ -77,6 +78,8 @@ const SETTINGS_PATHS: ReadonlySet<string> = new Set([
   '/api/settings/openviking-memory',
   '/api/settings/openviking-memory/restore',
   '/api/index/rebuild',
+  '/api/index/rebuild/status',
+  '/api/index/rebuild/history',
 ]);
 
 function methodOf(req: IncomingMessage): string {
@@ -366,7 +369,50 @@ async function handleMemoryRestore(
 }
 
 /**
- * 7 条 settings/index 路由 + 2 条记忆查询路由（共 9 条）。
+ * P3-R10/R11：两条**只读**重建可观测路由（无需 CSRF，与 `/api/settings/overview` 同口径）。
+ *
+ * - `GET/HEAD /api/index/rebuild/status` → 200 `RebuildStatusView`（正常为纯内存快照；依赖实现若抛错，
+ *   由 `sendApiErrorFrom` 映射 500 `EINTERNAL` 固定文案，见 A14 —— 不是"永不 500"）；
+ * - `GET/HEAD /api/index/rebuild/history?limit=` → 200 `RebuildHistoryView`（`limit` 钳位到 1..50，缺省 20；
+ *   钳位不报错）；历史文件坏/不可读只体现为 `warnings`，仍是 200。
+ *
+ * 依赖未装配（`console` 或 `rebuildMonitor` 缺省）→ 503 `EUNAVAILABLE`；方法不符 → 405 + `allow: GET`。
+ */
+async function handleRebuildStatus(
+  options: HttpServerOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<true> {
+  if (!isReadMethod(methodOf(req))) {
+    sendApiMethodNotAllowed(res, 'GET');
+    return true;
+  }
+  const monitor = options.console?.rebuildMonitor;
+  if (monitor === undefined) return unavailable(res);
+  sendJson(res, 200, monitor.status());
+  return true;
+}
+
+async function handleRebuildHistory(
+  options: HttpServerOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<true> {
+  if (!isReadMethod(methodOf(req))) {
+    sendApiMethodNotAllowed(res, 'GET');
+    return true;
+  }
+  const monitor = options.console?.rebuildMonitor;
+  if (monitor === undefined) return unavailable(res);
+  // 路由层先钳位（`clampHistoryLimit` 是门面的同一实现），门面再兜一次（防御）。
+  const raw = url.searchParams.get('limit');
+  sendJson(res, 200, monitor.history({ limit: raw === null ? undefined : clampHistoryLimit(raw) }));
+  return true;
+}
+
+/**
+ * 7 条 settings/index 路由 + 2 条记忆查询 + 2 条重建只读路由（共 11 条）。
  * 返回 true = 已写响应；false = 不归我管（调用方继续走下一条）。
  */
 export async function handleSettingsApi(
@@ -391,6 +437,10 @@ export async function handleSettingsApi(
         return await handleMemory(options, req, res);
       case '/api/settings/openviking-memory/restore':
         return await handleMemoryRestore(options, req, res);
+      case '/api/index/rebuild/status':
+        return await handleRebuildStatus(options, req, res);
+      case '/api/index/rebuild/history':
+        return await handleRebuildHistory(options, req, res, url);
       default:
         return await handleRebuild(options, req, res);
     }

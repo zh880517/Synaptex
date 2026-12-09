@@ -20,8 +20,15 @@ export type {
   AssembleInput,
   DisposableAnswer,
   OpenVikingMemoryInjection,
+  RebuildMonitorInjection,
   ServiceHandle,
   StartServiceOptions,
 } from './service.js';
 export type { OpenVikingMemory, OpenVikingMemoryView } from '../settings/openviking-memory.js';
+export type {
+  RebuildHistoryEntry,
+  RebuildHistoryView,
+  RebuildMonitor,
+  RebuildStatusView,
+} from '../settings/rebuild-monitor.js';
 export { waitForShutdownSignals } from './signals.js';

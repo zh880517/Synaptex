@@ -160,6 +160,25 @@
     </div>
     <p class="syn-hint">重建索引为同步执行：首次可能需要 1–2 分钟，页面等待上限 180s。重复点击会得到“重建进行中”。</p>
     <p id="sources-result" class="syn-hint" hidden></p>
+
+    <h3>重建进度</h3>
+    <div id="rebuild-status" data-section="rebuild-status">
+      <dl id="rebuild-kv" class="syn-kv"></dl>
+      <p id="rebuild-status-text" class="syn-hint">未在重建。</p>
+      <ul id="rebuild-status-errors" class="syn-flash" hidden></ul>
+      <p class="syn-hint">重建为同步执行：本区块每秒轮询一次状态，本次 POST 返回后进入 succeeded / failed 即停止（在跑期间读到上一次的终态不会停）。历史记录保留最近 50 次。</p>
+    </div>
+
+    <h3>重建历史</h3>
+    <div id="rebuild-history" data-section="rebuild-history">
+      <p class="syn-hint">本表最多显示最近 20 条（服务端保留最近 50 次），完成时间按本地时区显示。</p>
+      <ul id="rebuild-history-warnings" class="syn-flash" hidden></ul>
+      <table class="syn-table">
+        <thead><tr><th>完成时间</th><th>耗时</th><th>结果</th><th>范围</th><th>文档（total / indexed / skipped / failed）</th><th>失败摘要</th></tr></thead>
+        <tbody id="rebuild-history-rows"></tbody>
+      </table>
+      <p id="rebuild-history-empty" class="syn-hint">暂无重建记录。</p>
+    </div>
   </section>
 
   <!-- 区块 4：记忆查询开关（OpenViking） -->

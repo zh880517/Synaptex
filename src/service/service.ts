@@ -29,6 +29,8 @@ import { createDpapiSecretStore, type SecretStore } from '../settings/llm-secret
 import { createSettingsService } from '../settings/service.js';
 import { createOpenVikingMemory } from '../settings/openviking-memory.js';
 import type { OpenVikingMemory } from '../settings/openviking-memory.js';
+import { createRebuildMonitor } from '../settings/rebuild-monitor.js';
+import type { RebuildMonitor } from '../settings/rebuild-monitor.js';
 import type { FileOps, TimerApi } from '../settings/types.js';
 import { createSlot } from '../settings/hot-apply.js';
 import type { HotApplyComponents } from '../settings/hot-apply.js';
@@ -87,6 +89,20 @@ export interface StartServiceOptions {
    * 构造期**零 IO**（路径与环境都在 `view()`/`apply()` 时求值），注入项只服务测试/宿主。
    */
   openvikingMemory?: OpenVikingMemoryInjection;
+  /**
+   * P3：重建进度/历史记录器的注入项（历史文件路径 / fs / 时钟 / 上限）。
+   * 缺省：`<dataDir>/index-history.json` + node fs + 系统时钟 + 50 条；构造期零 IO。
+   */
+  rebuildMonitor?: RebuildMonitorInjection;
+}
+
+/** `StartServiceOptions.rebuildMonitor` 的形状（`dataDir` 由服务提供，这里只给可选覆盖）。 */
+export interface RebuildMonitorInjection {
+  historyPath?: string;
+  fs?: FileOps;
+  timers?: TimerApi;
+  now?: () => number;
+  maxEntries?: number;
 }
 
 /** `StartServiceOptions.openvikingMemory` 的形状（门面依赖的可注入子集，不含 `log`）。 */
@@ -119,6 +135,8 @@ export interface ServiceHandle {
   readonly sources: SourcesSettings;
   /** P2 记忆查询开关门面（`/api/settings/openviking-memory*` 直接用；GET/apply/restore）。 */
   readonly openvikingMemory: OpenVikingMemory;
+  /** P3 重建进度/历史（`GET /api/index/rebuild/{status,history}` 直接用；宿主也可只读轮询）。 */
+  readonly rebuildMonitor: RebuildMonitor;
   /** `<dataDir>/index.db` 的懒打开句柄（**只读视图**用；重建经 `sources.rebuild()`）。 */
   readonly index: IndexStoreHandle;
   /** HTTP → answer/DSH → index → memoryTools → 锁；幂等（缓存同一 Promise），不抛。 */
@@ -276,6 +294,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   let llmSettings: LlmSettings | undefined;
   let sourcesSettings: SourcesSettings | undefined;
   let openvikingMemory: OpenVikingMemory | undefined;
+  let rebuildMonitor: RebuildMonitor | undefined;
   /** close() 时撤销 env 里的密钥注入。 */
   let clearInjectedKey: (() => void) | undefined;
 
@@ -439,10 +458,19 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       companion,
       log: info,
     });
+    // P3（重建进度/历史）：构造期零 IO（只做 dataDir/historyPath 的路径守卫），
+    // 必须建在 sourcesSettings 之前——它是重建门面的依赖。
+    rebuildMonitor = createRebuildMonitor({
+      dataDir: dir,
+      ...(options.rebuildMonitor ?? {}),
+      log: info,
+      error,
+    });
     sourcesSettings = createSourcesSettings({
       settings,
       index,
       sectionsActive: () => components.current().sectionsBound,
+      rebuildMonitor,
       log: info,
       error,
     });
@@ -461,6 +489,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       llm: llmSettings,
       sources: sourcesSettings,
       openvikingMemory,
+      rebuildMonitor,
       dataDir: dir,
       startedAt,
       shutdown: () => {
@@ -517,6 +546,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       llm: llmSettings,
       sources: sourcesSettings,
       openvikingMemory,
+      rebuildMonitor,
       index,
       close,
     };

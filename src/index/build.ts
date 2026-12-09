@@ -206,6 +206,11 @@ export interface RebuildSourcesOptions {
   onSourceDone?: (outcome: RebuildSourceOutcome) => void;
   onSourceFailed?: (source: KbSourceConfig, error: unknown) => void;
   onProgress?: (progress: RebuildProgress) => void;
+  /**
+   * P3：**真正执行 prune 之前**触发一次（失败/局部重建走 `skipped-*` 分支时不触发）。
+   * 回调异常由 `safeCall` 吞掉，不影响构建结果。
+   */
+  onPruneStart?: () => void;
 }
 
 /**
@@ -320,6 +325,8 @@ export async function rebuildIndexForSources(options: RebuildSourcesOptions): Pr
     prune = 'skipped-failures';
   } else {
     try {
+      // P3：真实 prune 前的观测点（`safeCall` 保证回调抛错不影响构建）。
+      safeCall(options.onPruneStart);
       prunedDocuments = store.deleteSourcesNotIn(sources.map((source) => source.id));
       prune = 'done';
     } catch (error) {

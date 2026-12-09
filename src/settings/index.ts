@@ -47,7 +47,15 @@ export type { ConfigBackupInfo } from './config-store.js';
 
 export { findSecretFields, mergeDocument, readConfigSnapshot, validateDocument } from './validate.js';
 
-export { DIFF_MAX_ENTRIES, SENSITIVE_KEY, diffDocuments, formatDiffLine, isSensitivePath, redactUrlUserinfo } from './diff.js';
+export {
+  DIFF_MAX_ENTRIES,
+  SENSITIVE_KEY,
+  diffDocuments,
+  formatDiffLine,
+  isSensitivePath,
+  redactTextUserinfo,
+  redactUrlUserinfo,
+} from './diff.js';
 
 export { drainWithTimeout } from './drain.js';
 export type { DrainOptions, DrainResult } from './drain.js';
@@ -214,3 +222,30 @@ export type {
   QueryKnobName,
   ReadonlyKnobName,
 } from './openviking-memory.js';
+
+// ---- P3: 索引重建进度与历史（Phase 2） ----
+export {
+  REBUILD_ERROR_CHARS,
+  REBUILD_ERROR_MAX,
+  REBUILD_HISTORY_FILE_NAME,
+  REBUILD_HISTORY_MAX_ENTRIES,
+  REBUILD_HISTORY_VIEW_LIMIT_DEFAULT,
+  REBUILD_HISTORY_VIEW_LIMIT_MAX,
+  REBUILD_SOURCE_ID_CHARS,
+  clampHistoryLimit,
+  createRebuildMonitor,
+} from './rebuild-monitor.js';
+export type {
+  RebuildBeginInput,
+  RebuildHistoryEntry,
+  RebuildHistoryView,
+  RebuildMonitor,
+  RebuildMonitorDeps,
+  RebuildMonitorHistoryOptions,
+  RebuildPhase,
+  RebuildRun,
+  RebuildRunOutcome,
+  RebuildState,
+  RebuildStatusView,
+  RebuildTotals,
+} from './rebuild-monitor.js';

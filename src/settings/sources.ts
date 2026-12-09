@@ -19,12 +19,13 @@
 import type { AppConfig, KbSourceConfig } from '../types.js';
 import { resolveDefaultProject, resolveSources } from '../config.js';
 import { rebuildIndexForSources } from '../index/build.js';
-import type { RebuildProgress, RebuildSourcesResult } from '../index/build.js';
+import type { RebuildProgress, RebuildSourceOutcome, RebuildSourcesResult } from '../index/build.js';
 import type { IndexStore } from '../index/store.js';
 import { probeOpenVikingSource } from '../kb/openviking.js';
 import type { OpenVikingProbeResult } from '../kb/openviking.js';
-import { redactUrlUserinfo } from './diff.js';
+import { redactTextUserinfo, redactUrlUserinfo } from './diff.js';
 import { SettingsError, toSettingsError } from './errors.js';
+import type { RebuildMonitor, RebuildRun } from './rebuild-monitor.js';
 import { checkBaseUrl, endpointKey, projectChoices, requireTextField, validateSourceList } from './sources-validate.js';
 import type { ApplySettingsResult, FieldError, SettingsPatch } from './types.js';
 
@@ -175,6 +176,8 @@ export interface SourcesSettingsDeps {
   }) => Promise<OpenVikingProbeResult>;
   /** 缺省 `Date.now`。 */
   now?: () => number;
+  /** P3：重建进度/历史记录器；缺省 = 不记录（行为与 P2 完全一致）。 */
+  rebuildMonitor?: RebuildMonitor;
   log?: (line: string) => void;
   error?: (line: string) => void;
 }
@@ -194,11 +197,6 @@ const MAX_TEST_TIMEOUT_MS = 60_000;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** 文本脱敏：URL userinfo → `//***@host`（错误/视图里绝不回显凭据）。 */
-function sanitizeText(text: string): string {
-  return text.replace(/\/\/[^/\s@]+@/g, '//***@');
 }
 
 function invalid(message: string, fields: readonly FieldError[]): SettingsError {
@@ -290,7 +288,7 @@ function indexShapeChanged(previous: AppConfig, next: AppConfig): boolean {
 
 /** 索引库错误 → 可读中文（跨进程并发时 SQLite 会 busy_timeout 5s 后抛 SQLITE_BUSY）。 */
 function describeIndexError(error: unknown): string {
-  const message = sanitizeText(messageOf(error));
+  const message = redactTextUserinfo(messageOf(error));
   if (/SQLITE_BUSY|database is locked/i.test(message)) {
     return '索引数据库被其它进程占用（SQLITE_BUSY）。请稍后重试；重建期间不要并行触发索引重建（管理页「重建索引」或内部 `node dist/src/cli.js index`）。';
   }
@@ -435,7 +433,7 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
     try {
       resolved = resolveSources(config);
     } catch (error) {
-      warnings.push(`配置无效：${sanitizeText(messageOf(error))}`);
+      warnings.push(`配置无效：${redactTextUserinfo(messageOf(error))}`);
       resolved = displayFallbackSources(config);
     }
 
@@ -445,7 +443,7 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
       if (derived.warning !== undefined) warnings.push(derived.warning);
       defaultProject = derived.project;
     } catch (error) {
-      warnings.push(`defaultProject 无效：${sanitizeText(messageOf(error))}`);
+      warnings.push(`defaultProject 无效：${redactTextUserinfo(messageOf(error))}`);
     }
 
     if (mode === 'multi') {
@@ -460,7 +458,7 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
       // `current()` 会打开 index.db：库损坏时构造抛错（审查 F4 实测），视图必须降级而不是 500。
       store = index.current();
     } catch (error) {
-      warnings.push(`索引状态不可读：${sanitizeText(messageOf(error))}`);
+      warnings.push(`索引状态不可读：${redactTextUserinfo(messageOf(error))}`);
       store = undefined;
     }
     if (store !== undefined) {
@@ -469,7 +467,7 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
         rows = store.countsBySource();
         built = true;
       } catch (error) {
-        warnings.push(`索引状态不可读：${sanitizeText(messageOf(error))}`);
+        warnings.push(`索引状态不可读：${redactTextUserinfo(messageOf(error))}`);
       }
     }
 
@@ -664,7 +662,7 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
       kbUri,
       kbReachable: result.kbReachable,
       ...(result.health === undefined ? {} : { health: result.health }),
-      ...(result.error === undefined ? {} : { error: sanitizeText(result.error) }),
+      ...(result.error === undefined ? {} : { error: redactTextUserinfo(result.error) }),
     };
   };
 
@@ -693,7 +691,19 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
     }
     rebuildInFlight = true;
     const started = now();
+    // P3：监控是旁路观测——`run` 缺省时下面的 options 与 P2 逐键一致（行为守恒）。
+    const targetCount = sourceId === undefined ? enabled.length : 1;
+    // P3（审查 F6）：`begin` 必须在 `try` 的**第一行**——注入的 monitor 若抛错，也要经 catch/finally
+    // 释放互斥，否则一次异常会让进程内后续所有 `rebuild()` 永久 EBUSY。
+    let run: RebuildRun | undefined;
     try {
+      run = deps.rebuildMonitor?.begin({
+        startedAtMs: started,
+        sourceId: sourceId ?? null,
+        sourceCount: targetCount,
+      });
+      // 闭包里用 `const` 快照（`let run` 在回调里不被 TS 收窄）。
+      const monitorRun = run;
       let hadStore: boolean;
       try {
         hadStore = index.current() !== undefined;
@@ -722,10 +732,34 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
           ...(sourceId === undefined ? {} : { only: [sourceId] }),
           prune: sourceId === undefined,
           onSingleFailure: 'record',
-          ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+          ...(monitorRun === undefined
+            ? {}
+            : {
+              onSourceStart: (source: KbSourceConfig) => {
+                monitorRun.sourceStart(source.id);
+              },
+              onSourceDone: (outcome: RebuildSourceOutcome) => {
+                monitorRun.sourceDone(outcome);
+              },
+              onSourceFailed: (source: KbSourceConfig, error: unknown) => {
+                monitorRun.sourceFailed(source.id, error);
+              },
+              onPruneStart: () => {
+                monitorRun.pruning();
+              },
+            }),
+          // 监控先更新，再交用户回调（用户回调抛错由 build 的 `safeCall` 吞掉）。
+          ...(options.onProgress === undefined && monitorRun === undefined
+            ? {}
+            : {
+              onProgress: (progress: RebuildProgress) => {
+                monitorRun?.progress(progress);
+                options.onProgress?.(progress);
+              },
+            }),
         });
       } catch (error) {
-        safeError(`[settings] sources rebuild failed: ${sanitizeText(messageOf(error))}`);
+        safeError(`[settings] sources rebuild failed: ${redactTextUserinfo(messageOf(error))}`);
         throw new SourcesRebuildError(`索引重建失败：${describeIndexError(error)}`, {
           code: 'EINDEX',
           cause: error,
@@ -737,7 +771,21 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
         `[settings] sources rebuild ok=${String(result.ok)} prune=${result.prune}`
           + ` sources=${String(result.enabledCount)} elapsedMs=${elapsedMs}`,
       );
+      // P3（审查 F6）：监控回调异常**不得**把成功变成失败（R2 双保险）——本地吞掉，只记一行日志。
+      try {
+        run?.succeed(result, elapsedMs);
+      } catch (monitorError) {
+        safeError(`[settings] rebuild monitor failed: ${redactTextUserinfo(messageOf(monitorError))}`);
+      }
       return { ...result, created: !hadStore, elapsedMs, sectionsVisible };
+    } catch (error) {
+      // 监控失败路径：只记录，绝不吞/改原异常（`fail` 抛错也不得替换原始 error）。
+      try {
+        run?.fail(error, Math.max(0, now() - started));
+      } catch (monitorError) {
+        safeError(`[settings] rebuild monitor failed: ${redactTextUserinfo(messageOf(monitorError))}`);
+      }
+      throw error;
     } finally {
       rebuildInFlight = false;
     }
