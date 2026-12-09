@@ -448,6 +448,11 @@ DSH 只允许输出一个 JSON 对象：
 | `GET/PUT /api/settings/sources` | 视图 / `SourcesSaveInput` | 源视图 / 保存并热应用（§16.5/§17.3） |
 | `POST /api/settings/sources/test` | `{source}\|{sourceId}` | `{ok,latencyMs,baseUrl,kbUri,kbReachable,error?}`；连不上也是 200 |
 | `POST /api/index/rebuild` | `{sourceId?}` | 重建结果（同步；409 `EBUSY` / 500 `EINDEX`） |
+| `GET/HEAD /api/index/rebuild/status` | — | **P3**：重建进度快照 `RebuildStatusView`（纯内存；§22.4） |
+| `GET/HEAD /api/index/rebuild/history` | `?limit=`（缺省 20，钳位 1..50） | **P3**：重建历史 `RebuildHistoryView`（只读文件；§22.3/§22.4） |
+| `GET/HEAD /api/settings/openviking-memory` | — | **P2**：记忆查询开关视图（文件层解析值；§21.4） |
+| `POST /api/settings/openviking-memory` | `{queryAccess:'on'\|'off', expectedDigest?}` | **P2**：写 `plugin.dsh` 四键（备份+原子写+回读校验） |
+| `POST /api/settings/openviking-memory/restore` | `{name\|backup, expectedDigest?}` | **P2**：整文件回备份（采集守卫，§21.3） |
 | `GET /api/sessions` | — | `{supported:false, reason:'coming in Phase 3', items:[]}` |
 | `POST /api/shutdown` | 空体 / `{}` | 202 `{ok:true, closing:true}`（先写响应，再在 flush 后优雅退出） |
 | `POST /mcp` | JSON-RPC 2.0（`Content-Type: application/json`；`Accept` 需含 `application/json` + `text/event-stream`） | MCP Streamable HTTP：`200` + JSON-RPC result/error（无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404（§18） |
@@ -488,6 +493,7 @@ src/
 │  ├─ drain.ts            #   带超时的等待/释放
 │  ├─ hot-apply.ts        #   通用热应用事务引擎（build→beforeSwap→swap→dispose）
 │  ├─ openviking-memory.ts #  P2：ovcli.conf 的 plugin.dsh 记忆查询开关（视图/写事务/恢复，§21）
+│  ├─ rebuild-monitor.ts  #   P3：索引重建进度/历史（状态机 + index-history.json，§22）
 │  ├─ service.ts          #   createSettingsService（唯一配置所有者；T3/T4 复用）
 │  └─ index.ts            #   稳定导出面
 ├─ types.ts               # 对外类型与接口
@@ -823,9 +829,9 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 ## 13. 打包与安装
 
 * 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
-* 包体积：`npm pack` 实测 **156 项 / 303496 B**（P2 收口，2026-12-09；P2 新增 `dist/src/settings/openviking-memory.js` 及其 sourcemap 共 2 项，`web/**` 与 README/CHANGELOG 回填带来字节增长）。历史：T9 收口 154 项 / 278798 B、T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
+* 包体积：`npm pack` 实测 **158 项 / ≈321327 B**（P3 收口 + 返修 F1–F8，2026-12-09；P3 新增 `dist/src/settings/rebuild-monitor.js` 及其 sourcemap 共 2 项，页面/文档回填与返修的页面/文档改动带来字节增长）。字节数写 `≈` 是刻意的：`size` 是 tar.gz 压缩后体积，**改文档里这个数字本身就会改变压缩字节**（实测跳 ±1 B），精确值以 `npm pack --dry-run --json` 的 `size` 为准。上一收口：P2 收口 156 项 / 303496 B（P2 新增 `dist/src/settings/openviking-memory.js` 及其 sourcemap 共 2 项，`web/**` 与 README/CHANGELOG 回填带来字节增长）。历史：T9 收口 154 项 / 278798 B、T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
 * 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`；发布形态由部署方按发布流程安装 tgz（本仓库不执行全局安装）。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 对应章节。
-* **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 156 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
+* **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 158 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
 * 安装冒烟（T7 起，CI）：干净目录安装 tgz → 断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、**无** `node_modules/.bin/synaptex` → 启动服务入口 → 轮询 `/health` 200 → SIGTERM 后退出码 0 → 端口可重绑。本地等价验证由 `tests/server-entry.test.ts` 覆盖（真实 spawn 服务入口 + `/health` 200）。
 * **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查脚本见 §14.4。
 
@@ -1254,7 +1260,7 @@ preflight（sources-validate）→ patch
 ### 19.2 包面
 
 * `package.json` 删 `bin`、`scripts.check`、`scripts.start`；保留 `build`/`test`/`serve`/`search`/`index`/`probe:cli`/`release:check`/`prepublishOnly`。
-* `files` 白名单未动；`npm pack` 清单 **156 项 / 303496 B**（2026-12-09 P2 收口实测；T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
+* `files` 白名单未动；`npm pack` 清单 **158 项 / ≈321327 B**（2026-12-09 P3 收口实测；P2 收口 156 项 / 303496 B、T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B），含 `dist/src/server/main.js` 与 `dist/src/cli.js`、无 `.bin/`、无 `tray-host/`。
 * `scripts/release.mjs` 的 12 项检查不变（`dist/src/cli.js` 仍要求存在，与 `bin` 无关）；`scripts/cli-probe.mjs` 不变（3 条探针全走内部 `search`）——由 `tests/package-surface.test.ts` 与 CI 负断言双重锁定。
 
 ### 19.3 门禁耦合
@@ -1326,7 +1332,7 @@ wscript.exe tray-host\synaptex-tray.vbs
 | T8-L2 | CI 不执行托盘；图标/点击/气泡/多显示器/DPI/专注助手需手工验收 | 自动化只覆盖静态契约与解析；`tray-host/README.md` 给 7 条手工清单 |
 | T8-L3 | 无自定义图标（`SystemIcons.Application`） | 零二进制；后续可换 `.ico`。**T9 裁决：不做，记残余**（换图标需引入二进制资源与打包决策，收益不抵收口风险） |
 | T8-L4 | 日志不轮转（`service.err.log` 承载访问日志，长会话可达 MB 级） | 每次启动截断。**T9 裁决：不做，记残余**（轮转策略与保留期需产品口径，D-T8-7 仍未定；当前长会话可接受） |
-| T8-L5 | `tray-host/` 不在 npm 包内 | **T9 定稿（R-61）：不随 npm 包发布**，随仓库使用；`npm pack` 156 项中 0 个 `tray-host/` 文件（§13/§20 开头） |
+| T8-L5 | `tray-host/` 不在 npm 包内 | **T9 定稿（R-61）：不随 npm 包发布**，随仓库使用；`npm pack` 158 项中 0 个 `tray-host/` 文件（§13/§20 开头） |
 | T8-L6 | attach 模式不重启外部服务 | 外部服务不可达只告警；用户需自行处理（不误杀） |
 | T8-L7 | 多用户/终端服务会话下 `Global\` 命名对象的可见性未验证 | 当前定位单用户桌面；D-T8-4 明确不降级 `Local\` |
 
@@ -1414,3 +1420,90 @@ digest 乐观锁（`ECONFLICT`）→ 按真值表取目标四键 → 深拷贝�
 3. **插件探测只认默认 DSH 根**（`~/.dsh`；可注入 `dshHome` 供测试/宿主），不读 `DSH_HOME`（内嵌 boot 会覆写该变量）。
 4. **视图不是运行期真值**：env 与工作区 `.openviking/config.json` 可在文件层之上覆盖（尤其 `autoRecall`）。
 5. **`off` 会连带隐藏 OpenViking 的 skills**（插件既定行为），页面与本文均已写明。
+
+## 22. P3 索引重建进度/历史（2026-12-09）
+
+重建仍是**同步**的 `POST /api/index/rebuild`（语义/响应/状态码不变）。P3 只加一条**旁路观测**：进程内状态机 +
+一份派生历史文件 + 两条只读 GET + 管理页 1s 轮询。方案与裁决见 `.tmp/m2/reports/p3-plan.md`（D1–D7 全部采纳）。
+测试：`tests/rebuild-monitor.test.ts`（49）+ `tests/rebuild-monitor-api.test.ts`（20）+
+`tests/rebuild-monitor-service.test.ts`（10）+ `tests/rebuild-monitor-page.test.ts`（16）= **95**（开发）；
+另有独立测试 `tests/rebuild-monitor-independent.test.ts`（**6**，真实 HTTP/monitor/坏历史 + `node:vm` 真跑轮询调度与变异自检），
+P3 合计 **101**，全量 **1251 例 / 88 文件**。
+
+### 22.1 模块与职责
+
+| 文件 | 职责 | 禁止 |
+| :--- | :--- | :--- |
+| `src/settings/rebuild-monitor.ts` | 状态机（`begin/sourceStart/progress/sourceDone/sourceFailed/pruning/succeed/fail`）、`status()` 纯内存快照、`history(limit)` 读文件、`<dataDir>/index-history.json` 的读写与脱敏、`clampHistoryLimit` | 读 `index.db`；改重建结果/抛异常阻断重建；构造期读盘；写栈/请求头/配置值 |
+| `src/index/build.ts`（+7） | 可选 `onPruneStart?`：**真实 prune 之前** `safeCall` 一次（`skipped-failures`/`skipped-requested` 不触发） | 改既有 `onProgress`/`onSource*` 语义 |
+| `src/settings/sources.ts`（+63/−15） | 可选 `rebuildMonitor`；`rebuild()` 在「拿到互斥 → 开库 → rebuild → 收尾」之间驱动状态机；`onProgress` 先 monitor 后用户回调 | `EBUSY`/参数错误进状态机；改 POST 响应 |
+| `src/server/routes-settings.ts` | 两条只读 `GET/HEAD`（`limit` 钳位；无需 CSRF）+ 405/503/500 映射 | 写接口语义；二次拼装响应 |
+| `src/server/console-types.ts` | 可选窄接口 `HttpRebuildMonitor { status(); history(options?) }` | 把 `begin` 暴露给 HTTP 层 |
+| `src/service/service.ts` | 构造 `createRebuildMonitor({ dataDir, ...注入 })` 并注入 sources 门面与 consoleDeps，暴露 `ServiceHandle.rebuildMonitor` | 启动时读历史文件 |
+| `web/settings.html` / `web/console.js` | `#sources` 内两个小节（`#rebuild-status` / `#rebuild-history`）+ 1s 轮询 + 终态停止 | 假数据行；`innerHTML`/Storage/`console.*` |
+
+### 22.2 状态机、phase 与并发
+
+```
+idle ──begin()──► running(phase=starting) ──sourceStart()──► running(building)
+                        ▲                                        │ progress()/sourceDone()/sourceFailed()
+                        │                                        ▼
+                    (下一次 begin 重置)                    running(pruning) ──(真实 prune 前)
+                                                                 │
+                                          succeed(ok:true) ──► succeeded/finished   ok=true
+                                          succeed(ok:false) ─► failed/finished      ok=false（partial）
+                                          fail(err) ─────────► failed/failed        ok=null
+```
+
+* `phase ∈ {idle, starting, building, pruning, finished, failed}`；`state ∈ {idle, running, succeeded, failed}`。
+* `status()` 返回**深拷贝**：`startedAt/finishedAt`（ISO）、`elapsedMs`（running 现算 `now-startedAt`；完成后用 `sources.rebuild()` 的同一值）、
+  `sourceId/sourceCount/currentSource`、`progress {done,total,uri}`、`totals`（完成 source 的权威计数 + 当前 source 实时计数）、`errors`（≤3）。
+* **并发**：`begin` 只在 `sources.rebuild()` **拿到互斥之后**调用；第二次请求在拿到互斥之前就 `EBUSY` → **不进状态机、不写历史**，
+  页面看到的仍是第一次的 `running`。`running` 中再次 `begin`（正常不可达）返回**惰性 run**（全 no-op）+ 一行 error 日志。
+* **永不抛**：所有 `run.*` 内部 try/catch（含日志通道），监控异常绝不影响重建结果。
+  调用侧还有一层双保险（P3 返修 F6）：`sources.rebuild()` 把 `begin()` 放在 `try` 的**第一行**（注入的 monitor 抛错也走
+  `catch/finally` 释放互斥，不会永久 `EBUSY`），并给 `succeed`/`fail` 各包一层本地 `try/catch`（只记一行日志、
+  绝不把成功改写成 `failed`，也不替换原始 error）。
+* `succeed` 用 `result.totals` **覆盖**实时累计（权威值）；`fail` 保留实时累计。
+
+### 22.3 历史文件 `<dataDir>/index-history.json`
+
+* 格式 `{ "version": 1, "entries": [ … ] }`（`serializeConfig`：2 空格 + 尾换行）；**新在前**、上限 **50** 条（`maxEntries` 可注入）、
+  **不备份**（派生数据）；`historyPath` 必须严格位于 `dataDir` 下（否则构造期 `EINVALID`）。
+* 单条：`startedAt/finishedAt/elapsedMs/outcome(ok|partial|failed)/sourceId/sourceCount/totals/prune(done|skipped-failures|skipped-requested|null)/prunedDocuments/errors`。
+* **写**：读旧 → `[新, …旧].slice(0,50)` → `writeConfigAtomic`；失败只记 `lastHistoryError` + 一行 `[rebuild] history write failed`，
+  **不抛**（best-effort，重建结果不受影响）；下次成功写清空。
+* **读**（`history(limit)`，只读零写）：缺失 → 空 + `storage.exists:false` + **无 warning**；不可读/坏 JSON/结构不符/版本不符 → 空 + warning（仍是 200）；
+  非法条目丢弃并计「跳过 N 条」；`finishedAt` 降序（稳定）；`limit` 钳位 1..50（缺省 20）。
+* **脱敏**：URL userinfo `//u:p@` → `//***@`（单点实现 `src/settings/diff.ts#redactTextUserinfo`，monitor 与 `sources.ts` 共用，P3 返修 F7）、
+  控制字符→空格、压缩空白、单条 ≤**300** 字符（超出加 `…`）、每条运行 ≤**5** 条、`sourceId` 截 **64**。
+  **不写**栈/请求头/配置值/文件内容。
+* **降级**：历史文件坏不影响重建与 `status`；`warnings` 里露 `历史写入失败：<errno>（重建结果不受影响）`。
+
+### 22.4 API 与页面
+
+| 方法与路径 | 成功 | 失败 |
+| :--- | :--- | :--- |
+| `GET/HEAD /api/index/rebuild/status` | 200 `RebuildStatusView`（12 键：`state/phase/ok/startedAt/finishedAt/elapsedMs/sourceId/sourceCount/currentSource/progress/totals/errors`） | 503 `EUNAVAILABLE`（依赖未装配）；405 + `allow: GET`；500 `EINTERNAL` 固定文案 |
+| `GET/HEAD /api/index/rebuild/history?limit=` | 200 `RebuildHistoryView`（`items/total/limit/warnings/storage{path,maxEntries,exists}`）；`limit` 不合法不报错（钳位） | 同上 |
+
+* 两条都是**只读**：不过 CSRF 守卫、无 CORS、`cache-control: no-store`、不触达 `sources.rebuild()`。
+* 页面（`#sources` 内）：`#rebuild-status` 显示 状态+phase / 当前 source / `done/total` / 文档四计数 / 耗时 / 错误摘要（idle「未在重建」）；
+  `#rebuild-history` **6 列**表格（完成时间（`toLocaleString` 本地时区）/耗时/结果/**范围**（`sourceId === null` → 「全部启用源（`sourceCount`）」，
+  否则「单源：id」）/文档/失败摘要（首条常显 + 其余 ≤5 条 `<details>` 折叠）），空态「暂无重建记录」，
+  上方注明「本表最多显示最近 20 条（服务端保留最近 50 次）」；`history.warnings`（坏历史/结构不符/跳过条目/上次写失败）
+  渲染在 `#rebuild-history-warnings`，读取失败时清空旧行并显示「历史不可用：…」（不拿旧数据冒充当前）。
+* **轮询**：点击「重建索引」后立即开始 **1000ms** 递归 `setTimeout` 轮询（请求不重叠）；**`POST` 在飞期间**
+  （`web/console.js` 的 `rebuildRequestActive`）读到的 `succeeded`/`failed` 视为上一次的终态、**不停止轮询**
+  （`shouldStopRebuildPolling`），`POST` 返回后同一状态才停并刷新历史；页面加载/刷新发现 `running` 自动接上轮询，
+  `running` 期间禁用「重建索引」（`syncBusy()` 结束后重放）；`409 EBUSY` 只提示「已有重建在运行」并继续轮询；
+  最多 240 次（≈240s）兜底停止；180s `AbortError` 后继续轮询到终态；停止用**代次锁**（`rebuildPollGeneration`）
+  作废在飞 tick，避免「停止」与「续排」互相打架；失败只落本区块。
+
+### 22.5 已知限制
+
+1. **进程重启后 running 不保留**：状态机是纯内存，重启后 `status` 回到 `idle`（历史仍跨进程保留；不伪造上次运行）。
+2. **历史写失败是 best-effort**：只记 `lastHistoryError` 与一行日志，`POST` 仍成功；该次运行可能缺一条历史。
+3. **错误摘要上限**：状态视图 ≤3 条、历史 ≤5 条、单条 ≤300 字符（超出截断加 `…`）；完整文档级失败详情仍在重建响应的 `sources[].failed` 里。
+4. **无取消/暂停/异步队列**：重建仍是同步 HTTP 调用（页面等待上限 180s），监控只观测、不能中断；重复点击得到 `EBUSY`。
+5. **单实例内存口径**：同一 `dataDir` 多进程会各持一份状态机（互斥只在进程内），历史文件按最后写入者胜出。

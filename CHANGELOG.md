@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (M1.1 ~ M1.4 / M2 Phase 1 / Phase 2 P2, 2026-12-05 ~ 2026-12-09)
+## Unreleased (M1.1 ~ M1.4 / M2 Phase 1 / Phase 2 P2 + P3, 2026-12-05 ~ 2026-12-09)
 
 ### Added
 
@@ -200,6 +200,28 @@ P2 · OpenViking 记忆查询开关（Phase 2，2026-12-09）：
 
 * 记忆查询：无浏览器自动化（页面仅静态锁 + 真实 HTTP 200）；跨进程同时写 `ovcli.conf` 时最后写入者胜出（旧值可从 `.bak-*` 恢复）；插件探测只认默认 `~/.dsh`（不读 `DSH_HOME`）；视图是文件层解析值（env / 工作区配置可覆盖）。详见 `docs/architecture.md` §21.5。
 * `off` 会连带隐藏 OpenViking 的 MCP 工具与随包 skills，并停止自动召回/注入（`autoRecall:false`、`noAutoInject:true`）；采集与写入不受影响（`enabled`/`autoCapture` 不在写入白名单里）。
+
+### Added
+
+P3 · 索引重建进度/历史（Phase 2，2026-12-09）：
+
+* 门面 `src/settings/rebuild-monitor.ts`：状态机（`begin/sourceStart/progress/sourceDone/sourceFailed/pruning/succeed/fail`）+ `status()` 纯内存快照 + `history(limit)` 读文件 + `<dataDir>/index-history.json` 读写与脱敏；依赖全可注入（历史路径/fs/时钟/上限），**构造期零 IO**。
+* HTTP（只读、无需 CSRF）：`GET/HEAD /api/index/rebuild/status`（`RebuildStatusView` 12 键）、`GET/HEAD /api/index/rebuild/history?limit=`（缺省 20、钳位 1..50；坏历史 → 200 + `warnings`）。
+* 接线：`src/index/build.ts` 新增可选 `onPruneStart`（真实 prune 前触发）；`sources.rebuild()` 驱动监控（`EBUSY`/参数错误不进状态机、不写历史）；`startService({ rebuildMonitor })` 装配并暴露 `ServiceHandle.rebuildMonitor`。
+* 管理页 `/settings` 的 `#sources` 内新增 `#rebuild-status`/`#rebuild-history` 两个小节 + **1s 轮询**（`POST` 返回后终态才停、失败只落本区块）；历史表 6 列（完成时间（本地时区）/耗时/结果/范围/文档/失败摘要，其余错误 ≤5 条折叠）+ 历史 warning 独立展示；测试 4 个文件共 **95 例** + 独立测试 6 例（全量 1251）。
+
+### Changed
+
+* 重建的观测从「只有同步 POST 结果」升级为「可轮询状态 + 最多 50 条历史」；`POST /api/index/rebuild` 的请求/响应/状态码**逐字不变**（监控是旁路）。
+
+### Fixed
+
+* 页面重建进度（P3 返修 F1–F5）：`POST` 在飞期间不再因读到上一次终态而停止轮询（重复重建看不到进度的致命问题）；页面加载/刷新发现 `running` 自动接上轮询并禁用「重建索引」；`409 EBUSY` 改为「已有重建在运行」并继续轮询；`history.warnings` 真正上屏；历史表加「范围」列、完成时间本地化、失败摘要可展开；停止轮询加代次锁，消除与在飞 tick 的竞态。
+* 重建监控调用侧（P3 返修 F6–F8）：`begin` 移入 `try`（注入的 monitor 抛错也会释放互斥，不再永久 `EBUSY`）；`succeed`/`fail` 本地 catch（监控异常不会把成功改写成 `failed`）；URL userinfo 脱敏单点化为 `redactTextUserinfo`；修正只读路由里「GET 永不 500」的错误注释。
+
+### Known limits
+
+* 重建监控：进程重启后 `running` 不保留（`status` 回 `idle`，历史跨进程保留）；历史写失败 best-effort（可能缺一条，不影响重建）；错误摘要 ≤3（状态）/≤5（历史）条且单条 ≤300 字符；无取消/暂停/异步队列；同一 `dataDir` 多进程各持一份内存状态。详见 `docs/architecture.md` §22.5。
 
 
 ## 0.1.0 (2026-12-05)

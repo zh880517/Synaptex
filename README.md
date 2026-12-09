@@ -47,7 +47,7 @@ npm pack             # 生成 tgz（不安装、不发布）
 npm pack --dry-run   # 只看清单
 ```
 
-包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **156 项 / 303496 B，2026-12-09 P2 收口**）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。`tray-host/` 不在包内（随仓库使用）。
+包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **158 项 / ≈321327 B，2026-12-09 P3 收口**）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。`tray-host/` 不在包内（随仓库使用）。
 
 ### 启动与首次使用
 
@@ -115,7 +115,7 @@ node dist/src/cli.js answer 技能施法主链路 --mode fast  # 答案与 citat
 发布面（`private: false` + `license: UNLICENSED` + `files` 白名单 + `LICENSE`/`NOTICE`）与门禁脚本已就绪；**脚本与 CI 都不会执行 `npm publish`**，真正发布需要内网 registry 地址与凭据、人工执行：
 
 1. 发布前检查：`npm run release:check`（= `scripts/release.mjs --check --skip-build`，本地演练）；正式发布用 `node scripts/release.mjs --check`（含 build），或直接在 `npm publish` 时由 `prepublishOnly` 自动跑同一检查。12 项：package.json / version / private / license / `files` 白名单、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态（dirty 仅 WARN，`--strict` 才 FAIL）、build。exit 0 = PASS；当前基线（2026-12-07）：`node scripts/release.mjs --check` exit 0（10 PASS / 2 WARN / 0 SKIP，WARN = Unreleased 未折段、git dirty）。
-2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（**156 项**、含 `dist/src/server/main.js` 与 `dist/src/cli.js`（内部入口）、无 `.bin/`、不含 `dist/tests`/`src`/`tests`）。
+2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（**158 项**、含 `dist/src/server/main.js` 与 `dist/src/cli.js`（内部入口）、无 `.bin/`、不含 `dist/tests`/`src`/`tests`）。
 3. 内网 registry 人工 `npm publish`（需凭据；可先用 `npm publish --dry-run` 看清单）。
 4. 发布后在新机器按本 README「安装」复验：干净目录安装 tgz（维护者）→ 跑 `dist/src/server/main.js` → `/health` 200。
 
@@ -277,7 +277,7 @@ MCP：`synaptex_search` 接受可选 `project` / `scopes` / `federation`，联�
 
 ## 当前状态
 
-已实现：章节索引/增量刷新、章节重排、存在性 gate、fast/deep/auto 最小答案、citation 结构校验、工具预算/缓存/降级、HTTP/MCP/Web 控制台（**无用户 CLI**）、内嵌 DSH、`npm pack` 安装验证、**OpenViking 记忆查询开关（Phase 2 P2，见下）**。M1.1 新增：
+已实现：章节索引/增量刷新、章节重排、存在性 gate、fast/deep/auto 最小答案、citation 结构校验、工具预算/缓存/降级、HTTP/MCP/Web 控制台（**无用户 CLI**）、内嵌 DSH、`npm pack` 安装验证、**OpenViking 记忆查询开关（Phase 2 P2）**、**索引重建进度/历史（Phase 2 P3，见下）**。M1.1 新增：
 
 * citation 启发式校验（默认 `heuristic`，可切 `strict` 三档分流）；
 * 通用 answerability 门禁（top1 词面/分数过低直接弃权，不算 degraded）；
@@ -301,7 +301,7 @@ M1.3 新增（默认关闭）：
 
 M1.4 新增（发布与运维，2026-12-07）：
 
-* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **156 项 / 303496 B（2026-12-09 P2 收口实测；T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B）**。
+* 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **158 项 / ≈321327 B（2026-12-09 P3 收口实测；P2 收口 156 项 / 303496 B、T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B）**。
 * 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/release-check/test/probe/pack/干净目录安装冒烟（服务入口 + `/health`），不跑 live OpenViking 探针）。
 * 升级/发布前人工回归清单：build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run；自动门禁脚本已随阶段产物移除。
 * 索引迁移前自动备份：旧库（`user_version<2` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
@@ -321,7 +321,7 @@ M2 T8 新增（原生 Windows 托盘宿主，2026-12-08）：
 * **只守护一个服务进程**：`Global\SynaptexTray` 单实例（失败报错，不降级 `Local\`）；服务已由外部启动时 **attach 只读托管**（不接管/不 kill/不重启）；退出先 `POST /api/shutdown`（JSON + `X-Synaptex-Request: 1`、不带 Origin）→ 轮询 ≤10s → 超时经 CIM 命令行校验后才强杀子进程；崩溃按 1/2/5s 退避重启（60s 内最多 3 次）。
 * **日志**：`<dataDir>/logs/tray.log`（托盘事件，脱敏）+ `service.out.log` / `service.err.log`（子进程输出，每次启动截断）。
 * **开机自启默认关闭**：`install.ps1 -Enable/-Disable/-Status` 只写当前用户启动文件夹、**不写注册表**；`-Disable` 三条件校验（打印绝对路径 → 父目录断言 → 读回 `.lnk` 目标指向本仓库 vbs）不符即拒绝删除。
-* **发布物边界**：`tray-host/` **不随 npm 包发布**（R-61 定稿，T9）：`files`（8 项）与 `scripts/release.mjs` 白名单都不含它，`npm pack` 156 项里 0 个 `tray-host/` 文件；托盘随仓库使用（从仓库内双击 VBS）。
+* **发布物边界**：`tray-host/` **不随 npm 包发布**（R-61 定稿，T9）：`files`（8 项）与 `scripts/release.mjs` 白名单都不含它，`npm pack` 158 项里 0 个 `tray-host/` 文件；托盘随仓库使用（从仓库内双击 VBS）。
 
 M2 T9 新增（回归 / 安全 / 文档，2026-12-08）：
 
@@ -337,7 +337,16 @@ Phase 2 · P2 新增（记忆查询开关，2026-12-09）：
 * **`off` 的真实效果**：不挂 OpenViking 的 MCP 查询工具与随包 skills，并**停止自动召回与注入**（`autoRecall:false`、`noAutoInject:true`）；**采集与写入不受影响**（`enabled`/`autoCapture` 本页永不修改）。写入后需**重启 DSH** 生效（本工具不自动重启）。视图是 **`ovcli.conf` 文件层解析值**（env 优先级更高、工作区 `.openviking/config.json` 可覆盖 `autoRecall`）。
 * **已知限制**：无浏览器自动化（页面只做静态锁 + 真实 HTTP 200）；跨进程同时写时最后写入者胜出（可从备份恢复）；插件探测只认默认 `~/.dsh`（不读 `DSH_HOME`）。详见 `docs/architecture.md` §21.5。
 
-测试 **1150** 项（83 个测试文件，2026-12-09 P2 实测；基线 1019 → 1036（T9）→ 1150（P2），用例只增）。
+Phase 2 · P3 新增（索引重建进度/历史，2026-12-09）：
+
+* **管理页「重建进度 / 重建历史」**：都在 `/settings` 的 `#sources` 区块内（不新增 panel）——`#rebuild-status` 显示状态+phase / 当前 source / `done/total` / 文档四计数 / 耗时 / 错误摘要（idle「未在重建」）；`#rebuild-history` 6 列表格（完成时间（本地时区）/耗时/结果/范围（全部启用源或单源）/文档/失败摘要：首条常显、其余 ≤5 条折叠），空态「暂无重建记录」，历史读写 warning 单独显示，最多显示最近 20 条（服务端保留 50 次）。
+* **两条只读路由**：`GET/HEAD /api/index/rebuild/status`（纯内存快照，12 键）、`GET/HEAD /api/index/rebuild/history?limit=`（缺省 20、钳位 1..50，坏历史 → 200 + `warnings`）；不需要 CSRF，`cache-control: no-store`。
+* **旁路观测**：重建仍由 `POST /api/index/rebuild` 同步执行，响应/状态码逐字不变；`EBUSY`/参数错误**不进状态机、不写历史**；监控回调永不抛，历史写失败 best-effort（只记 warning，不影响重建）。
+* **历史文件**：`<dataDir>/index-history.json`（`{version:1,entries:[…]}`，新在前、上限 **50**、原子写、不备份）；错误摘要经 URL userinfo 脱敏 + 控制字符清洗 + 单条 ≤300 字符 + 每条运行 ≤5 条。
+* **页面轮询**：点击「重建索引」后 **1s** 轮询（递归 `setTimeout`，不重叠）；`POST` 在飞期间即使读到上一次的终态也继续轮询（否则重复重建看不到进行中进度），`POST` 返回后 `succeeded`/`failed` 才停并刷新历史；页面加载/刷新时若服务端仍在重建会自动接上轮询并禁用「重建索引」；`409 EBUSY` 提示「已有重建在运行」并继续轮询（不按失败处理）；最多 240 次兜底停止；失败只落本区块。
+* **已知限制**：进程重启后 `running` 不保留（回到 `idle`，历史跨进程保留）；历史写失败可能缺一条记录；错误摘要 ≤3（状态）/≤5（历史）条；无取消/暂停/异步队列；同一 `dataDir` 多进程各持一份内存状态。详见 `docs/architecture.md` §22.5。
+
+测试 **1251** 项（88 个测试文件，2026-12-09 P3 实测；基线 1019 → 1036（T9）→ 1150（P2）→ 1237（P3）→ 1245（P3 返修 F1–F8）→ 1251（P3 独立测试），用例只增）。
 
 默认关闭（有实现，按需开启）：strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
 
@@ -349,7 +358,7 @@ Phase 2 · P2 新增（记忆查询开关，2026-12-09）：
 * answerability 为启发式门禁（top1 词面/分数量阈值），不是模型级「无答案」检测；阈值按当前 KB 口径校准，换 KB/领域需重标。
 * 多跳答案质量仍不足（M1.1b 部分达成，目标未达）；列入可选 M1.1c（两遍生成/按子问题检索/更强模型）。
 * 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
-* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 156 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
+* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 158 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
 * T9 收口后的残余风险与整体边界（24 条已登记残余 + 待人工项、`tray-host/` 发布边界）见 [T9 验收记录](docs/m2-phase1-acceptance.md) §4 与 `docs/architecture.md` 各节「已知限制」（§15.7/§17.6/§18.6/§19.4/§20.5）。
 
 ## 测试

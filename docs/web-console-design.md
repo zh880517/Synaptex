@@ -168,6 +168,13 @@
 
 * 默认 project/scopes；
 * 索引操作：`重建索引`（需确认/进度/结果）、索引状态；
+* **P3 已实现（2026-12-09）——重建进度与历史**：点击「重建索引」后**每秒轮询** `GET /api/index/rebuild/status`
+  （状态+phase / 当前 source / `done/total` / 文档四计数 / 耗时 / 错误摘要；idle 显示「未在重建」），`POST` 返回后进入
+  `succeeded`/`failed` 即停并刷新 `GET /api/index/rebuild/history?limit=20`（`POST` 在飞期间读到上一次终态**不停**，
+  否则重复重建看不到进度）；页面加载/刷新时若发现 `running` 自动接上轮询，并在 `running` 期间禁用「重建索引」按钮
+  （409 `EBUSY` 提示「已有重建在运行」且**继续轮询**）。历史表 6 列（完成时间（本地时区）/耗时/结果/**范围**（全部启用源或单源）/
+  文档/失败摘要：首条常显、其余 ≤5 条折叠），空态「暂无重建记录」，本表最多显示 20 条（服务端保留最近 50 次）。
+  历史读写失败/坏历史以 `#rebuild-history-warnings` 的 warning 显示。失败只落本区块，不打断轮询。
 * 网关参数（topK/candidateLimit/maxPerDoc/globalWeight/globalQuota/sourceTimeoutMs）。
 
 ### 4.5 记忆后端（OpenViking）——**P2 已实现（2026-12-09）**
@@ -192,6 +199,9 @@
 ### 4.6 日志 / 诊断 / 备份
 
 * 运行日志尾部、结构化检索日志（`/api/stats` 聚合）；
+* **P3 已实现（2026-12-09）**：重建**历史**（`<dataDir>/index-history.json`，最近 50 次）在 §4.4 区块内展示；
+  历史读写失败（坏 JSON / 结构不符 / 跳过条目 / 上次写失败 / 读取失败）**逐条显示为页面 warning**
+  （`#rebuild-history-warnings`），不影响重建结果；读取失败时清空旧行、不拿旧数据冒充当前；
 * 配置导出（密钥脱敏）、配置导入、数据目录备份/回滚入口（后续）；
 * 诊断：OpenViking 连通性、索引完整性、DSH 内嵌运行时、MCP `/mcp` 自检。
 
@@ -209,6 +219,8 @@
 | `POST /api/settings/sources` | 新增/编辑/删除/启停源（或拆为 PUT/DELETE 子路由）；校验失败 400 |
 | `POST /api/settings/sources/test` | 对指定源做连通性测试（health + ls/find），不落盘 |
 | `POST /api/index/rebuild` | 触发索引重建（按 source 增量/全量，带进度/结果） |
+| `GET /api/index/rebuild/status` | **P3 已实现**：重建进度快照（纯内存；`state/phase/ok/startedAt/finishedAt/elapsedMs/sourceId/sourceCount/currentSource/progress/totals/errors`） |
+| `GET /api/index/rebuild/history` | **P3 已实现**：重建历史（`?limit=` 缺省 20、钳位 1..50；`items/total/limit/warnings/storage`） |
 | `GET /api/settings/openviking-memory` | 当前查询开关状态与配置路径（**已实现**，P2） |
 | `POST /api/settings/openviking-memory` | `{queryAccess:"on"|"off"}`；采集键不动；备份+原子写（**已实现**，P2） |
 | `POST /api/settings/openviking-memory/restore` | `{name}`（备份文件名）；整份文件回到该备份（**已实现**，P2/D6） |
@@ -354,6 +366,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | §4.3 单源/多源、增删改启停、测试连接、热应用、按 source 重建、索引状态 | 已实现 | `GET/PUT /api/settings/sources`、`POST /api/settings/sources/test`、`POST /api/index/rebuild` |
 | §4.3 删除源二次确认 | 已实现 | 行内「删除」+ 保存时确认（`window.confirm`） |
 | §4.4 检索/知识库参数（topK/网关权重等） | **未实现**（无写路由，页面不提供输入框） | 避免"有 UI 无接口"的假功能 |
+| §4.4 重建进度/历史（P3） | **已实现（P3，2026-12-09）** | `web/settings.html` 的 `#rebuild-status`/`#rebuild-history`（都在 `#sources` 内）；`GET /api/index/rebuild/{status,history}` + 页面 1s 轮询（`src/settings/rebuild-monitor.ts`，见 `docs/architecture.md` §22） |
 | §4.5 记忆后端查询开关 | **已实现（P2，2026-12-09）** | `web/settings.html` 的 `#memory`；`GET/POST /api/settings/openviking-memory`、`POST …/restore`（`src/settings/openviking-memory.ts`，见 `docs/architecture.md` §21） |
 | §4.6 配置导出/导入/备份回滚、日志在线查看 | 未实现（Phase 2） | — |
 
@@ -380,7 +393,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 1. 写接口的 `Origin` 允许集是**同端口回环三写法**（`127.0.0.1` / `localhost` / `[::1]`），设计 §4 只写 `127.0.0.1`（Q3 裁决：同一监听器的同源等价写法，端口强校验）。
 2. overview 的 `tray` 段固定 `{supported:false, reason}`：托盘宿主是独立进程，服务侧不可探测（Q7，不假装有数据）。
 3. `/settings`、`/sessions` 加 `Content-Security-Policy`；`/` 不加（内联脚本页，加 CSP 只能 `'unsafe-inline'`，Q9）。
-4. 页面**不提供**网关/检索参数、记忆开关、日志查看等无接口能力的输入项（Phase 2 随接口一起做）。
+4. 页面**不提供**网关/检索参数、日志查看等无接口能力的输入项（Phase 2 随接口一起做）。**已部分收口**：记忆开关（P2）与重建进度/历史（P3）已随各自接口上线；网关参数仍无写接口、页面继续不提供。
 5. `/mcp` **不复用**控制台 CSRF：MCP 客户端非浏览器（不带 `Origin` / `X-Synaptex-Request`），套用守卫会让 DSH 全部 403；仍只 bind 回环，控制台写接口守卫不受影响（`docs/architecture.md` §18.3）。
 6. `dsh-check`（内嵌 DSH 自检）**无页面等价物**：它是内部维护命令（`node dist/src/cli.js dsh-check`），管理页只展示 DSH profile 路径与 answer 开关，不提供触发自检的接口（`docs/architecture.md` §19.1）。
 
@@ -409,3 +422,21 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 2. **跨进程写窗口**：`ovcli.conf` 的写事务只在**本进程内**用 digest 乐观锁 + 临时文件原子替换保护；另一个进程（如用户手改、DSH 插件自身）在「读 → 写」窗口内改名/改内容时，最后写入者胜出——旧值可从 `.bak-*` 备份恢复。
 3. **插件探测只认默认 DSH 根**：按 `~/.dsh/profiles/*/package.json` 只读探测；不读 `DSH_HOME` 环境变量（会被内嵌 boot 覆写），自定义 DSH home 暂不支持。
 4. **视图口径**：显示的是 `ovcli.conf` 文件层解析值，不是 DSH 运行期实际生效值（env 优先级更高、工作区 `.openviking/config.json` 可覆盖 `autoRecall`）。
+
+### 12.7 Phase 2 · P3 索引重建进度/历史（2026-12-09，已实现）
+
+| 项 | 状态 | 证据 / 指针 |
+| :--- | :--- | :--- |
+| 门面（状态机 / 历史） | **已实现** | `src/settings/rebuild-monitor.ts`（`createRebuildMonitor`）；状态机/phase 见 `docs/architecture.md` §22.2，历史文件见 §22.3 |
+| HTTP 两条只读路由 | **已实现** | `GET/HEAD /api/index/rebuild/{status,history}`（无需 CSRF；`limit` 钳位）；契约见 `docs/architecture.md` §22.4 |
+| 管理页区块（`#sources` 内） | **已实现** | `web/settings.html` 的 `#rebuild-status`/`#rebuild-history` + `web/console.js` 1s 轮询；静态锁 `tests/rebuild-monitor-page.test.ts` |
+| 装配与注入 | **已实现** | `startService({ rebuildMonitor })` → `createRebuildMonitor` → `sourcesSettings` + `consoleDeps.rebuildMonitor` + `ServiceHandle.rebuildMonitor`（构造期零 IO）；e2e `tests/rebuild-monitor-service.test.ts` |
+| 用例 | **+101（1150 → 1251；95 开发 + 6 独立测试）** | `tests/rebuild-monitor.test.ts`（49）、`rebuild-monitor-api.test.ts`（20）、`rebuild-monitor-service.test.ts`（10）、`rebuild-monitor-page.test.ts`（16）、`tests/rebuild-monitor-independent.test.ts`（6，真实 HTTP/monitor/坏历史 + `node:vm` 真跑轮询调度）；F1 的轮询停止判定由 `node:vm` **真跑纯函数** + 静态锁双保险 |
+
+**已知限制（如实登记）**
+
+1. **进程重启后 running 不保留**：状态机是纯内存，重启后 `status` 回到 `idle`（历史跨进程保留，不伪造上次运行）。
+2. **历史写失败 best-effort**：只记 `lastHistoryError` + 一行日志，`POST` 仍成功；该次运行可能缺一条历史。
+3. **错误摘要上限**：状态视图 ≤3 条、历史 ≤5 条、单条 ≤300 字符；完整文档级失败仍在重建响应的 `sources[].failed` 里。
+4. **无取消/暂停/异步队列**：重建仍是同步 HTTP 调用（页面等待上限 180s），监控只观测不能中断；重复点击得到 `EBUSY`。
+5. **单实例内存口径**：同一 `dataDir` 多进程各持一份状态机（互斥只在进程内），历史文件按最后写入者胜出。
