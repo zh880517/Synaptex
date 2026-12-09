@@ -53,6 +53,8 @@ const SETTINGS_ERROR_MAP: Record<SettingsErrorCode, { status: number; code: ApiE
   EBUILD: { status: 500, code: 'EBUILD' },
   EAPPLY: { status: 500, code: 'EAPPLY' },
   ERESTORE: { status: 400, code: 'ERESTORE' },
+  /** 依赖文件缺失/不可读（`ovcli.conf`）：服务端前置条件不满足，既非请求错也非冲突。 */
+  EUNAVAILABLE: { status: 503, code: 'EUNAVAILABLE' },
 };
 
 /** `HttpError.status` → 新码（请求体读取/校验的三种状态）。 */

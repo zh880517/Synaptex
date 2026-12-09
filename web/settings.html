@@ -162,7 +162,59 @@
     <p id="sources-result" class="syn-hint" hidden></p>
   </section>
 
-  <!-- 区块 4：日志 / 诊断 -->
+  <!-- 区块 4：记忆查询开关（OpenViking） -->
+  <section id="memory" class="syn-panel" data-section="openviking-memory">
+    <h2>记忆查询开关（OpenViking）</h2>
+    <p class="syn-hint">
+      这里是 <code>ovcli.conf</code> 的<strong>文件层解析值</strong>（<code>plugin.dsh</code> &gt; <code>plugin</code> &gt; 插件默认）：
+      DSH 进程环境变量优先级最高，工作区 <code>.openviking/config.json</code> 也可能覆盖 <code>autoRecall</code>。
+    </p>
+    <p class="syn-hint">
+      关闭查询会移除 OpenViking 的 <strong>MCP 查询工具与随包 skills</strong>，并<strong>停止自动召回与注入</strong>
+      （<code>autoRecall:false</code>、<code>noAutoInject:true</code>）；<strong>采集与写入不受影响</strong>
+      （<code>enabled</code>/<code>autoCapture</code> 本页永不修改）。
+      写入后需<strong>重启 DSH</strong> 才生效，本工具不会自动重启。
+    </p>
+
+    <dl id="memory-kv" class="syn-kv"></dl>
+
+    <h3>查询四键</h3>
+    <table class="syn-table">
+      <thead><tr><th>键</th><th>当前值</th><th>来源</th></tr></thead>
+      <tbody id="memory-knobs"></tbody>
+    </table>
+
+    <h3>采集开关（只读）</h3>
+    <table class="syn-table">
+      <thead><tr><th>键</th><th>当前值</th><th>来源</th></tr></thead>
+      <tbody id="memory-readonly"></tbody>
+    </table>
+
+    <div class="syn-field">
+      <p class="syn-hint">目标查询开关（写入 <code>plugin.dsh</code> 的四个键）：</p>
+      <p>
+        <span class="syn-inline"><input id="memory-query-on" type="radio" name="memory-query" value="on" /> <label for="memory-query-on">开（默认）</label></span>
+        <span class="syn-inline"><input id="memory-query-off" type="radio" name="memory-query" value="off" /> <label for="memory-query-off">关</label></span>
+      </p>
+    </div>
+
+    <div class="syn-actions">
+      <button type="button" id="memory-apply" class="syn-btn">应用</button>
+      <button type="button" id="memory-refresh" class="syn-btn syn-btn-ghost">刷新</button>
+    </div>
+
+    <h3>备份</h3>
+    <p class="syn-hint">恢复会把整份文件回到所选备份（含连接字段）；恢复前会先备份当前状态，恢复本身可再恢复。</p>
+    <p>
+      <select id="memory-backups"></select>
+      <button type="button" id="memory-restore" class="syn-btn syn-btn-danger">恢复所选备份</button>
+    </p>
+    <p id="memory-restart-hint" class="syn-hint" hidden>已写入：重启 DSH 后生效（本工具不会自动重启）。</p>
+    <ul id="memory-warnings" class="syn-flash" hidden></ul>
+    <p id="memory-error" class="syn-hint" hidden></p>
+  </section>
+
+  <!-- 区块 5：日志 / 诊断 -->
   <section id="logs" class="syn-panel">
     <h2>日志 / 诊断</h2>
     <dl id="logs-kv" class="syn-kv"></dl>

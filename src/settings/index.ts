@@ -183,3 +183,34 @@ export type {
   SourcesTestResult,
   SourcesView,
 } from './sources.js';
+
+// ---- P2: OpenViking 记忆查询开关（Phase 2） ----
+
+export {
+  QUERY_ACCESS_VALUES,
+  QUERY_KNOBS,
+  READONLY_KNOBS,
+  changedLeafPaths,
+  createOpenVikingMemory,
+  formatDisplayPath,
+  resolveOvcliConfPath,
+  whitelistViolations,
+} from './openviking-memory.js';
+export type {
+  MemoryKnobSource,
+  MemoryKnobValue,
+  OpenVikingMemory,
+  OpenVikingMemoryApplyInput,
+  OpenVikingMemoryApplyResult,
+  OpenVikingMemoryBackup,
+  OpenVikingMemoryDeps,
+  OpenVikingMemoryPluginInfo,
+  OpenVikingMemoryReason,
+  OpenVikingMemoryRestoreInput,
+  OpenVikingMemoryRestoreResult,
+  OpenVikingMemoryView,
+  QueryAccess,
+  QueryAccessState,
+  QueryKnobName,
+  ReadonlyKnobName,
+} from './openviking-memory.js';

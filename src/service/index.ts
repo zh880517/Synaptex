@@ -16,5 +16,12 @@ export type { IndexStoreHandle } from './index-store.js';
 export { LOCK_FILE_NAME, acquireInstanceLock, isProcessAlive } from './instance-lock.js';
 export type { InstanceLock, InstanceLockEndpoint, InstanceLockOptions } from './instance-lock.js';
 export { startService } from './service.js';
-export type { AssembleInput, DisposableAnswer, ServiceHandle, StartServiceOptions } from './service.js';
+export type {
+  AssembleInput,
+  DisposableAnswer,
+  OpenVikingMemoryInjection,
+  ServiceHandle,
+  StartServiceOptions,
+} from './service.js';
+export type { OpenVikingMemory, OpenVikingMemoryView } from '../settings/openviking-memory.js';
 export { waitForShutdownSignals } from './signals.js';

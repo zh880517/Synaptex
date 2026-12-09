@@ -15,7 +15,9 @@ export type SettingsErrorCode =
   | 'EWRITE'
   | 'EBUILD'
   | 'EAPPLY'
-  | 'ERESTORE';
+  | 'ERESTORE'
+  /** 依赖文件缺失/不可读（如 `ovcli.conf` 不存在）→ 503，不是用户输入错也不是冲突。 */
+  | 'EUNAVAILABLE';
 
 export interface SettingsErrorOptions {
   code: SettingsErrorCode;

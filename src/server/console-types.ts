@@ -5,6 +5,7 @@
  * 因此热应用后 `/api/settings/*` 天然看到新配置（本层不做缓存）。
  */
 import type { LlmSettings } from '../settings/llm.js';
+import type { OpenVikingMemory } from '../settings/openviking-memory.js';
 import type { SourcesSettings } from '../settings/sources.js';
 import type { SettingsSnapshot } from '../settings/types.js';
 
@@ -17,6 +18,11 @@ export interface HttpConsoleDeps {
   readonly llm: LlmSettings;
   /** T4 OpenViking 源设置门面（view/save/test/rebuild）。 */
   readonly sources: SourcesSettings;
+  /**
+   * P2 OpenViking 记忆查询开关门面（只读视图 + 写事务 + 恢复）。
+   * **可选**：缺省时 `/api/settings/openviking-memory*` 一律 503 `EUNAVAILABLE`（不破坏既有假 deps）。
+   */
+  readonly openvikingMemory?: OpenVikingMemory;
   /** `<dataDir>` 绝对路径（overview 展示 + 路径入口）。 */
   readonly dataDir: string;
   /** `startService` 入口时刻（overview.uptimeMs 用；不是进程 uptime）。 */

@@ -27,6 +27,9 @@ import { createLlmKeyManager } from '../settings/llm-key.js';
 import { ensureRuntimeProfile, type EnsureProfileResult } from '../settings/llm-profile.js';
 import { createDpapiSecretStore, type SecretStore } from '../settings/llm-secret-store.js';
 import { createSettingsService } from '../settings/service.js';
+import { createOpenVikingMemory } from '../settings/openviking-memory.js';
+import type { OpenVikingMemory } from '../settings/openviking-memory.js';
+import type { FileOps, TimerApi } from '../settings/types.js';
 import { createSlot } from '../settings/hot-apply.js';
 import type { HotApplyComponents } from '../settings/hot-apply.js';
 import type { SettingsService } from '../settings/service.js';
@@ -78,6 +81,23 @@ export interface StartServiceOptions {
   createAnswer?: (input: AssembleInput & { gateway: GatewayRunner }) => DisposableAnswer | undefined;
   /** 测试注入：缺省 createMemoryTools(config)。 */
   createMemoryTools?: (config: AppConfig) => FederationTool[];
+  /**
+   * P2：OpenViking 记忆查询开关门面的注入项（路径 / DSH 根 / home / env / fs / 时钟）。
+   * 缺省：`OPENVIKING_CLI_CONFIG_FILE` → `os.homedir()/.openviking/ovcli.conf`，DSH 根 `os.homedir()/.dsh`。
+   * 构造期**零 IO**（路径与环境都在 `view()`/`apply()` 时求值），注入项只服务测试/宿主。
+   */
+  openvikingMemory?: OpenVikingMemoryInjection;
+}
+
+/** `StartServiceOptions.openvikingMemory` 的形状（门面依赖的可注入子集，不含 `log`）。 */
+export interface OpenVikingMemoryInjection {
+  confPath?: string;
+  dshHome?: string;
+  home?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  fs?: FileOps;
+  timers?: TimerApi;
+  now?: () => Date;
 }
 
 export interface ServiceHandle {
@@ -97,6 +117,8 @@ export interface ServiceHandle {
   readonly llm: LlmSettings;
   /** OpenViking 源设置门面（T5 的 `/api/settings/sources*` + `/api/index/rebuild` 直接用）。 */
   readonly sources: SourcesSettings;
+  /** P2 记忆查询开关门面（`/api/settings/openviking-memory*` 直接用；GET/apply/restore）。 */
+  readonly openvikingMemory: OpenVikingMemory;
   /** `<dataDir>/index.db` 的懒打开句柄（**只读视图**用；重建经 `sources.rebuild()`）。 */
   readonly index: IndexStoreHandle;
   /** HTTP → answer/DSH → index → memoryTools → 锁；幂等（缓存同一 Promise），不抛。 */
@@ -253,6 +275,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   let settings: SettingsService<ServiceHandles> | undefined;
   let llmSettings: LlmSettings | undefined;
   let sourcesSettings: SourcesSettings | undefined;
+  let openvikingMemory: OpenVikingMemory | undefined;
   /** close() 时撤销 env 里的密钥注入。 */
   let clearInjectedKey: (() => void) | undefined;
 
@@ -424,12 +447,20 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       error,
     });
 
+    // P2（记忆查询开关）：构造期零 IO——路径/env/DSH 探测都在 `view()`/`apply()` 时求值，
+    // 因此既有的 `startService` 测试不会因为这个门面被带到真实 home 去读文件。
+    openvikingMemory = createOpenVikingMemory({
+      ...(options.openvikingMemory ?? {}),
+      log: info,
+    });
+
     // 控制台依赖（T5）：只构造一次；门面内部读 `settings.config()`，热应用后天然看到新配置。
     // `close` 定义在下方（:316），此处闭包引用安全（调用发生在服务启动完成之后）。
     const consoleDeps: HttpConsoleDeps = {
       settings,
       llm: llmSettings,
       sources: sourcesSettings,
+      openvikingMemory,
       dataDir: dir,
       startedAt,
       shutdown: () => {
@@ -485,6 +516,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       settings,
       llm: llmSettings,
       sources: sourcesSettings,
+      openvikingMemory,
       index,
       close,
     };

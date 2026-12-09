@@ -1,11 +1,12 @@
 /**
- * 设置 / 索引 API 路由（T5 §2.2 R1-R7）。
+ * 设置 / 索引 API 路由（T5 §2.2 R1-R7；P2-R8/R9 追加记忆查询开关）。
  *
  * 契约要点：
  * - 方法不匹配 → 405 + `allow`（对象体，`sendApiMethodNotAllowed`）；
  * - 写接口先过 `guardWriteRequest`（Content-Type / X-Synaptex-Request / Origin），不过 403 且**不读 body**；
  * - 依赖未装配 → 503 `EUNAVAILABLE`；
- * - 请求体上限 256KB、空体视为 `{}`；字段语义（必填/档位/互斥/DPAPI）**全部交门面**，本层不复制规则；
+ * - 请求体上限 256KB、空体视为 `{}`；字段语义（必填/档位/互斥/DPAPI）**全部交门面**，本层不复制规则
+ *   （唯一例外：P2 的记忆查询路由额外做未知键/枚举拒绝，因为它是新契约且不接受四键原值）；
  * - 本文件内部消化所有异常（`sendApiErrorFrom`），绝不把异常抛回 router（否则会落进旧字符串错误体）。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -55,11 +56,26 @@ const LLM_TEST_KEYS: ReadonlySet<string> = new Set([
 /** `POST /api/index/rebuild` 的未知键白名单。 */
 const REBUILD_KEYS: ReadonlySet<string> = new Set(['sourceId']);
 
+/** `POST /api/settings/openviking-memory` 的未知键白名单（只接受开关语义，不接受四键原值）。 */
+const MEMORY_APPLY_KEYS: ReadonlySet<string> = new Set(['queryAccess', 'expectedDigest']);
+
+/**
+ * `POST /api/settings/openviking-memory/restore` 的未知键白名单。
+ * `name` 是 p2-plan §6.3 的契约字段；`backup` 作为同义别名接受（Lead 派单口径），
+ * 二者同时出现或都缺失 → 400（不做"猜一个"的隐式行为）。
+ */
+const MEMORY_RESTORE_KEYS: ReadonlySet<string> = new Set(['name', 'backup', 'expectedDigest']);
+
+/** 开关枚举（与门面 `QUERY_ACCESS_VALUES` 同源语义；本层只做形状/枚举拒绝）。 */
+const MEMORY_QUERY_VALUES: ReadonlySet<string> = new Set(['on', 'off']);
+
 const SETTINGS_PATHS: ReadonlySet<string> = new Set([
   '/api/settings/llm',
   '/api/settings/llm/test',
   '/api/settings/sources',
   '/api/settings/sources/test',
+  '/api/settings/openviking-memory',
+  '/api/settings/openviking-memory/restore',
   '/api/index/rebuild',
 ]);
 
@@ -239,8 +255,119 @@ async function handleRebuild(
   return true;
 }
 
+/** P2-R8 的路由层校验：`{queryAccess:'on'|'off', expectedDigest?}`；未知键/枚举错 → 400。 */
+function parseMemoryApplyBody(raw: Record<string, unknown>): {
+  queryAccess: 'on' | 'off';
+  expectedDigest?: string;
+} {
+  const fields: ApiErrorField[] = [];
+  for (const key of Object.keys(raw)) {
+    if (!MEMORY_APPLY_KEYS.has(key)) fields.push({ path: key, message: `未知字段：${key}` });
+  }
+  const rawAccess = raw.queryAccess;
+  let queryAccess: 'on' | 'off' | undefined;
+  if (typeof rawAccess !== 'string' || !MEMORY_QUERY_VALUES.has(rawAccess)) {
+    fields.push({ path: 'queryAccess', message: 'queryAccess 需为 on/off' });
+  } else {
+    queryAccess = rawAccess as 'on' | 'off';
+  }
+  const rawDigest = raw.expectedDigest;
+  const digest = checkDigestField(rawDigest, fields);
+  if (fields.length > 0) throw invalidBody('记忆查询设置保存失败：请求体校验未通过。', fields);
+  return {
+    queryAccess: queryAccess as 'on' | 'off',
+    ...(digest === undefined ? {} : { expectedDigest: digest }),
+  };
+}
+
+/** P2-R9 的路由层校验：`{name | backup, expectedDigest?}`；两者互斥、必须恰有一个。 */
+function parseMemoryRestoreBody(raw: Record<string, unknown>): { name: string; expectedDigest?: string } {
+  const fields: ApiErrorField[] = [];
+  for (const key of Object.keys(raw)) {
+    if (!MEMORY_RESTORE_KEYS.has(key)) fields.push({ path: key, message: `未知字段：${key}` });
+  }
+  const rawName = raw.name;
+  const rawBackup = raw.backup;
+  if (rawName !== undefined && rawBackup !== undefined) {
+    fields.push({ path: 'name', message: 'name 与 backup 不能同时提供（二者同义）' });
+  }
+  const chosen = rawName !== undefined ? rawName : rawBackup;
+  const fieldPath = rawName !== undefined ? 'name' : 'backup';
+  let name: string | undefined;
+  if (typeof chosen !== 'string' || chosen.trim() === '') {
+    fields.push({ path: fieldPath, message: '需提供非空备份文件名（name 或 backup）' });
+  } else {
+    name = chosen.trim();
+  }
+  const digest = checkDigestField(raw.expectedDigest, fields);
+  if (fields.length > 0) throw invalidBody('记忆查询设置恢复失败：请求体校验未通过。', fields);
+  return { name: name as string, ...(digest === undefined ? {} : { expectedDigest: digest }) };
+}
+
+/** 共同的 `expectedDigest` 形状校验（缺省/`null` 视为未提供）。 */
+function checkDigestField(raw: unknown, fields: ApiErrorField[]): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string' || !/^[0-9a-f]{16}$/.test(raw)) {
+    fields.push({ path: 'expectedDigest', message: 'expectedDigest 需为 16 位小写十六进制' });
+    return undefined;
+  }
+  return raw;
+}
+
 /**
- * 7 条 settings/index 路由。返回 true = 已写响应；false = 不归我管（调用方继续走下一条）。
+ * P2-R8：`GET|HEAD /api/settings/openviking-memory`（只读视图）+ `POST`（切换开关）。
+ *
+ * - GET **永不 500**：门面 `view()` 把缺失/不可读/坏 JSON 都映射成 `available:false` + `reason`；
+ *   本层只兜「依赖未装配」→ 503。
+ * - POST 走 T5 的 CSRF 三条件（不通过 403 且不读 body）；路由层只拒形状/未知键/枚举，
+ *   事务语义（digest 锁、白名单、备份、回滚）全部门面内。
+ */
+async function handleMemory(
+  options: HttpServerOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<true> {
+  const method = methodOf(req);
+  const deps = options.console;
+  if (isReadMethod(method)) {
+    if (deps === undefined || deps.openvikingMemory === undefined) return unavailable(res);
+    sendJson(res, 200, deps.openvikingMemory.view());
+    return true;
+  }
+  if (method !== 'POST') {
+    sendApiMethodNotAllowed(res, 'GET, POST');
+    return true;
+  }
+  if (guardWriteRequest(req, res)) return true;
+  if (deps === undefined || deps.openvikingMemory === undefined) return unavailable(res);
+  const body = await readOptionalJsonObject(req);
+  const input = parseMemoryApplyBody(body);
+  sendJson(res, 200, await deps.openvikingMemory.apply(input));
+  return true;
+}
+
+/** R9：`POST /api/settings/openviking-memory/restore`（整文件回到某个备份）。 */
+async function handleMemoryRestore(
+  options: HttpServerOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<true> {
+  if (methodOf(req) !== 'POST') {
+    sendApiMethodNotAllowed(res, 'POST');
+    return true;
+  }
+  if (guardWriteRequest(req, res)) return true;
+  const deps = options.console;
+  if (deps === undefined || deps.openvikingMemory === undefined) return unavailable(res);
+  const body = await readOptionalJsonObject(req);
+  const input = parseMemoryRestoreBody(body);
+  sendJson(res, 200, await deps.openvikingMemory.restore(input));
+  return true;
+}
+
+/**
+ * 7 条 settings/index 路由 + 2 条记忆查询路由（共 9 条）。
+ * 返回 true = 已写响应；false = 不归我管（调用方继续走下一条）。
  */
 export async function handleSettingsApi(
   options: HttpServerOptions,
@@ -260,6 +387,10 @@ export async function handleSettingsApi(
         return await handleSources(options, req, res);
       case '/api/settings/sources/test':
         return await handleSourcesTest(options, req, res);
+      case '/api/settings/openviking-memory':
+        return await handleMemory(options, req, res);
+      case '/api/settings/openviking-memory/restore':
+        return await handleMemoryRestore(options, req, res);
       default:
         return await handleRebuild(options, req, res);
     }
