@@ -563,7 +563,7 @@ function New-TrayMenu {
         $item = New-Object System.Windows.Forms.ToolStripMenuItem($spec['text'])
         switch ($spec['key']) {
             'settings' { $item.add_Click({ Open-Url -Url ("$($script:ServiceUrl)/settings") }) }
-            'sessions' { $item.add_Click({ Open-Url -Url ("$($script:ServiceUrl)/sessions") }) }
+            'sessions' { $item.add_Click({ Open-Url -Url ("$($script:ServiceUrl)/settings#sessions") }) }
             'copy' { $item.add_Click({ Copy-ServiceUrl }) }
             'restart' { $item.add_Click({ Restart-Service }) }
             'quit' { $item.add_Click({ Request-Quit }) }

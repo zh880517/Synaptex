@@ -3,9 +3,11 @@
  *
  *   GET  /api/settings/overview   （`?probe=1` 才探测 OpenViking）
  *   GET  /api/logs                （P4：`source=buffer` 缺省 = 进程内日志缓冲；`source=file&name=` = 托盘日志尾部）
+ *   GET  /api/integration/agents  （DSH / Claude Code / Codex 目录检测 + MCP 接入片段）
  *   GET  /api/sessions            （恒返回 supported:false，不假装有数据）
  *   POST /api/shutdown            （先写 202，再在响应 flush 后优雅退出）
- *   GET|HEAD /、/settings、/sessions、/<asset>   （`web/` 目录服务）
+ *   GET|HEAD /、/settings、/<asset>   （`web/` 目录服务）
+ *   GET|HEAD /sessions               （旧入口 → 302 `/settings#sessions`，不再提供独立旧页）
  *
  * 404 语义是硬约束：页面/资源失败一律 `return false` 落回 router 的原 404 表达式
  * （`{error:'not found', path}`，`tests/http.test.ts` 逐字锁定），本文件**不新写** 404 分支。
@@ -19,16 +21,16 @@ import {
   sendApiErrorFrom,
   sendApiMethodNotAllowed,
 } from './api-errors.js';
-import { guardWriteRequest } from './csrf.js';
+import { guardWriteRequest, requestOrigin } from './csrf.js';
 import { buildSettingsOverview, SESSIONS_REASON } from './overview.js';
 import { sendBytes, sendJson } from './respond.js';
 import { readWebAsset, resolveAsset, resolvePage } from './static.js';
 import type { WebAsset } from './static.js';
 import type { HttpServerOptions } from './types.js';
 
-/** 只加在无内联脚本/样式的两个新页上（Q9）；`/` 是内联脚本页，加 CSP 只能 `'unsafe-inline'`，无意义。 */
+/** 只加在无内联脚本/样式的服务台上（Q9）；`/` 是内联脚本页，加 CSP 只能 `'unsafe-inline'`，无意义。 */
 const PAGE_CSP = "default-src 'self'; base-uri 'none'; form-action 'self'";
-const CSP_PAGES: ReadonlySet<string> = new Set(['/settings', '/sessions']);
+const CSP_PAGES: ReadonlySet<string> = new Set(['/settings']);
 
 /** 静态资源通用安全头（防 MIME 嗅探 + 不外泄 referrer）。 */
 const STATIC_HEADERS: Readonly<Record<string, string>> = {
@@ -138,6 +140,22 @@ export async function handleConsoleRequest(
       return true;
     }
 
+    if (pathname === '/api/integration/agents') {
+      if (!isReadMethod(method)) {
+        sendApiMethodNotAllowed(res, 'GET');
+        return true;
+      }
+      const integration = options.console?.agentIntegration;
+      if (integration === undefined) {
+        sendApiError(res, 503, 'EUNAVAILABLE', CONSOLE_UNAVAILABLE_MESSAGE);
+        return true;
+      }
+      const origin = requestOrigin(req);
+      const base = (origin?.url ?? 'http://127.0.0.1:4318').replace(/\/+$/, '');
+      sendJson(res, 200, integration.view({ mcpUrl: `${base}/mcp` }));
+      return true;
+    }
+
     if (pathname === '/api/sessions') {
       if (!isReadMethod(method)) {
         sendApiMethodNotAllowed(res, 'GET');
@@ -191,6 +209,21 @@ export async function handleConsoleRequest(
         return true;
       }
       sendJson(res, 200, logs.logs({ limit }));
+      return true;
+    }
+
+    // 旧会话页入口：会话已作为服务台主区视图（#sessions）提供，旧 URL 只做兼容跳转。
+    if (pathname === '/sessions') {
+      if (!isReadMethod(method)) {
+        sendApiMethodNotAllowed(res, 'GET');
+        return true;
+      }
+      res.writeHead(302, {
+        location: '/settings#sessions',
+        'cache-control': 'no-store',
+        ...STATIC_HEADERS,
+      });
+      res.end();
       return true;
     }
 

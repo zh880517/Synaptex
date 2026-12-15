@@ -121,20 +121,33 @@ describe('web 控制台页面与静态资源（T5）', () => {
     assert.equal(navLinks(page.text).length, 3);
   });
 
-  it('A2 GET /settings 返回管理页（text/html + 导航）', async () => {
+  it('A2 GET /settings 返回服务台壳（新导航，不再有旧顶部导航）', async () => {
     const page = await getPage('/settings');
     assert.equal(page.status, 200);
     assert.match(page.contentType, /^text\/html/);
-    assert.match(page.text, /class="syn-nav"/);
-    assert.equal(navLinks(page.text).length, 3);
+    assert.match(page.text, /<main class="syn-app-shell">/);
+    assert.match(page.text, /<header class="syn-topbar">/);
+    assert.equal(page.text.includes('class="syn-nav"'), false, '服务台不应再有旧顶部导航');
+    assert.equal(navLinks(page.text).length, 0);
+    assert.equal(page.text.includes('class="syn-app-head"'), false, '服务台不再重复全局页头');
+    assert.equal((page.text.match(/class="syn-app-nav-item"/g) ?? []).length, 3);
+    assert.equal(page.text.includes('data-app-view="mcp"'), false, 'MCP 不再是服务视图');
   });
 
-  it('A3 GET /sessions 返回会话占位页（text/html + 导航）', async () => {
-    const page = await getPage('/sessions');
-    assert.equal(page.status, 200);
-    assert.match(page.contentType, /^text\/html/);
-    assert.match(page.text, /class="syn-nav"/);
-    assert.equal(navLinks(page.text).length, 3);
+  it('A3 GET/HEAD /sessions 兼容跳转到服务台会话视图（旧独立页已移除）', async () => {
+    const res = await rawRequest(service.port, '/sessions');
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.location, '/settings#sessions');
+    assert.equal(res.body.includes('class="syn-nav"'), false);
+
+    const head = await rawRequest(service.port, '/sessions', 'HEAD');
+    assert.equal(head.status, 302);
+    assert.equal(head.headers.location, '/settings#sessions');
+    assert.equal(head.body, '');
+
+    const post = await rawRequest(service.port, '/sessions', 'POST');
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.allow, 'GET');
   });
 
   it('A4 GET / 仍是原检索页（id="query" 与 /api/search 不回归）', async () => {
@@ -150,16 +163,19 @@ describe('web 控制台页面与静态资源（T5）', () => {
     assert.equal(currentLink(page.text), '/');
   });
 
-  it('A6 /settings 的 aria-current 恰好一个且指向管理页', async () => {
+  it('A6 /settings 的新服务导航只标记概览为当前（旧 aria-current=page 清零）', async () => {
     const page = await getPage('/settings');
-    assert.equal(countOf(page.text, 'aria-current="page"'), 1);
-    assert.equal(currentLink(page.text), '/settings');
+    assert.equal(countOf(page.text, 'aria-current="page"'), 0);
+    assert.equal(countOf(page.text, 'aria-current="true"'), 1);
+    assert.match(page.text, /data-app-view="overview"[^>]*aria-current="true"/);
   });
 
-  it('A7 /sessions 的 aria-current 恰好一个且指向会话页', async () => {
-    const page = await getPage('/sessions');
-    assert.equal(countOf(page.text, 'aria-current="page"'), 1);
-    assert.equal(currentLink(page.text), '/sessions');
+  it('A7 旧会话页文件与入口链接已移除，内容并入 #sessions 视图', () => {
+    assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'web', 'sessions.html')), false);
+    const html = readWeb('settings.html');
+    assert.match(html, /id="sessions"[^>]*data-app-view-panel="sessions"/);
+    assert.equal(html.includes('href="/sessions"'), false, '服务台不应再链接旧会话页');
+    assert.match(html, /本版本仅占位：不读取 DSH \/ OpenViking 的会话历史/);
   });
 
   it('A8 GET /console.css 返回 text/css 且含 .syn-nav', async () => {
@@ -342,8 +358,8 @@ describe('web 控制台页面与静态资源（T5）', () => {
     assertNoDangerousApis('settings.html');
   });
 
-  it('A28 sessions.html 不含危险 DOM API', () => {
-    assertNoDangerousApis('sessions.html');
+  it('A28 旧 sessions.html 已删除（不再保留独立旧页）', () => {
+    assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'web', 'sessions.html')), false);
   });
 
   it('A29 console.js 不含危险 DOM API', () => {
@@ -370,23 +386,27 @@ describe('web 控制台页面与静态资源（T5）', () => {
   });
 
   it('A32 web 目录不含任何形如 sk- 的密钥字面量', () => {
-    for (const file of ['index.html', 'settings.html', 'sessions.html', 'console.js', 'console.css']) {
+    for (const file of ['index.html', 'settings.html', 'console.js', 'console.css']) {
       assert.equal(/sk-/.test(readWeb(file)), false, `${file} 不应包含 sk- 字样`);
     }
   });
 
-  it('A33 三页导航链接集合完全一致', () => {
-    const expected = ['/', '/settings', '/sessions'].sort();
-    for (const file of ['index.html', 'settings.html', 'sessions.html']) {
-      const links = navLinks(readWeb(file)).slice().sort();
-      assert.deepEqual(links, expected, `${file} 的导航链接`);
-    }
+  it('A33 旧顶部导航只剩检索页；会话入口指向服务台新视图', () => {
+    const index = readWeb('index.html');
+    const expected = ['/', '/settings', '/settings#sessions'].sort();
+    assert.deepEqual(navLinks(index).sort(), expected);
+    const settings = readWeb('settings.html');
+    assert.equal(navLinks(settings).length, 0, '服务台不再复制旧顶部导航');
+    assert.match(settings, /class="syn-app-nav"/);
+    assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'web', 'sessions.html')), false);
   });
 
-  it('A34 sessions.html 不取数（无 fetch / XMLHttpRequest）', () => {
-    const html = readWeb('sessions.html');
+  it('A34 会话视图不取数：settings.html 无 fetch / XMLHttpRequest 且保留占位说明', () => {
+    const html = readWeb('settings.html');
     assert.equal(/fetch\(/.test(html), false);
     assert.equal(/XMLHttpRequest/.test(html), false);
+    assert.match(html, /本版本仅占位/);
+    assert.match(html, /supported:false/);
   });
 
   it('A35 console.css 不含裸 body 规则（只允许 body[data-page=...] 前缀）', () => {

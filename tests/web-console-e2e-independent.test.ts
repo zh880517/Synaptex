@@ -259,11 +259,10 @@ describe('T5 独立端到端（真实 startService）', () => {
   });
 
   describe('P 页面与静态资源', () => {
-    it('P1 三页 200 + text/html + no-store + nosniff', async () => {
+    it('P1 检索/服务台 200 + text/html + no-store + nosniff；旧 /sessions 302', async () => {
       const pages: Array<[string, string]> = [
         ['/', 'id="query"'],
         ['/settings', 'data-page="settings"'],
-        ['/sessions', 'data-page="sessions"'],
       ];
       for (const [pathname, marker] of pages) {
         const res = await request(port, { method: 'GET', path: pathname });
@@ -272,23 +271,37 @@ describe('T5 独立端到端（真实 startService）', () => {
         assert.equal(res.headers['cache-control'], 'no-store', `${pathname} cache-control`);
         assert.equal(res.headers['x-content-type-options'], 'nosniff', `${pathname} nosniff`);
         assert.equal(res.body.includes(marker), true, `${pathname} 应含标记 ${marker}`);
-        assert.equal(res.body.includes('class="syn-nav"'), true, `${pathname} 应有共享导航`);
       }
+
+      const index = await request(port, { method: 'GET', path: '/' });
+      assert.equal(index.body.includes('class="syn-nav"'), true, '检索页保留旧顶部导航');
+      const settings = await request(port, { method: 'GET', path: '/settings' });
+      assert.equal(settings.body.includes('class="syn-nav"'), false, '服务台不应有旧顶部导航');
+      assert.match(settings.body, /class="syn-app-shell"/);
+
+      const legacy = await request(port, { method: 'GET', path: '/sessions' });
+      assert.equal(legacy.status, 302);
+      assert.equal(legacy.headers.location, '/settings#sessions');
+      assert.equal(legacy.headers['cache-control'], 'no-store');
+      assert.equal(legacy.headers['x-content-type-options'], 'nosniff');
     });
 
-    it('P2 三页导航链接集合一致，且各恰好一个 aria-current 指向自己', async () => {
-      const expected = ['/', '/settings', '/sessions'];
-      const own: Array<[string, string]> = [
-        ['/', '/'],
-        ['/settings', '/settings'],
-        ['/sessions', '/sessions'],
-      ];
-      for (const [pathname, current] of own) {
-        const res = await request(port, { method: 'GET', path: pathname });
-        assert.deepEqual(navLinksOf(res.body).sort(), expected.slice().sort(), `${pathname} 导航链接`);
-        assert.equal(countOf(res.body, 'aria-current="page"'), 1, `${pathname} aria-current 数量`);
-        assert.equal(currentLinkOf(res.body), current, `${pathname} aria-current 指向`);
-      }
+    it('P2 检索页旧导航指向新会话视图；服务台使用独立服务导航', async () => {
+      const index = await request(port, { method: 'GET', path: '/' });
+      const expected = ['/', '/settings', '/settings#sessions'].sort();
+      assert.deepEqual(navLinksOf(index.body).sort(), expected, '检索页导航链接');
+      assert.equal(countOf(index.body, 'aria-current="page"'), 1, '检索页 aria-current 数量');
+      assert.equal(currentLinkOf(index.body), '/', '检索页 aria-current 指向');
+
+      const settings = await request(port, { method: 'GET', path: '/settings' });
+      assert.equal(settings.body.includes('class="syn-nav"'), false);
+      assert.equal((settings.body.match(/class="syn-app-nav-item"/g) ?? []).length, 3);
+      assert.equal(settings.body.includes('class="syn-app-head"'), false);
+      assert.equal(countOf(settings.body, 'aria-current="true"'), 1, '服务台当前视图数量');
+      assert.match(settings.body, /data-app-view="overview"[^>]*aria-current="true"/);
+
+      const legacy = await request(port, { method: 'GET', path: '/sessions' });
+      assert.equal(legacy.status, 302, '/sessions 必须跳到服务台会话视图');
     });
 
     it('P3 检索页仍是原页面（id="query" + /api/search 字面量）', async () => {
@@ -320,15 +333,16 @@ describe('T5 独立端到端（真实 startService）', () => {
       assert.equal(res.body, '');
     });
 
-    it('P7 CSP 只在 /settings 与 /sessions，/ 没有', async () => {
-      for (const pathname of ['/settings', '/sessions']) {
-        const res = await request(port, { method: 'GET', path: pathname });
-        const csp = headerText(res.headers, 'content-security-policy');
-        assert.match(csp, /default-src 'self'/, `${pathname} CSP`);
-        assert.match(csp, /form-action 'self'/, `${pathname} CSP form-action`);
-      }
+    it('P7 CSP 只在 /settings，/ 没有，旧 /sessions 只有兼容跳转', async () => {
+      const settings = await request(port, { method: 'GET', path: '/settings' });
+      const csp = headerText(settings.headers, 'content-security-policy');
+      assert.match(csp, /default-src 'self'/, '/settings CSP');
+      assert.match(csp, /form-action 'self'/, '/settings CSP form-action');
       const index = await request(port, { method: 'GET', path: '/' });
       assert.equal(index.headers['content-security-policy'], undefined, '/ 不应有 CSP');
+      const legacy = await request(port, { method: 'GET', path: '/sessions' });
+      assert.equal(legacy.status, 302);
+      assert.equal(legacy.headers['content-security-policy'], undefined, '跳转响应不需要 CSP');
     });
 
     it('P8 静态资源 MIME：css / js / 直达 html', async () => {
@@ -952,7 +966,7 @@ describe('T5 独立端到端（真实 startService）', () => {
 
     it('X4 web/ 静态扫描：无危险 DOM/执行 API、无存储、无 sk- 字面量', () => {
       const banned = ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'new Function'];
-      for (const file of ['index.html', 'settings.html', 'sessions.html', 'console.js', 'console.css']) {
+      for (const file of ['index.html', 'settings.html', 'console.js', 'console.css']) {
         const text = readWebFile(file);
         for (const needle of banned) {
           assert.equal(text.includes(needle), false, `${file} 不应含 ${needle}`);

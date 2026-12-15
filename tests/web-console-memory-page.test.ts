@@ -161,7 +161,7 @@ describe('P2 S5：管理页记忆查询开关区块（静态锁）', () => {
       assert.ok(index > last, `${needle} 的位置或存在性异常`);
       last = index;
     }
-    assert.equal(/aria-current="page"/.test(html), true, '导航仍标记当前页');
+    assert.match(html, /data-app-view="overview"[^>]*aria-current="true"/, '服务台导航仍标记当前视图');
   });
 
   it('W11 坏 JSON/形状非法时只启用「恢复」：应用与开关禁用，恢复可用（F9）', () => {

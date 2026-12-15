@@ -2,7 +2,8 @@
  * `web/` 目录服务（T5）：页路由 + 静态资源解析 + 防穿越。
  *
  * 安全边界（t5-plan §4.1）：
- * - 页路由是**精确表**（`/`、`/settings`、`/sessions`），不参与任何路径算术；
+ * - 页路由是**精确表**（`/`、`/settings`），不参与任何路径算术；
+ *   `/sessions` 不再有独立旧页：`routes-console.ts` 把它 302 到 `/settings#sessions`（服务台会话视图）；
  * - 资源路径只解码一次；显式拒绝 NUL、盘符/ADS（`:`）、UNC（`\\`），再对 `path.resolve`
  *   结果做 `WEB_ROOT` 前缀断言（Windows 绝对路径段/反斜杠会覆盖 base，必须断言）；
  * - 扩展名白名单：不在表内一律视为不存在（`.json` 不在白名单——`web/` 没有 JSON 资产，
@@ -24,7 +25,6 @@ export const WEB_ROOT = path.dirname(fileURLToPath(new URL('../../../web/index.h
 export const PAGE_ROUTES: ReadonlyMap<string, string> = new Map([
   ['/', 'index.html'],
   ['/settings', 'settings.html'],
-  ['/sessions', 'sessions.html'],
 ]);
 
 /** 扩展名 → MIME（白名单：不在表内一律 404；**不含** `.json`，见文件头安全边界）。 */

@@ -20,7 +20,7 @@
 * 不做多用户/云端/公网访问；服务只绑定 `127.0.0.1`。
 * 不做 CLI 产品入口（内部开发脚本除外）；不要求用户安装终端命令。
 * 不改变 OpenViking 的采集逻辑；记忆采集保持后台运行（详见 §6）。
-* 不做会话页的完整内容（仅保留入口与 API 契约，后续迭代）。
+* 不做会话视图的完整内容（服务台保留占位入口与 API 契约，后续迭代）。
 
 ## 2. 运行架构
 
@@ -34,8 +34,8 @@
 ┌───────────────────────────────▼─────────────────────────────────────────────┐
 │  Synaptex 常驻服务（Node，绑定 127.0.0.1:<port>，单进程）                    │
 │  ├─ /            检索页（现有能力，后续可并入控制台导航）                    │
-│  ├─ /settings    管理页：状态 / LLM / 检索 / 记忆后端 / 日志 / 备份          │
-│  ├─ /sessions    会话页（占位，后续扩展）                                    │
+│  ├─ /settings    服务台：概览 / 检索 / 会话 + 状态与设置弹框（含 MCP 接入）     │
+│  ├─ /sessions    旧入口 → 302 /settings#sessions（无独立旧页）              │
 │  ├─ /mcp         MCP 查询接口（Streamable HTTP）                             │
 │  ├─ /api/*       控制台 JSON API（设置读写、测试、诊断、统计）               │
 │  ├─ Gateway / AnswerService                                                  │
@@ -79,10 +79,12 @@
 | :--- | :--- | :--- |
 | `/` | 检索页（现有 `web/index.html`） | 保留；顶部导航加入口 |
 | `/settings` | 管理页（默认由托盘打开） | **本期实现骨架 + LLM 设置** |
-| `/sessions` | 会话页 | 占位（导航 + “后续版本提供”），API 返回空/未实现 |
+| `/sessions` | 旧会话入口 | 302 → `/settings#sessions`（服务台会话视图；无独立旧页），API 返回空/未实现 |
 | `/mcp` | MCP（Streamable HTTP） | 本期实现 |
 
-统一导航：`检索` / `管理` / `会话`；管理页为托盘单击默认页。
+检索页保留旧顶部导航（`检索` / `管理` / `会话`，会话入口指向 `/settings#sessions`）；服务台使用顶部栏 + 左侧服务导航；管理页为托盘单击默认页。
+
+> **管理页布局（2026-12-14）**：`/settings` 是服务台壳——**顶部栏**左侧为品牌标题 + 折叠按钮，右侧为“搜索功能 / 状态 / 设置”按钮；左侧是可收起的**服务入口**（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）；搜索按钮是命令面板（跳转服务视图与设置分区）。**状态与设置打开非全屏弹框**，弹框内部左侧是设置分区（服务状态 / LLM 设置 / OpenViking 源 / 记忆查询 / 日志与诊断 / MCP 接入）。URL hash（`#status`/`#llm`/`#sources`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框；主区用 `#overview`/`#search`/`#sessions` 切换，不再有每个视图重复的全局页头。旧 `/sessions` 只做 302 兼容跳转。
 
 ## 4. 管理页设计
 
@@ -231,6 +233,7 @@
 | `GET /api/settings/openviking-memory` | 当前查询开关状态与配置路径（**已实现**，P2） |
 | `POST /api/settings/openviking-memory` | `{queryAccess:"on"|"off"}`；采集键不动；备份+原子写（**已实现**，P2） |
 | `POST /api/settings/openviking-memory/restore` | `{name}`（备份文件名）；整份文件回到该备份（**已实现**，P2/D6） |
+| `GET /api/integration/agents` | MCP 接入检测：手动提示词 + DSH / Claude Code / Codex 目录检测与配置片段（**已实现**） |
 | `GET /api/sessions` | 会话页占位数据（本期返回未实现） |
 | `POST /mcp` | MCP Streamable HTTP 查询接口（search/answer/expand） |
 | `POST /api/shutdown` | 托盘/页面请求优雅退出（本地回环 + 同源保护） |
@@ -247,6 +250,8 @@
 * DSH 接入用 `@deepseek-ai/dsh-mcp-client`：`transport: streamable-http`、`url: http://127.0.0.1:4318/mcp`、`serverName: synaptex`。
 * 过渡期 stdio 入口保留为内部兼容，但**不再作为产品文档入口**；M2 实施完成后评估移除。
 * 若同时使用 OpenViking 插件：建议在管理页把“查询”关掉（§4.5），保留其采集；Agent 只看到 Synaptex 的 3 个工具，避免上下文膨胀。
+
+**Agent 接入（2026-12-14）**：设置弹框的 MCP 分区提供两种方式——① 手动接入：给一段提示词，用户复制到任意可对话 Agent，由 Agent 自己写 MCP 配置；② 常用工具：只读检测本机 `~/.dsh`、`~/.claude(.json)`、`~/.codex`，检测到目录后才显示“接入”按钮，点击打开配置向导（DSH YAML / Claude JSON / Codex TOML 片段 + 复制），**不自动改写外部工具配置**。目录检测与片段由 `GET/HEAD /api/integration/agents` 提供。
 
 ## 7. 无 CLI 化与迁移
 
@@ -353,11 +358,11 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | 路由 | 状态 | 实现位置 |
 | :--- | :--- | :--- |
 | `/` | **已实现（保留检索页 + 统一导航/样式链接）** | `web/index.html`；`server/static.ts` 的 `PAGE_ROUTES` |
-| `/settings` | **已实现（五区块：服务状态 / LLM / OpenViking 源 / 记忆查询开关 / 日志与诊断）** | `web/settings.html`、`web/console.js`、`web/console.css` |
-| `/sessions` | **已实现占位**（不取数、不造假数据） | `web/sessions.html` |
+| `/settings` | **已实现（服务台壳：左侧可收起服务入口 + 左上角“状态与设置”非全屏弹框；弹框内部左侧为 6 个设置分区，含 MCP 接入）** | `web/settings.html`、`web/console.js`、`web/console.css` |
+| `/sessions` | **旧入口兼容**：302 → `/settings#sessions`；会话占位已并入服务台视图（不取数、不造假数据） | `src/server/routes-console.ts`、`web/settings.html` |
 | `/mcp` | **已实现（T6）**：`POST` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404 | `src/mcp-http/`；`server/router.ts` 挂载（详见 `docs/architecture.md` §18） |
 
-* 导航为三页静态复制的同一片段（`nav.syn-nav`，仅 `aria-current` 不同），不依赖 JS 注入。
+* 旧顶部导航（`nav.syn-nav`）只保留在检索页；服务台使用独立的顶部栏 + 左侧服务导航（`syn-topbar` / `syn-app-nav`）。`/sessions` 仅做兼容跳转，不再有独立静态旧页。
 
 ### 12.2 §4 管理页区块
 
@@ -404,7 +409,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 
 1. 写接口的 `Origin` 允许集是**同端口回环三写法**（`127.0.0.1` / `localhost` / `[::1]`），设计 §4 只写 `127.0.0.1`（Q3 裁决：同一监听器的同源等价写法，端口强校验）。
 2. overview 的 `tray` 段固定 `{supported:false, reason}`：托盘宿主是独立进程，服务侧不可探测（Q7，不假装有数据）。
-3. `/settings`、`/sessions` 加 `Content-Security-Policy`；`/` 不加（内联脚本页，加 CSP 只能 `'unsafe-inline'`，Q9）。
+3. `/settings` 加 `Content-Security-Policy`；`/` 不加（内联脚本页，加 CSP 只能 `'unsafe-inline'`，Q9）；`/sessions` 只是 302 兼容跳转。
 4. 页面**不提供**无接口能力的输入项。**已收口**：记忆开关（P2）、重建进度/历史（P3）、日志查看/导出/备份下载（P4）均已随各自接口上线；网关/检索参数仍无写接口、页面继续不提供。
 5. `/mcp` **不复用**控制台 CSRF：MCP 客户端非浏览器（不带 `Origin` / `X-Synaptex-Request`），套用守卫会让 DSH 全部 403；仍只 bind 回环，控制台写接口守卫不受影响（`docs/architecture.md` §18.3）。
 6. `dsh-check`（内嵌 DSH 自检）**无页面等价物**：它是内部维护命令（`node dist/src/cli.js dsh-check`），管理页只展示 DSH profile 路径与 answer 开关，不提供触发自检的接口（`docs/architecture.md` §19.1）。

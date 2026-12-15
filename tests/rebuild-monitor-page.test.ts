@@ -81,8 +81,8 @@ describe('P3 S5：重建进度/历史区块（静态锁）', () => {
     const html = readWeb('settings.html');
     assert.ok(html.indexOf('id="rebuild-status"') < html.indexOf('id="memory"'), '进度区块必须在记忆区块之前');
     assert.ok(html.indexOf('id="rebuild-history"') < html.indexOf('id="memory"'), '历史区块必须在记忆区块之前');
-    // 不新增 panel、不改导航
-    assert.equal((html.match(/<section id="/g) ?? []).length, 5, '仍是 5 个 panel（status/llm/sources/memory/logs）');
+    // 原 5 个 panel + 追加的 MCP 接入 panel。
+    assert.equal((html.match(/<section id="/g) ?? []).length, 6, '应有 6 个 panel（status/llm/sources/memory/logs/mcp）');
   });
 
   it('W2 历史表头 6 列（含「范围」），且源码里 tbody 不含假数据行', () => {
@@ -326,6 +326,6 @@ describe('P3 S5：真实页面与既有区块', () => {
       assert.ok(index > last, `${needle} 的位置或存在性异常`);
       last = index;
     }
-    assert.equal(/aria-current="page"/.test(html), true, '导航仍标记当前页');
+    assert.match(html, /data-app-view="overview"[^>]*aria-current="true"/, '服务台导航仍标记当前视图');
   });
 });

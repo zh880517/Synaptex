@@ -2,7 +2,7 @@
 
 本地知识检索网关：把知识库（当前为 OpenViking resources）转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
-> **目标形态（M2）**：常驻 Windows 托盘服务 + Web 控制台（管理页 / 检索页 / 会话页；管理页含 **LLM 设置**：HTTP 接口、模型、默认思考强度、密钥，以及 **OpenViking 源配置**：单源兼容/多源、启停、测试连接、按 source 重建索引）+ HTTP `/mcp`，**不提供用户 CLI**；HTTP/MCP/控制台与内嵌 DSH 跑在**同一个 Node 进程**，DSH 经进程内接口调用、不启独立进程。设计见 [web-console-design.md](docs/web-console-design.md)。
+> **目标形态（M2）**：常驻 Windows 托盘服务 + Web 控制台（服务台 / 检索页；会话在服务台内、MCP 接入在“状态与设置”弹框内；服务台含 **LLM 设置**：HTTP 接口、模型、默认思考强度、密钥，以及 **OpenViking 源配置**：单源兼容/多源、启停、测试连接、按 source 重建索引）+ HTTP `/mcp`，**不提供用户 CLI**；HTTP/MCP/控制台与内嵌 DSH 跑在**同一个 Node 进程**，DSH 经进程内接口调用、不启独立进程。设计见 [web-console-design.md](docs/web-console-design.md)。
 >
 > **T7 已落地（2026-12-08）**：包内**无用户 bin**；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`。旧命令只剩**内部维护**形态（`node dist/src/cli.js <cmd>`，见文末「内部维护命令」），不得写进安装/升级/发布说明。
 >
@@ -47,7 +47,7 @@ npm pack             # 生成 tgz（不安装、不发布）
 npm pack --dry-run   # 只看清单
 ```
 
-包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（`npm pack` 实测 **162 项 / ≈346173 B，2026-12-09 P4 收口**）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。`tray-host/` 不在包内（随仓库使用）。
+包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（当前 `npm pack` 实测 **163 项**，2026-12-14；2026-12-09 P4 收口时为 162 项 / ≈346173 B）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。`tray-host/` 不在包内（随仓库使用）。
 
 ### 启动与首次使用
 
@@ -268,6 +268,7 @@ HTTP：
 | `GET/HEAD /api/settings/export?what=config` | 脱敏 `config.json` 导出（`attachment`；不含 `secrets/llm.bin` 与 `ovcli.conf`；不落盘） |
 | `GET/HEAD /api/settings/backups` | 已有 `config.json.bak-*` 列表（裸数组、倒序、≤200、无路径/内容） |
 | `GET/HEAD /api/settings/backups/download?name=` | 单个备份**原样字节**下载（名单成员 + 路径 + ≤1MiB 守卫） |
+| `GET/HEAD /api/integration/agents` | MCP 接入检测：手动接入提示词 + DSH / Claude Code / Codex 目录检测与配置片段（只读） |
 
 `/api/search`、`/api/answer` 成功请求各向 stderr 输出一条单行 JSON 结构化日志（`event/query/queryChars/project/scopes/degraded/latencyMs/resultCount`，answer 另含 `mode/answerChars/citations/abstain`；query 截断到 120 字符，不打印请求头/密钥），可用 `createHttpServer({log:null})` 关闭。字段与口径见架构文档 §14。
 
@@ -358,7 +359,7 @@ Phase 2 · P4 新增（日志与备份导出，2026-12-09）：
 * **导出/备份边界**：只导出 `config.json`（深层脱敏：敏感键与 `memoryTools[].headers/env` → `***`，URL userinfo 脱敏），**不含** `secrets/llm.bin` 与 `ovcli.conf`；备份只列/下载已有 `config.json.bak-*`（名字白名单 + `isStrictlyInside` + ≤1MiB），**不做**配置导入与整包数据目录备份/回滚（backlog）。
 * **已知限制**：无浏览器自动化（页面静态锁 + 真实 HTTP）；托盘日志文件每次托盘启动截断；`level` 是**写入通道**不是严重度；备份下载为**原样字节**（可能含连接凭据，页面已提示勿外发）；备份下载仍有 `lstat→read` 竞态残余。详见 `docs/architecture.md` §23.6。
 
-测试 **1445** 项（95 个测试文件，2026-12-09 P4 实测；基线 1019 → 1036（T9）→ 1150（P2）→ 1237（P3）→ 1245（P3 返修 F1–F8）→ 1251（P3 独立测试）→ 1323（P4-A）→ 1363（P4-B）→ 1391（P4-C）→ 1434（P4-D 返修）→ 1445（P4 独立测试），用例只增）。
+测试 **1462** 项（97 个测试文件，2026-12-14 MCP 接入移入设置弹框 + 弹框叠加滚动锁实测；基线 1019 → 1036（T9）→ 1150（P2）→ 1237（P3）→ 1245（P3 返修 F1–F8）→ 1251（P3 独立测试）→ 1323（P4-A）→ 1363（P4-B）→ 1391（P4-C）→ 1434（P4-D 返修）→ 1445（P4 独立测试）→ 1451（管理页页签 +6）→ 1452（服务台壳 7 例，净 +1）→ 1459（MCP Agent 接入 +7）→ 1460（清理会话页残留 +1）→ 1461（MCP 接入移入设置弹框 +1）→ 1462（弹框叠加滚动锁 +1），用例只增）。
 
 默认关闭（有实现，按需开启）：strict citation verifier（以延迟换支持率）、记忆工具联邦（`federation.enabled`）。
 
@@ -370,7 +371,7 @@ Phase 2 · P4 新增（日志与备份导出，2026-12-09）：
 * answerability 为启发式门禁（top1 词面/分数量阈值），不是模型级「无答案」检测；阈值按当前 KB 口径校准，换 KB/领域需重标。
 * 多跳答案质量仍不足（M1.1b 部分达成，目标未达）；列入可选 M1.1c（两遍生成/按子问题检索/更强模型）。
 * 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
-* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 162 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
+* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 163 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
 * T9 收口后的残余风险与整体边界（24 条已登记残余 + 待人工项、`tray-host/` 发布边界）见 [T9 验收记录](docs/m2-phase1-acceptance.md) §4 与 `docs/architecture.md` 各节「已知限制」（§15.7/§17.6/§18.6/§19.4/§20.5）。
 
 ## 测试

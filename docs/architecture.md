@@ -81,7 +81,7 @@ flowchart LR
 | 入口 | 形态 / 落点 |
 | :--- | :--- |
 | 托盘宿主 | **已交付（T8，2026-12-08，§20）**：双击 `tray-host/synaptex-tray.vbs` 即启（无控制台、无需终端）；启动/守护一个服务进程、五项菜单、退出先优雅停 |
-| Web 控制台 | `GET /`（检索页）、`GET /settings`（管理：LLM / OpenViking 源 / 索引 / 状态）、`GET /sessions`（占位） |
+| Web 控制台 | `GET /`（检索页）、`GET /settings`（服务台：概览 / 检索 / 会话 + 状态与设置弹框，弹框内含 MCP 接入）、`GET /sessions`（旧入口 → 302 `/settings#sessions`） |
 | MCP | `POST /mcp`（Streamable HTTP，无状态 + JSON 响应，§18） |
 | 健康检查 | `GET /health` |
 
@@ -426,7 +426,7 @@ DSH 只允许输出一个 JSON 对象：
 
 ### 7.1 HTTP
 
-> T5 已实现 Web 控制台（`/`、`/settings`、`/sessions`）与设置/索引 API（详见 §17）；T6 已实现 MCP Streamable HTTP（`POST /mcp`，详见 §18）。下表 = **当前已实现**端点；除新增控制台路由与 `/mcp` 外，旧端点的响应形状逐字不变（现有测试锁定）。
+> T5 已实现 Web 控制台（`/`、`/settings`；`/sessions` 现为 302 兼容跳转）与设置/索引 API（详见 §17）；T6 已实现 MCP Streamable HTTP（`POST /mcp`，详见 §18）。下表 = **当前已实现**端点；除新增控制台路由与 `/mcp` 外，旧端点的响应形状逐字不变（现有测试锁定）。
 
 | 方法 / 路径 | 请求 | 返回 |
 | :--- | :--- | :--- |
@@ -440,7 +440,7 @@ DSH 只允许输出一个 JSON 对象：
 | `POST /api/feedback` | `{ queryId?, usedIds?, negative? }` | `{ ok: true }` |
 | `GET /` | — | 本地检索页（`web/index.html`） |
 | `GET /settings` | — | 管理页（`web/settings.html`，CSP + nosniff） |
-| `GET /sessions` | — | 会话占位页（`web/sessions.html`） |
+| `GET /sessions` | — | 旧入口兼容：302 → `/settings#sessions`（无独立旧页） |
 | `GET /<asset>` | — | `web/` 静态资源（扩展名白名单 + 防穿越）；失败与 `/nope` 同形 404 |
 | `GET /api/settings/overview` | `?probe=1`（可选） | 版本/端口/路径/LLM/OpenViking/索引/统计摘要（§17.2） |
 | `GET/PUT /api/settings/llm` | 视图 / `LlmSettingsSaveInput` | LLM 设置视图 / 保存并热应用（写接口需 CSRF 三条件，§17.3） |
@@ -453,6 +453,7 @@ DSH 只允许输出一个 JSON 对象：
 | `GET/HEAD /api/settings/openviking-memory` | — | **P2**：记忆查询开关视图（文件层解析值；§21.4） |
 | `POST /api/settings/openviking-memory` | `{queryAccess:'on'\|'off', expectedDigest?}` | **P2**：写 `plugin.dsh` 四键（备份+原子写+回读校验） |
 | `POST /api/settings/openviking-memory/restore` | `{name\|backup, expectedDigest?}` | **P2**：整文件回备份（采集守卫，§21.3） |
+| `GET/HEAD /api/integration/agents` | — | MCP 接入检测：手动接入提示词 + DSH / Claude Code / Codex 目录检测与配置片段（只读，不写外部工具配置） |
 | `GET /api/sessions` | — | `{supported:false, reason:'coming in Phase 3', items:[]}` |
 | `POST /api/shutdown` | 空体 / `{}` | 202 `{ok:true, closing:true}`（先写响应，再在 flush 后优雅退出） |
 | `POST /mcp` | JSON-RPC 2.0（`Content-Type: application/json`；`Accept` 需含 `application/json` + `text/event-stream`） | MCP Streamable HTTP：`200` + JSON-RPC result/error（无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404（§18） |
@@ -496,6 +497,8 @@ src/
 │  ├─ rebuild-monitor.ts  #   P3：索引重建进度/历史（状态机 + index-history.json，§22）
 │  ├─ service.ts          #   createSettingsService（唯一配置所有者；T3/T4 复用）
 │  └─ index.ts            #   稳定导出面
+├─ integration/           # MCP 接入检测（§17.2 R19）
+│  └─ agents.ts           #   DSH / Claude Code / Codex 目录只读检测 + YAML/JSON/TOML 片段
 ├─ types.ts               # 对外类型与接口
 ├─ gateway.ts             # 候选召回 → rankSections → 指针
 ├─ federation.ts          # M1.3：Federation 合并 + FederatedGateway 外层 wrapper（默认关闭）
@@ -1089,11 +1092,11 @@ preflight（sources-validate）→ patch
 
 | 文件 | 职责 | 禁止 |
 | :--- | :--- | :--- |
-| `src/server/console-types.ts` | `HttpConsoleDeps` 窄接口（settings 只读 + llm/sources 门面 + dataDir/startedAt/shutdown/log；P4 追加 `settings.snapshot` 可选 `text/raw`、`settings.listBackups?`、`logs?: HttpLogs`） | 运行期 import（纯类型，避免循环依赖） |
+| `src/server/console-types.ts` | `HttpConsoleDeps` 窄接口（settings 只读 + llm/sources 门面 + dataDir/startedAt/shutdown/log；P4 追加 `settings.snapshot` 可选 `text/raw`、`settings.listBackups?`、`logs?: HttpLogs`；新追加可选 `agentIntegration`） | 运行期 import（纯类型，避免循环依赖） |
 | `src/server/api-errors.ts` | 控制台错误体 `{error:{code,message,fields?}}` 与 `SettingsError`/`SourcesRebuildError`/`HttpError` → 状态码的**唯一**映射；`sendApiMethodNotAllowed` | 输出 `details`、回显未知错误 `message`、加 CORS 头 |
 | `src/server/csrf.ts` | 写接口三条件（Content-Type / `X-Synaptex-Request` / Origin）+ 本连接端点推导（`requestOrigin`） | 在 router 做全局拦截（既有 3 个 POST 不得受影响） |
 | `src/server/routes-settings.ts` | R1-R7：`/api/settings/llm*`、`/api/settings/sources*`、`/api/index/rebuild`；P4 R16-R18（导出/备份） | 复制门面校验规则；guard 之前读 body |
-| `src/server/routes-console.ts` | R8-R14：overview / sessions / shutdown（关闭失败经 `deps.log` 诊断）/ 页面与静态分发；P4 R15 `/api/logs` | 新写 404 分支；遮蔽 `/mcp`（T6 路由必须插在本分发之前） |
+| `src/server/routes-console.ts` | R8-R14：overview / sessions / shutdown（关闭失败经 `deps.log` 诊断）/ 页面与静态分发；P4 R15 `/api/logs`；R19 `/api/integration/agents` | 新写 404 分支；遮蔽 `/mcp`（T6 路由必须插在本分发之前） |
 | `src/server/overview.ts` | `SettingsOverview` 装配、`emptyRetrievalStats`/`emptyFeedbackCounts`（router 复用）、`packageVersion()` | 默认探测网络（`?probe=1` 才探测） |
 | `src/server/static.ts` | `web/` 目录服务：精确页路由、MIME 白名单、防穿越、读文件 | 服务白名单外扩展名；路径算术不做前缀断言；保留旧 `readIndexHtml` |
 | `src/server/request.ts` | 新增 `MAX_CONSOLE_BODY_BYTES`(256KB) / `readOptionalJsonObject`（空体 → `{}`） | 改动 `readJsonObject`（64KB / 空体 400 语义逐字不动） |
@@ -1118,11 +1121,13 @@ preflight（sources-validate）→ patch
 | R8 | `GET /api/settings/overview` | `?probe=1`（可选） | 200 `SettingsOverview`；探测异常时 `openviking.connectivity.error` 为固定文案「探测失败（详情见服务日志）」（详情只进 `deps.log`，不回显 `err.message`） | 503 `EUNAVAILABLE` |
 | R9 | `GET /api/sessions` | — | 200 `{supported:false, reason, items:[]}`（恒定） | 405 `EMETHOD` |
 | R10 | `POST /api/shutdown` | 空体 / `{}` | 202 `{ok:true, closing:true}` | 403 `EFORBIDDEN` / 503 `EUNAVAILABLE` |
-| R11-R14 | `GET`/`HEAD` `/`、`/settings`、`/sessions`、`/<asset>` | — | 200 + MIME（`.html/.css/.js/.svg/.png/.ico/.webp`；**不含 `.json`**） | 405（非 GET/HEAD）/ **404 一律回 router 原 JSON 形状** |
+| R11-R14 | `GET`/`HEAD` `/`、`/settings`、`/<asset>` | — | 200 + MIME（`.html/.css/.js/.svg/.png/.ico/.webp`；**不含 `.json`**） | 405（非 GET/HEAD）/ **404 一律回 router 原 JSON 形状** |
 | R15 | `GET`/`HEAD` `/api/logs` | `?source=buffer\|file&name=&limit=` | 200 `LogsBufferView`（`source/lines/limit/total/dropped/truncated/files/warnings` 8 键）或 `LogsFileView`（同 8 键）；`source` 缺省=buffer | 400 `EINVALID`（name/source 非法）/ 405 `EMETHOD` / 503 `EUNAVAILABLE` / 500 `EINTERNAL` |
 | R16 | `GET`/`HEAD` `/api/settings/export` | `?what=config` | 200 脱敏 `config.json` 文本 + `content-disposition: attachment`；`what` 缺省=config | 400 `EINVALID`（非法/重复 `what`、>1MiB）/ 405 / 503 `EUNAVAILABLE` |
 | R17 | `GET`/`HEAD` `/api/settings/backups` | — | 200 **裸数组** `[{name,createdAt,size}]`（倒序、≤200、无 path/内容） | 405 / 503 `EUNAVAILABLE` |
 | R18 | `GET`/`HEAD` `/api/settings/backups/download` | `?name=` | 200 备份**原样字节** + `attachment; filename="<name>"`；≤1MiB | 400 `EINVALID`（缺/穿越/名单外/非普通/0 字节/过大）/ 405 / 503 `EUNAVAILABLE` |
+| R19 | `GET`/`HEAD` `/api/integration/agents` | — | 200 `McpIntegrationView`：`server` + `manual.prompt` + `agents[]`（DSH / Claude Code / Codex 的 `detected/path/configPath/profiles/snippet/instructions`） | 405 `EMETHOD` + `allow: GET` / 503 `EUNAVAILABLE`（缺 `agentIntegration`） |
+| R20 | `GET`/`HEAD` `/sessions` | — | 302 `location: /settings#sessions`；不再服务 `sessions.html` | 405 `EMETHOD` |
 
 * 错误体：`{error:{code,message,fields?}}`（`fields` 空数组不输出）；**不设任何 CORS 头**。
 * **D4 前置防御**：`SecretStoreError{ENOTSUP}`（沿 `cause` 链 ≤4 层、按鸭子类型 `name + code` 识别）→ `503 EUNAVAILABLE`，**不新增** `ENOTSUP` 顶层错误码；`EDPAPI`/`EWRITE` 不特殊映射（仍走 `EBUILD`→500）。当前代码路径**不可达**（T2 已把 `beforePersist` 的密钥错误包成 `EBUILD`），属防御分支，只用假门面构造测试（S9b-S9e）。
@@ -1147,25 +1152,24 @@ preflight（sources-validate）→ patch
 ### 17.4 静态服务与防穿越
 
 * `WEB_ROOT` = `dirname(fileURLToPath(new URL('../../../web/index.html', import.meta.url)))`（`dist/src/server/` 上三级 = 仓库根）。
-* 页路由是**精确表**：`/`→`index.html`、`/settings`→`settings.html`、`/sessions`→`sessions.html`；不做 301/302 归一（`/settings/` 走 404）。
+* 页路由是**精确表**：`/`→`index.html`、`/settings`→`settings.html`；`/sessions` 在路由层单独 302 到 `/settings#sessions`（不再有 `sessions.html`）；其余路径不做 301/302 归一（`/settings/` 走 404）。
 * 资源解析顺序：原始含 `%00` → 拒；`decodeURIComponent` **只解码一次**（URIError → 404）；解码后含 NUL/`:`（盘符、ADS）、以 `\` 或 `//` 开头 → 拒；`path.resolve(WEB_ROOT, rel)` 后断言严格位于 `WEB_ROOT` 下；扩展名白名单（`.html/.css/.js/.svg/.png/.ico/.webp`；`.json` 刻意不在表内——`web/` 没有 JSON 资产，配置/密钥 JSON 即使被拷进 `web/` 也不会被服务）。
 * 已用**原始 socket**覆盖 10 类载荷（`/../package.json`、`/..%2f…`、`/%2e%2e/…`、`/a/../../…`、反斜杠、`%00`、盘符两种、UNC，以及**真逃逸**载荷 `/%2e%2e%2f.tmp/tests/<dir>/probe.css`），全部 404 且响应不含被指向文件的内容（`tests/web-console-pages.test.ts` A14-A22 + T9 新增 A16d）。
 * 两道防线各自能挡住什么（T9 实测，修正早期描述）：① **URL 解析层**会把 `..`/`%2e%2e`/`.%2e`/`%2e.` 当 dot-segment 归一化，所以 `/../x`、`/%2e%2e/x` 到不了 `resolveAsset`；② 能被 `resolveAsset` 解码出 `/../` 的载荷必须写成 `%2e%2e%2f`（段内含编码斜杠 → 不是 dot-segment），此时只有 **`WEB_ROOT` 前缀断言**能拦住它（落点扩展名在白名单内、文件真实存在也会被拒）。A16d 专门锁这条：落点是 `.tmp/tests` 里真实存在的 `.css`，去掉前缀断言就会 200 泄内容。
 * 不做 `realpath`：`web/` 只放仓库自己提交的普通文件（R6，见 §17.6）。
-* 响应头：`content-type`（上表白名单）、`content-length`、`cache-control: no-store`、`x-content-type-options: nosniff`、`referrer-policy: no-referrer`；`/settings`、`/sessions` 额外 `content-security-policy: default-src 'self'; base-uri 'none'; form-action 'self'`（`/` 是内联脚本页，不加）。
+* 响应头：`content-type`（上表白名单）、`content-length`、`cache-control: no-store`、`x-content-type-options: nosniff`、`referrer-policy: no-referrer`；`/settings` 额外 `content-security-policy: default-src 'self'; base-uri 'none'; form-action 'self'`（`/` 是内联脚本页，不加）。
 * 失败一律落回 router 的 404 表达式（`{error:'not found', path}`）：不区分"不存在"与"越界"，不新写 HTML 404 页。
 
 ### 17.5 页面结构
 
 | 文件 | 内容 |
 | :--- | :--- |
-| `web/index.html` | 原检索页 + 统一导航 + `/console.css` 链接（内联样式/脚本原样保留） |
-| `web/settings.html` | 五区块：服务状态（版本/时长/地址/路径/配置校验/连通性按钮/索引表/告警 + P4 `#logs` 入口链接）、LLM（baseUrl/model/档位/apiKeyEnv/key/答案参数 + 测试/保存/清除）、OpenViking 源（单↔多切换、源行编辑、测试/保存/重建/按源结果）、记忆查询开关（P2）、日志/诊断（P4：`#logs-kv` 路径 + 缓冲尾部 + 托盘 3 文件只读尾部 + 配置导出 + 备份列表/下载） |
-| `web/sessions.html` | 占位：不 fetch、不造假数据，不加载 `console.js` |
+| `web/index.html` | 原检索页 + 顶部导航（会话入口指向 `/settings#sessions`）+ `/console.css` 链接（内联样式/脚本原样保留） |
+| `web/settings.html` | **服务台壳**：顶部栏左侧是品牌标题 + 折叠按钮，右侧是“搜索功能 / 状态 / 设置”三个按钮；左侧是可收起的服务导航（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）。“搜索功能”是命令面板（可跳转服务视图与设置分区），“状态/设置”打开**非全屏 `<dialog>`**；弹框内部左侧是 6 个设置分区（服务状态 → LLM → OpenViking 源 → 记忆查询 → 日志与诊断 → MCP 接入，原 5 个源码顺序不变）。主区概览为服务卡片；MCP 接入放在设置弹框的 MCP 分区（端点/工具、手动接入提示词，以及 DSH / Claude Code / Codex 的目录检测与接入向导）；服务台不再有每个视图重复的全局页头。设置内容与 P2/P3/P4 既有区块原样保留 |
 | `web/console.css` | 导航 + 管理页样式；**无裸 `body/main/header/form/button` 规则**（避免覆盖检索页内联样式）；P4 日志行/徽标/尾部样式 |
 | `web/console.js` | IIFE + 唯一网络出口 `api()`（自动 JSON 头 + CSRF 头 + 错误体解析）；全部渲染走 `textContent`/`createElement`/`replaceChildren`；密钥输入永不回填、请求后立即清空；请求在飞时按钮 `disabled`+`aria-busy`；409 提示刷新；重建索引 180s `AbortController`；P4 `logs`/`backups` 两路独立错误态、`<a download>` 直连、`formatBytes` |
 
-导航是**三页静态复制的同一片段**（`nav.syn-nav`，仅 `aria-current` 不同），不依赖 JS 注入：`console.js` 挂掉时页面仍可读。
+旧顶部导航（`nav.syn-nav`）只保留在检索页；服务台使用独立的顶部栏 + 左侧服务导航（`syn-topbar` / `syn-app-nav`），服务视图由 `console.js` 切换（无 JS 时默认概览可见）。`/sessions` 302 到服务台会话视图，不再复制旧导航。管理页弹框内部是 `role="tablist"` + `role="tabpanel"` 的 ARIA 页签：点击/`ArrowUp`/`ArrowDown`/`Home`/`End` 切换；URL hash（`#status`/`#llm`/`#sources`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框，panel 内锚点（如 `#logs-kv`、`#rebuild-status`）自动归到所属分区。主区 `#overview`/`#search`/`#sessions` 切换服务视图（MCP 不再是主区视图）；6 个设置 panel 保留原 5 个 id/顺序并在末尾追加 `#mcp`，原 5 个分区数据仍由 `refreshAll()` 一次加载，MCP 检测在第一次打开 MCP 分区时按需加载。
 
 ### 17.6 已知限制
 

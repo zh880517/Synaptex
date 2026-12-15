@@ -519,7 +519,7 @@ describe('T8 独立验收：常量 / 状态 / 日志 / 文档（静态）', () =
       assert.ok(tray.includes(`'${label}'`), `菜单缺少「${label}」`);
     }
     assert.match(tray, /\/settings/, '单击应打开 /settings');
-    assert.match(tray, /\/sessions/, '菜单应含 /sessions');
+    assert.match(tray, /\/settings#sessions/, '会话菜单应指向服务台的会话视图');
     // Attached 下拒绝重启（不接管外部服务）。
     assert.match(tray, /State -eq 'Attached'[\s\S]{0,400}无法重启/, 'Attached 必须拒绝重启');
     // 全局异常处理器只记类型。

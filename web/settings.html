@@ -7,20 +7,130 @@
 <link rel="stylesheet" href="/console.css" />
 </head>
 <body data-page="settings">
-<main>
-  <nav class="syn-nav" aria-label="主导航">
-    <span class="syn-brand">Synaptex</span>
-    <a class="syn-nav-link" href="/">检索</a>
-    <a class="syn-nav-link" href="/settings" aria-current="page">管理</a>
-    <a class="syn-nav-link" href="/sessions">会话</a>
-  </nav>
+<main class="syn-app-shell">
+  <header class="syn-topbar">
+    <div class="syn-topbar-left">
+      <a class="syn-topbar-brand" href="/settings" aria-label="Synaptex 服务台">
+        <span class="syn-topbar-logo" aria-hidden="true">S</span>
+        <span class="syn-topbar-brand-text">
+          <span class="syn-brand">Synaptex</span>
+          <span class="syn-topbar-sub">本地知识检索网关</span>
+        </span>
+      </a>
+      <button type="button" id="app-sidebar-toggle" class="syn-topbar-icon" aria-expanded="true" aria-controls="app-sidebar" aria-label="收起导航" title="收起导航">▤</button>
+    </div>
+    <div class="syn-topbar-right">
+      <button type="button" id="app-search-jump" class="syn-topbar-icon" aria-expanded="false" aria-controls="app-command" aria-label="搜索功能" title="搜索功能">⌕</button>
+      <button type="button" id="app-status" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="状态" title="状态">◔</button>
+      <button type="button" id="settings-open" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-expanded="false" aria-label="设置" title="设置">⚙</button>
+      <div id="app-command" class="syn-command" hidden>
+        <label class="syn-visually-hidden" for="app-command-input">搜索功能</label>
+        <input id="app-command-input" type="search" placeholder="搜索功能或设置…" autocomplete="off" />
+        <ul id="app-command-list" class="syn-command-list"></ul>
+      </div>
+    </div>
+  </header>
 
-  <h1>Synaptex 管理</h1>
-  <p class="syn-sub">本机服务 · 改动保存即热应用（无需重启）</p>
-  <ul id="flash" class="syn-flash" hidden></ul>
+  <aside id="app-sidebar" class="syn-app-sidebar" aria-label="服务导航">
+    <p class="syn-sidebar-title">服务</p>
+    <nav class="syn-app-nav" aria-label="服务入口">
+      <a class="syn-app-nav-item" href="#overview" data-app-view="overview" aria-current="true" aria-label="概览" title="概览">
+        <span class="syn-app-nav-icon" aria-hidden="true">▦</span><span class="syn-app-nav-label">概览</span>
+      </a>
+      <a class="syn-app-nav-item" href="#search" data-app-view="search" aria-label="检索" title="检索">
+        <span class="syn-app-nav-icon" aria-hidden="true">⌕</span><span class="syn-app-nav-label">检索</span>
+      </a>
+      <a class="syn-app-nav-item" href="#sessions" data-app-view="sessions" aria-label="会话" title="会话">
+        <span class="syn-app-nav-icon" aria-hidden="true">◷</span><span class="syn-app-nav-label">会话</span>
+      </a>
+    </nav>
 
+    <div class="syn-app-sidebar-foot">本机服务 · 127.0.0.1</div>
+  </aside>
+
+  <div class="syn-app-main">
+    <ul id="flash" class="syn-flash" hidden></ul>
+
+    <div id="overview" class="syn-view" data-app-view-panel="overview" role="region" aria-labelledby="overview-title">
+      <div class="syn-view-head">
+        <h2 id="overview-title">服务入口</h2>
+        <p class="syn-hint">Synaptex 在本机提供检索与会话两类服务；MCP 接入已收进顶部栏的“状态与设置”弹框。</p>
+      </div>
+
+      <div class="syn-service-grid">
+        <a class="syn-service-card" href="#search" data-app-view="search">
+          <span class="syn-service-icon" aria-hidden="true">⌕</span>
+          <h3>检索</h3>
+          <p>按章节检索知识库，返回 section 指针与摘录。</p>
+          <span class="syn-service-link">快速检索 →</span>
+        </a>
+        <a class="syn-service-card" href="#sessions" data-app-view="sessions">
+          <span class="syn-service-icon" aria-hidden="true">◷</span>
+          <h3>会话</h3>
+          <p>查看检索与答案请求记录（当前为占位视图）。</p>
+          <span class="syn-service-link">查看会话 →</span>
+        </a>
+      </div>
+
+      <div class="syn-panel syn-panel-plain">
+        <h2>状态与设置</h2>
+        <p class="syn-hint">
+          服务状态、LLM、OpenViking 源、记忆查询、日志与诊断、MCP 接入都在顶部栏的“状态 / 设置”弹框里；
+          保存即热应用，关闭弹框不会丢失已加载的数据。
+        </p>
+      </div>
+    </div>
+
+    <div id="search" class="syn-view" data-app-view-panel="search" role="region" aria-labelledby="search-title" hidden>
+      <div class="syn-panel">
+        <h2 id="search-title">检索</h2>
+        <p class="syn-hint">快速检索当前知识库；需要完整结果与展开操作时，打开独立检索页。</p>
+        <form id="service-search-form" class="syn-search-form">
+          <label class="syn-visually-hidden" for="service-search-query">查询</label>
+          <input id="service-search-query" type="search" placeholder="输入问题或关键词" required />
+          <button type="submit" id="service-search-submit" class="syn-btn">检索</button>
+          <a class="syn-btn syn-btn-ghost" href="/">打开完整检索页</a>
+        </form>
+        <p id="service-search-status" class="syn-hint">输入关键词开始检索。</p>
+        <ul id="service-search-results" class="syn-search-results"></ul>
+      </div>
+    </div>
+
+    <div id="sessions" class="syn-view" data-app-view-panel="sessions" role="region" aria-labelledby="sessions-title" hidden>
+      <div class="syn-panel">
+        <h2 id="sessions-title">会话</h2>
+        <p>Phase 3 提供：本服务的检索/答案/反馈请求记录（queryId、时间、project、命中 section、答案要点、延迟、反馈）。</p>
+        <p class="syn-placeholder">本版本仅占位：不读取 DSH / OpenViking 的会话历史，也不显示任何模拟数据。</p>
+        <p class="syn-hint">当前 GET /api/sessions 返回 supported:false；Phase 3 接入数据源 A 后再显示真实记录。</p>
+      </div>
+    </div>
+
+    <dialog id="settings-dialog" class="syn-settings-dialog" aria-labelledby="settings-dialog-title">
+      <div class="syn-settings-dialog-head">
+        <div>
+          <h2 id="settings-dialog-title">状态与设置</h2>
+          <p class="syn-hint">配置保存后热应用；关闭弹框不会丢失已加载的状态。</p>
+        </div>
+        <button type="button" id="settings-close" class="syn-btn syn-btn-ghost">关闭</button>
+      </div>
+
+      <div class="syn-settings-layout">
+        <aside class="syn-sidebar" aria-label="设置分区">
+          <p class="syn-sidebar-title">设置分区</p>
+          <nav id="settings-tabs" class="syn-tabs" role="tablist" aria-label="设置分区" aria-orientation="vertical">
+            <button type="button" class="syn-tab" id="tab-status" role="tab" aria-selected="true" aria-controls="status" data-tab="status" tabindex="0">服务状态</button>
+            <button type="button" class="syn-tab" id="tab-llm" role="tab" aria-selected="false" aria-controls="llm" data-tab="llm" tabindex="-1">LLM 设置</button>
+            <button type="button" class="syn-tab" id="tab-sources" role="tab" aria-selected="false" aria-controls="sources" data-tab="sources" tabindex="-1">OpenViking 源</button>
+            <button type="button" class="syn-tab" id="tab-memory" role="tab" aria-selected="false" aria-controls="memory" data-tab="memory" tabindex="-1">记忆查询</button>
+            <button type="button" class="syn-tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">日志 / 诊断</button>
+            <button type="button" class="syn-tab" id="tab-mcp" role="tab" aria-selected="false" aria-controls="mcp" data-tab="mcp" tabindex="-1">MCP 接入</button>
+          </nav>
+        </aside>
+
+        <div class="syn-panels">
+          <ul id="flash-dialog" class="syn-flash" hidden></ul>
   <!-- 区块 1：服务状态 -->
-  <section id="status" class="syn-panel">
+  <section id="status" class="syn-panel" role="tabpanel" aria-labelledby="tab-status" data-tabpanel="status">
     <h2>服务状态
       <button type="button" id="status-refresh" class="syn-btn syn-btn-ghost syn-btn-small">刷新</button>
     </h2>
@@ -45,7 +155,7 @@
   </section>
 
   <!-- 区块 2：LLM 设置 -->
-  <section id="llm" class="syn-panel">
+  <section id="llm" class="syn-panel" role="tabpanel" aria-labelledby="tab-llm" data-tabpanel="llm" hidden>
     <h2>LLM 设置</h2>
     <form id="llm-form" autocomplete="off">
       <div class="syn-field">
@@ -109,7 +219,7 @@
   </section>
 
   <!-- 区块 3：OpenViking 源 -->
-  <section id="sources" class="syn-panel">
+  <section id="sources" class="syn-panel" role="tabpanel" aria-labelledby="tab-sources" data-tabpanel="sources" hidden>
     <h2>OpenViking 源</h2>
     <p class="syn-hint">单源写入 <code>openviking.*</code>；多源整段替换 <code>sources[]</code>。切换会整段重写。</p>
     <p>
@@ -183,7 +293,7 @@
   </section>
 
   <!-- 区块 4：记忆查询开关（OpenViking） -->
-  <section id="memory" class="syn-panel" data-section="openviking-memory">
+  <section id="memory" class="syn-panel" role="tabpanel" aria-labelledby="tab-memory" data-tabpanel="memory" data-section="openviking-memory" hidden>
     <h2>记忆查询开关（OpenViking）</h2>
     <p class="syn-hint">
       这里是 <code>ovcli.conf</code> 的<strong>文件层解析值</strong>（<code>plugin.dsh</code> &gt; <code>plugin</code> &gt; 插件默认）：
@@ -235,7 +345,7 @@
   </section>
 
   <!-- 区块 5：日志 / 诊断 -->
-  <section id="logs" class="syn-panel">
+  <section id="logs" class="syn-panel" role="tabpanel" aria-labelledby="tab-logs" data-tabpanel="logs" hidden>
     <h2>日志 / 诊断
       <button type="button" id="logs-refresh" class="syn-btn syn-btn-ghost syn-btn-small">刷新日志</button>
     </h2>
@@ -284,6 +394,76 @@
     <p id="logs-backups-error" class="syn-hint" hidden></p>
     <p id="logs-backups-empty" class="syn-hint" hidden>暂无备份。</p>
   </section>
+
+  <!-- 区块 6：MCP 接入 -->
+  <section id="mcp" class="syn-panel" role="tabpanel" aria-labelledby="tab-mcp" data-tabpanel="mcp" hidden>
+    <h2 id="mcp-title">MCP 接入</h2>
+    <p class="syn-hint">供 AI Agent 通过 MCP Streamable HTTP 连接本机服务。</p>
+    <dl class="syn-kv">
+      <dt>端点</dt><dd><code id="mcp-endpoint">http://127.0.0.1:4318/mcp</code></dd>
+      <dt>传输</dt><dd><code>streamable-http</code></dd>
+      <dt>Server name</dt><dd><code>synaptex</code></dd>
+    </dl>
+
+    <div class="syn-integration">
+      <div class="syn-integration-head">
+        <h3>接入 Agent 工具</h3>
+        <button type="button" id="integration-refresh" class="syn-btn syn-btn-ghost syn-btn-small">重新检测</button>
+      </div>
+      <p class="syn-hint">
+        手动接入：复制提示词给任意可对话的 Agent，由它自己写入 MCP 配置；
+        本机常用工具会先检测目录，检测到后才显示“接入”按钮。
+      </p>
+
+      <h3>手动接入</h3>
+      <pre id="integration-manual-prompt" class="syn-code-block">正在加载接入信息…</pre>
+      <p><button type="button" id="integration-manual-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制接入提示词</button></p>
+
+      <h3>本机 Agent 工具</h3>
+      <p id="integration-status" class="syn-hint">正在检测本机目录…</p>
+      <div id="integration-agents" class="syn-integration-agents"></div>
+    </div>
+
+    <h3>工具</h3>
+    <table class="syn-table">
+      <thead><tr><th>工具</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><td><code>synaptex_search</code></td><td>章节检索，返回 section 指针与摘录</td></tr>
+        <tr><td><code>synaptex_answer</code></td><td>1~5 条关键点 + citations（需要 LLM key）</td></tr>
+        <tr><td><code>synaptex_expand</code></td><td>展开单个 section 正文</td></tr>
+      </tbody>
+    </table>
+
+    <h3>客户端配置</h3>
+    <pre id="mcp-snippet" class="syn-code-block">transport: streamable-http
+url: http://127.0.0.1:4318/mcp
+serverName: synaptex</pre>
+    <p class="syn-hint">只接受 POST；无状态、无 session；只监听回环地址，无鉴权，不要暴露到公网。</p>
+  </section>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="agent-dialog" class="syn-settings-dialog syn-agent-dialog" aria-labelledby="agent-dialog-title">
+      <div class="syn-settings-dialog-head">
+        <div>
+          <h2 id="agent-dialog-title">接入</h2>
+          <p id="agent-dialog-sub" class="syn-hint"></p>
+        </div>
+        <button type="button" id="agent-dialog-close" class="syn-btn syn-btn-ghost">关闭</button>
+      </div>
+      <div class="syn-agent-dialog-body">
+        <ul id="flash-agent" class="syn-flash" hidden></ul>
+        <p id="agent-dialog-instructions" class="syn-hint"></p>
+        <p id="agent-dialog-path" class="syn-hint"></p>
+        <pre id="agent-dialog-snippet" class="syn-code-block"></pre>
+        <div class="syn-actions">
+          <button type="button" id="agent-dialog-copy" class="syn-btn">复制配置</button>
+        </div>
+        <p class="syn-hint">不会自动写入外部工具配置；复制后按说明合并/追加，并重启对应工具。</p>
+      </div>
+    </dialog>
+  </div>
 </main>
 <script src="/console.js" defer></script>
 </body>

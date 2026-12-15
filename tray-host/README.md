@@ -37,7 +37,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\synaptex-tray.
 | :--- | :--- |
 | 左键单击图标 | 打开管理页 `http://127.0.0.1:<port>/settings` |
 | 右键 → 打开管理页 | 同上 |
-| 右键 → 打开会话页 | 打开 `/sessions`（Phase 3 占位页） |
+| 右键 → 打开会话页 | 打开 `/settings#sessions`（服务台 · 会话视图，Phase 3 占位） |
 | 右键 → 复制服务地址 | 把服务 URL 复制到剪贴板 |
 | 右键 → 重启服务 | 先优雅停（`POST /api/shutdown`）再启动；`attach` 模式下不可用 |
 | 右键 → 退出 | 先停服务（仅自己启动的子进程）再关托盘 |

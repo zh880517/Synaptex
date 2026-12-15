@@ -212,7 +212,7 @@ describe('T8 托盘宿主契约（静态 + 解析）', () => {
       assert.ok(trayPs1.includes(label), `菜单缺少「${label}」`);
     }
     assert.match(trayPs1, /\/settings/);
-    assert.match(trayPs1, /\/sessions/);
+    assert.match(trayPs1, /\/settings#sessions/);
   });
 
   it('全局异常处理、预检失败可见性与探测 URL 分离（静态）', () => {
