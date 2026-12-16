@@ -4,7 +4,7 @@
  * 口径：
  * - 主区左侧是服务入口（概览 / 检索 / 会话），可收起；
  * - 状态与设置收进左上角按钮，打开非全屏 `<dialog>`；
- * - 弹框内部是 6 个设置分区（原 5 个 + MCP 接入），id/顺序与既有测试保持一致。
+ * - 弹框内部是 7 个设置分区（原 5 个 + MCP 接入 + 工作区），id/顺序与既有测试保持一致。
  * 断言直接读 `web/` 源文件，不启动服务、不写临时目录。
  */
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { WORKSPACE_ROOT } from './helpers/tmp.js';
 
-const TABS = ['status', 'llm', 'sources', 'memory', 'logs', 'mcp'] as const;
+const TABS = ['status', 'llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'] as const;
 const APP_VIEWS = ['overview', 'search', 'sessions'] as const;
 
 function readWeb(file: string): string {
@@ -61,7 +61,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(nav, /aria-label="会话"[^>]*title="会话"/);
   });
 
-  it('T2 状态与设置在非全屏 dialog 里，内部左侧有 6 个设置分区', () => {
+  it('T2 状态与设置在非全屏 dialog 里，内部左侧有 7 个设置分区', () => {
     const html = readWeb('settings.html');
     assert.match(html, /<dialog id="settings-dialog" class="syn-settings-dialog" aria-labelledby="settings-dialog-title">/);
     assert.match(html, /id="settings-close"/);
@@ -69,7 +69,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(html, /id="flash-dialog"/);
 
     const tabs = [...html.matchAll(/<button[^>]*data-tab="([a-z]+)"[^>]*>/g)].map((match) => match[1]);
-    assert.deepEqual(tabs, [...TABS], '弹框内部是 6 个设置分区');
+    assert.deepEqual(tabs, [...TABS], '弹框内部是 7 个设置分区');
     const panels = [...html.matchAll(/<section id="([a-z]+)" class="syn-panel"[^>]*data-tabpanel="([a-z]+)"/g)];
     assert.deepEqual(panels.map((match) => match[1]), [...TABS], '设置 panel 数量/顺序不变');
     for (const match of panels) assert.equal(match[2], match[1], 'data-tabpanel 必须与 section id 一致');
@@ -78,7 +78,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.equal(selected.length, 1);
     assert.match(selected[0]?.[0] ?? '', /id="tab-status"/);
     const hidden = [...html.matchAll(/<section id="([a-z]+)" class="syn-panel"[^>]*\bhidden\b[^>]*>/g)].map((match) => match[1]);
-    assert.deepEqual(hidden, ['llm', 'sources', 'memory', 'logs', 'mcp']);
+    assert.deepEqual(hidden, ['llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp']);
   });
 
   it('T3 弹框 ARIA、panel 顺序与 #status 的 #logs 入口保持', () => {
@@ -88,10 +88,10 @@ describe('管理页应用壳与设置弹框', () => {
       assert.match(html, new RegExp(`<section id="${id}" class="syn-panel"[^>]*aria-labelledby="tab-${id}"`), `缺少 ${id} panel → tab 关联`);
     }
     assert.match(html, /<a href="#logs">/, '#status 的日志入口必须保留');
-    assert.equal((html.match(/<section id="/g) ?? []).length, 6, '应有 6 个设置 panel');
+    assert.equal((html.match(/<section id="/g) ?? []).length, 7, '应有 7 个设置 panel');
     const positions = TABS.map((id) => html.indexOf(`<section id="${id}"`));
     for (let index = 1; index < positions.length; index += 1) {
-      assert.ok(positions[index - 1]! < positions[index]!, '6 个 panel 的源码顺序不能变');
+      assert.ok(positions[index - 1]! < positions[index]!, '7 个 panel 的源码顺序不能变');
     }
   });
 
@@ -181,7 +181,9 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(html, /id="integration-status"/);
     assert.match(html, /id="agent-dialog"/);
     assert.match(html, /id="agent-dialog-copy"/);
-    assert.match(html, /synaptex_search/);
+    assert.match(html, /synaptex_answer/);
+    assert.equal(html.includes('synaptex_search'), false, 'MCP 工具表不再列出 synaptex_search');
+    assert.equal(html.includes('synaptex_expand'), false, 'MCP 工具表不再列出 synaptex_expand');
     assert.match(html, /streamable-http/);
     assert.match(html, /id="app-command"/);
     assert.match(html, /id="app-command-input"/);
@@ -212,7 +214,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(dialog, /id="mcp-endpoint"/);
 
     const js = readWeb('console.js');
-    assert.match(js, /var SETTINGS_TABS = \['status', 'llm', 'sources', 'memory', 'logs', 'mcp'\];/);
+    assert.match(js, /var SETTINGS_TABS = \['status', 'llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'\];/);
     assert.match(js, /openSettingsDialog\('mcp'\)/);
     assert.match(js, /if \(target === 'mcp' && state\.integration === null\) void loadIntegration\(\);/);
     assert.equal(js.includes("goAppView('mcp')"), false, 'MCP 不应再是主区服务视图');

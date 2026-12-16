@@ -272,7 +272,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
-const TOOL_NAMES = ['synaptex_answer', 'synaptex_expand', 'synaptex_search'];
+const TOOL_NAMES = ['synaptex_answer'];
 
 // ---------------------------------------------------------------------------
 // 第一层：进程内 `createHttpServer`（假依赖）+ 真实 SDK 客户端
@@ -356,44 +356,39 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
     });
   });
 
-  it('tools/list：三工具，且 schema 与 stdio 同源（required / scopes enum / expand 仅 uri+heading）', async () => {
+  it('tools/list：只有 synaptex_answer，schema 与 stdio 同源（含可选 workspace 与旧参数）', async () => {
     await withClient(port, async (client) => {
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), TOOL_NAMES);
+      assert.deepEqual(tools.map((tool) => tool.name), TOOL_NAMES);
 
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
-      const search = byName.get('synaptex_search');
-      assert.ok(search);
-      const searchProps = search.inputSchema.properties as Record<string, {
+      assert.equal(byName.has('synaptex_search'), false);
+      assert.equal(byName.has('synaptex_expand'), false);
+      const answerTool = byName.get('synaptex_answer');
+      assert.ok(answerTool);
+      const answerProps = answerTool.inputSchema.properties as Record<string, {
         type?: string;
         minimum?: number;
         maximum?: number;
         items?: { enum?: string[] };
       }>;
-      assert.equal(searchProps.query?.type, 'string');
-      assert.equal(searchProps.topK?.type, 'integer');
-      assert.equal(searchProps.topK?.minimum, 1);
-      assert.equal(searchProps.topK?.maximum, 50);
-      assert.deepEqual(searchProps.scopes?.items?.enum, ['project', 'global']);
-      // 只锁「复用同一工厂」的关键 schema 事实（完整 schema 断言在 tests/mcp.test.ts）。
-      assert.deepEqual(search.inputSchema.required, ['query']);
-
-      const expand = byName.get('synaptex_expand');
-      assert.ok(expand);
-      assert.deepEqual(Object.keys(expand.inputSchema.properties as object).sort(), ['heading', 'uri']);
-
-      const answerTool = byName.get('synaptex_answer');
-      assert.ok(answerTool);
-      const answerProps = answerTool.inputSchema.properties as Record<string, unknown>;
+      assert.equal(answerProps.query?.type, 'string');
+      assert.equal(answerProps.workspace?.type, 'string');
+      assert.equal(answerProps.topK?.type, 'integer');
+      assert.equal(answerProps.topK?.minimum, 1);
+      assert.equal(answerProps.topK?.maximum, 50);
+      assert.deepEqual(answerProps.scopes?.items?.enum, ['project', 'global']);
       assert.notEqual(answerProps.mode, undefined);
-      assert.notEqual(answerProps.query, undefined);
+      assert.equal((answerProps as Record<string, unknown>).federation, undefined);
+      // 只锁「复用同一工厂」的关键 schema 事实（完整 schema 断言在 tests/mcp.test.ts）。
+      assert.deepEqual(answerTool.inputSchema.required, ['query']);
     });
   });
 
-  it('tools/call synaptex_search：参数归一透传 + 返回文本与 stdio 同形', async () => {
-    await withClient(port, async (client) => {
+  it('tools/call synaptex_answer（无 answer 后端）：参数归一透传 + 返回 KB 命中 JSON 与 stdio 同形', async () => {
+    await withClient(barePort, async (client) => {
       const result = await client.callTool({
-        name: 'synaptex_search',
+        name: 'synaptex_answer',
         arguments: {
           query: '施法链路',
           topK: 3,
@@ -406,7 +401,7 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
       assert.deepEqual(searchCalls, [{
         query: '施法链路',
         topK: 3,
-        context: { project: 'mltrunk', scopes: ['project', 'global'] },
+        context: { project: 'mltrunk', scopes: ['project', 'global'], federation: false },
       }]);
 
       const payload = JSON.parse(firstText(result)) as {
@@ -429,10 +424,10 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
     });
   });
 
-  it('tools/call synaptex_search：多 source 归属 / sources / partial / error 字段透传', async () => {
-    await withClient(port, async (client) => {
+  it('tools/call synaptex_answer（无 answer 后端）：多 source 归属 / sources / partial / error 字段透传', async () => {
+    await withClient(barePort, async (client) => {
       const result = await client.callTool({
-        name: 'synaptex_search',
+        name: 'synaptex_answer',
         arguments: { query: 'multi-source' },
       });
       assert.notEqual(result.isError, true);
@@ -454,7 +449,7 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
         partial: true,
         sources: ['mlbb', 'global'],
       });
-      assert.deepEqual(searchCalls, [{ query: 'multi-source', topK: undefined, context: undefined }]);
+      assert.deepEqual(searchCalls, [{ query: 'multi-source', topK: undefined, context: { federation: false } }]);
     });
   });
 
@@ -469,66 +464,58 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
         query: '答案探针',
         topK: 4,
         mode: 'deep',
-        context: { project: 'p-e2e', scopes: ['global'] },
+        context: { project: 'p-e2e', scopes: ['global'], federation: false },
       }]);
-      const payload = JSON.parse(firstText(result)) as {
-        answer: { points: Array<{ text: string }>; citations: string[] };
-        mode?: string;
-      };
-      assert.equal(payload.answer.points[0]?.text, ANSWER_MARKER);
-      assert.deepEqual(payload.answer.citations, [`${SECTION.uri}#${SECTION.heading}`]);
-      assert.equal(payload.mode, 'deep');
+      assert.equal(firstText(result), ANSWER_MARKER);
     });
     // 给可能的异步派生留出时间窗：若存在第二条路径，这里应看到第二笔。
     await sleep(30);
     assert.equal(answerCalls.length, 1);
   });
 
-  it('tools/call synaptex_expand：命中返回正文，heading 缺失返回精确 section not found', async () => {
+  it('synaptex_expand / synaptex_search 已从工具面移除：调用返回工具不存在错误', async () => {
     await withClient(port, async (client) => {
-      const hit = await client.callTool({
+      const expand = await client.callTool({
         name: 'synaptex_expand',
         arguments: { uri: SECTION.uri, heading: SECTION.heading },
       });
-      assert.notEqual(hit.isError, true);
-      assert.equal(firstText(hit), SECTION.text);
-
-      const miss = await client.callTool({
-        name: 'synaptex_expand',
-        arguments: { uri: SECTION.uri, heading: '不存在的章节' },
+      assert.equal(expand.isError, true);
+      assert.match(firstText(expand), /synaptex_expand/);
+      const search = await client.callTool({
+        name: 'synaptex_search',
+        arguments: { query: 'q' },
       });
-      assert.equal(miss.isError, true);
-      // 比 dev 用例更强：文案必须逐字包含 uri#heading（锁 NO_INDEX / miss 分支的实际输出）。
-      assert.equal(firstText(miss), `section not found: ${SECTION.uri}#不存在的章节`);
+      assert.equal(search.isError, true);
+      assert.match(firstText(search), /synaptex_search/);
     });
   });
 
-  it('无 index / 无 answer 的 server：expand 与 answer 都 isError；非法入参不落网关；服务仍可用', async () => {
+  it('无 index / 无 answer 的 server：answer 回退 KB JSON；未知工具报错；非法入参不落网关；服务仍可用', async () => {
     await withClient(barePort, async (client) => {
       const expand = await client.callTool({
         name: 'synaptex_expand',
         arguments: { uri: SECTION.uri, heading: SECTION.heading },
       });
       assert.equal(expand.isError, true);
-      assert.equal(firstText(expand), `section not found: ${SECTION.uri}#${SECTION.heading}`);
+      assert.match(firstText(expand), /synaptex_expand/);
 
       const answerResult = await client.callTool({
         name: 'synaptex_answer',
         arguments: { query: '没有答案后端' },
       });
-      assert.equal(answerResult.isError, true);
-      assert.match(firstText(answerResult), /answer backend 未配置/);
+      assert.notEqual(answerResult.isError, true);
+      assert.match(firstText(answerResult), /"query":"没有答案后端"/);
 
       // zod 入参校验：缺必填 query 由 SDK 打包成工具错误，不得落 500、也不得触达网关。
-      const invalid = await client.callTool({ name: 'synaptex_search', arguments: {} });
+      const invalid = await client.callTool({ name: 'synaptex_answer', arguments: {} });
       assert.equal(invalid.isError, true);
       assert.match(firstText(invalid), /-32602/);
       assert.match(firstText(invalid), /query/);
-      assert.deepEqual(searchCalls, []);
+      assert.deepEqual(searchCalls.length, 1, '只有前面那次合法调用触达网关');
 
       // 失败的工具体调用不能让进程/端点崩掉。
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), TOOL_NAMES);
+      assert.deepEqual(tools.map((tool) => tool.name), TOOL_NAMES);
     });
   });
 
@@ -724,10 +711,10 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
   });
 
   it('并发两笔 tools/call：各自结果不串，完成顺序 5ms 先于 50ms', async () => {
-    await withClient(port, async (client) => {
+    await withClient(barePort, async (client) => {
       const [slow, fast] = await Promise.all([
-        client.callTool({ name: 'synaptex_search', arguments: { query: 'e2e-slow' } }),
-        client.callTool({ name: 'synaptex_search', arguments: { query: 'e2e-fast' } }),
+        client.callTool({ name: 'synaptex_answer', arguments: { query: 'e2e-slow' } }),
+        client.callTool({ name: 'synaptex_answer', arguments: { query: 'e2e-fast' } }),
       ]);
       const slowPayload = JSON.parse(firstText(slow)) as { query: string };
       const fastPayload = JSON.parse(firstText(fast)) as { query: string };
@@ -826,7 +813,7 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
           jsonrpc: '2.0',
           id: 713,
           method: 'tools/call',
-          params: { name: 'synaptex_search', arguments: { query: '安全探针' } },
+          params: { name: 'synaptex_answer', arguments: { query: '安全探针' } },
         }),
       });
     } finally {
@@ -903,7 +890,7 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
     assert.equal(result.closeConfirmed, true);
   });
 
-  it('DSH 桥接适配器（createMcpToolDefinition + v2 客户端 auto）真实调用 synaptex_search', async (t) => {
+  it('DSH 桥接适配器（createMcpToolDefinition + v2 客户端 auto）真实调用 synaptex_answer', async (t) => {
     interface V2Tool {
       name: string;
       description?: string;
@@ -959,14 +946,14 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      const upstream = tools.find((tool) => tool.name === 'synaptex_search');
-      assert.ok(upstream, 'tools/list 应含 synaptex_search');
+      const upstream = tools.find((tool) => tool.name === 'synaptex_answer');
+      assert.ok(upstream, 'tools/list 应含 synaptex_answer');
 
       const definition = dsh.createMcpToolDefinition(
         // 文本结果不触碰 ctx（只有 image 结果才走 attachments/llm 服务）。
         { get: () => undefined },
         {
-          name: 'mcp__synaptex__synaptex_search',
+          name: 'mcp__synaptex__synaptex_answer',
           rawName: upstream.name,
           description: upstream.description ?? '',
           inputSchema: upstream.inputSchema,
@@ -982,12 +969,14 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
         { signal: new AbortController().signal },
       );
       const text = value.content?.[0]?.text ?? '';
-      assert.notEqual(text, '');
-      const payload = JSON.parse(text) as { query: string; results: Array<{ uri: string }> };
-      assert.equal(payload.query, 'dsh-bridge-call');
-      assert.equal(payload.results[0]?.uri, SECTION.uri);
+      assert.equal(text, ANSWER_MARKER);
       // 适配器默认按 `mcp__<server>__<tool>` 公开名注册（这里是手写复刻，仅锁调用语义）。
-      assert.deepEqual(searchCalls, [{ query: 'dsh-bridge-call', topK: 2, context: undefined }]);
+      assert.deepEqual(answerCalls, [{
+        query: 'dsh-bridge-call',
+        topK: 2,
+        mode: undefined,
+        context: { federation: false },
+      }]);
     } finally {
       await client.close();
     }
@@ -1170,7 +1159,7 @@ function seedRealIndex(dir: string): void {
 }
 
 describe('`/mcp` 独立验收：真实 startService 服务级', () => {
-  it('真实 index.db：/mcp expand 命中真实章节（E6）；/api/index/status built=true；只 bind 回环', async () => {
+  it('真实 index.db：MCP 工具面仍只有 synaptex_answer；/api/index/status built=true；只 bind 回环', async () => {
     const dir = makeTempDir('t6-e2e-real-index-');
     seedRealIndex(dir);
     const started = await startForTest({ dir });
@@ -1179,21 +1168,16 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
       assert.equal(started.service.host, '127.0.0.1');
       assert.equal((await getJson(started.url, '/health')).status, 200);
 
-      // E6：真实 IndexStore 写入的章节，经服务快照的 index 进入 `sections`。
+      // 工具面切换后 expand 不再暴露；MCP 仍可用 synaptex_answer（无 answer 后端时回退 KB 命中 JSON）。
       await withClient(started.service.port, async (client) => {
-        const hit = await client.callTool({
-          name: 'synaptex_expand',
-          arguments: { uri: REAL_URI, heading: REAL_HEADING },
+        const { tools } = await client.listTools();
+        assert.deepEqual(tools.map((tool) => tool.name), TOOL_NAMES);
+        const fallback = await client.callTool({
+          name: 'synaptex_answer',
+          arguments: { query: '真实索引' },
         });
-        assert.notEqual(hit.isError, true);
-        assert.equal(firstText(hit), REAL_BODY);
-
-        const miss = await client.callTool({
-          name: 'synaptex_expand',
-          arguments: { uri: REAL_URI, heading: '真实库里没有的章节' },
-        });
-        assert.equal(miss.isError, true);
-        assert.equal(firstText(miss), `section not found: ${REAL_URI}#真实库里没有的章节`);
+        assert.notEqual(fallback.isError, true);
+        assert.deepEqual(JSON.parse(firstText(fallback)), { query: '真实索引', degraded: false, results: [] });
       });
 
       const status = await getJson(started.url, '/api/index/status');
@@ -1209,13 +1193,8 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
   it('热应用：PUT /api/settings/sources 后 MCP 用新 gateway 与新 answer（旧实例零新增调用）', async () => {
     const started = await startForTest({ answer: true });
     try {
-      // 基线：先各打一笔，让新旧实例的调用计数可区分。
+      // 基线：先打一笔 answer，让新旧实例的调用计数可区分。
       await withClient(started.service.port, async (client) => {
-        const search = await client.callTool({
-          name: 'synaptex_search',
-          arguments: { query: '热应用前检索' },
-        });
-        assert.notEqual(search.isError, true);
         const answerResult = await client.callTool({
           name: 'synaptex_answer',
           arguments: { query: '热应用前答案', mode: 'fast' },
@@ -1228,7 +1207,7 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
       const oldAnswer = started.answers[0];
       assert.ok(oldGateway);
       assert.ok(oldAnswer);
-      assert.equal(oldGateway.calls, 1);
+      assert.equal(oldGateway.calls, 0, 'answer 正常路径不调用 gateway');
       assert.equal(oldAnswer.calls, 1);
 
       // 安全回归：控制台写接口仍要求 CSRF 自定义头；/mcp 的「无 CSRF」没有扩散。
@@ -1262,24 +1241,38 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
       assert.ok(newGateway);
       assert.ok(newAnswer);
 
-      await withClient(started.service.port, async (client) => {
-        const search = await client.callTool({
-          name: 'synaptex_search',
-          arguments: { query: '热应用后检索' },
-        });
-        assert.notEqual(search.isError, true);
-        assert.equal((JSON.parse(firstText(search)) as { query: string }).query, '热应用后检索');
+      // 保存一条工作区映射（指向 temp 数据目录，组 = default）：MCP 带 workspace 且 answer 无
+      // answerWorkspace 时走 resolver 回退路径，从而触达新的快照 gateway。
+      const wsBefore = await getJson(started.url, '/api/settings/workspaces');
+      assert.equal(wsBefore.status, 200, wsBefore.text);
+      const wsSaved = await putJson(started.url, '/api/settings/workspaces', {
+        workspaces: [{ path: started.dir, group: 'default' }],
+        expectedDigest: wsBefore.body.digest,
+      });
+      assert.equal(wsSaved.status, 200, wsSaved.text);
 
+      await withClient(started.service.port, async (client) => {
         const answerResult = await client.callTool({
           name: 'synaptex_answer',
           arguments: { query: '热应用后答案', mode: 'fast' },
         });
         assert.notEqual(answerResult.isError, true);
         assert.match(firstText(answerResult), new RegExp(ANSWER_MARKER));
+
+        const workspaceResult = await client.callTool({
+          name: 'synaptex_answer',
+          arguments: { query: '热应用后工作区', workspace: started.dir },
+        });
+        assert.notEqual(workspaceResult.isError, true);
+        assert.deepEqual(JSON.parse(firstText(workspaceResult)), {
+          query: '热应用后工作区',
+          degraded: false,
+          results: [],
+        });
       });
 
-      assert.equal(newGateway.calls, 1, 'MCP search 必须用热应用后的新 gateway');
-      assert.equal(oldGateway.calls, 1, '旧 gateway 不得再被调用');
+      assert.equal(newGateway.calls, 1, 'MCP workspace 回退必须用热应用后的新 gateway');
+      assert.equal(oldGateway.calls, 0, '旧 gateway 不得再被调用');
       assert.equal(newAnswer.calls, 1, 'MCP answer 必须用热应用后的新 answer');
       assert.equal(oldAnswer.calls, 1, '旧 answer 不得再被调用');
     } finally {
@@ -1293,7 +1286,7 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
     try {
       await withClient(port, async (client) => {
         const result = await client.callTool({
-          name: 'synaptex_search',
+          name: 'synaptex_answer',
           arguments: { query: '关闭前最后一笔' },
         });
         assert.notEqual(result.isError, true);

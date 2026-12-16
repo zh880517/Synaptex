@@ -1,6 +1,6 @@
 # Synaptex 架构说明
 
-> 状态：M0/M1.1/M1.2/M1.3 已完成；M1.4 部分完成（publish、CI 首跑、Node 24 本机验证待外部条件）。评测工具与历史已移除，保留设计与开发门禁。
+> 状态：M0/M1.1/M1.2/M1.3 已完成；M1.4 部分完成（publish、CI 首跑、Node 24 本机验证待外部条件）；2026-12-16 工作区代码增强与 `synaptex_answer` 一站解答已实现（§24；MCP 工具面 3→1 为破坏性变更）。评测工具与历史已移除，保留设计与开发门禁。
 > 对应代码：`src/`、`profiles/synaptex/`、`web/index.html`
 > 后续计划：见 [development-plan.md](development-plan.md)
 > 目标产品形态（M2，设计定稿）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)，开发任务见 [m2-implementation-plan.md](m2-implementation-plan.md)。**现状（T1–T8 已交付，T9 收口中）**：产品入口只有托盘 / Web 控制台 / `POST /mcp`；包内无 `bin`，`node dist/src/cli.js` 仅内部维护命令（§3.1/§19）。
@@ -29,7 +29,7 @@ flowchart LR
     end
 
     subgraph Surfaces["接入层"]
-        Mcp["MCP stdio<br/>synaptex_search / answer / expand"]
+        Mcp["MCP（stdio / POST /mcp）<br/>synaptex_answer（可选 workspace）"]
         Http["HTTP API<br/>127.0.0.1:4318"]
     end
 
@@ -67,6 +67,7 @@ flowchart LR
 | 来源 | `src/kb/openviking.ts` | `find` / `fs/ls` / `content/read` |
 | 答案 | `src/answer/` | fast/deep/auto、citation 校验、预算与降级 |
 | 内嵌 DSH | `src/dsh/boot.ts`、`src/answer/dsh-answerer.ts` | 最小核心 boot、Agent 创建、KB 工具注册 |
+| 工作区 | `src/workspace/*`、`src/answer/workspace.ts` | 工作区→组映射、CodeGraph 检测/缓存/代码工具、DSH workspace 流程（2026-12-16，§24） |
 
 ## 3. 运行形态
 
@@ -149,10 +150,13 @@ flowchart LR
 ├─ config.json      # 配置（永不出现 LLM key 明文）
 ├─ index.db         # 章节索引 + 检索日志 + 反馈（派生数据，可重建）
 ├─ index.db.bak-*   # 旧库首次被新版本打开时、迁移写入前的自动备份（见 §14.3）
+├─ workspaces.json  # 工作区 → 知识库组映射（2026-12-16 独立文件；不进 config.json，不参与导出/备份）
 ├─ dsh-profile/     # 运行时 DSH profile（M2 T3 生成：package.json / cordis.yml / cordis.patch.yml）
 ├─ secrets/llm.bin  # DPAPI 加密的 LLM key（单行 base64，仅当前 Windows 用户可解，M2 T3）
 └─ dsh-home/        # 内嵌 DSH 的隔离 HOME
 ```
+
+`workspaces.json`（2026-12-16，§24.2）结构 `{version:1, workspaces:[{path,group}]}`，由设置页「工作区」分区维护（`GET/HEAD/PUT /api/settings/workspaces`，§24.3）；**不写入 `config.json`，不参与配置导出与备份**（`/api/settings/export` 与 `config.json.bak-*` 列表均不含它）；读取失败（非 ENOENT）映射路由返回 503 `EUNAVAILABLE`。
 
 迁移前备份：旧库（`user_version < 2` 且已有用户表）首次被当前版本打开时，会在迁移写入前生成同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`；已 v2 的库与全新空库不备份。命名、失败策略与回滚步骤见 §14.3。
 
@@ -404,6 +408,8 @@ DSH 只允许输出一个 JSON 对象：
 3. **启发式层**（`citationCheck=heuristic`，默认）：token 覆盖率 + 文件/代码锚点 + 数字一致性；低于 `citationMinSupport` 的点丢弃。启发式过滤不承诺 90%（历史抽检数字已随阶段产物移除，结论见 git 历史）。
 4. **可选语义层**（`citationCheck=strict`）：低分点直接丢、高分点（≥`citationKeepSupport`）直接留、中间区间交 LLM verifier；high 档抽检 93.8%。`verifyCitations=true` 是旧 strict 开关，兼容保留。
 
+**MCP 输出层（2026-12-16，§24.8）**：`synaptex_answer` 正常成功只返回一个 text block 的最终答案正文（纯文本，可含 Markdown）：不传 `workspace` 时把 `answer.points[].text` 按顺序以 `\n` 连接（空 points/弃权/`degraded`/文本为空视为未产出答案）；带 `workspace` 时为内嵌 DSH 的最终正文（代码引用内联，如 `src/gateway.ts:60-80`）。仅内嵌 DSH 不可用/未产出答案时回退 KB 命中 JSON（沿用原 `synaptex_search` 结果形状，不含 DSH 提示/代码结果）。“正常答案契约”的 JSON 结构仍适用于内嵌 DSH 与 HTTP `/api/answer`；**HTTP `/api/answer` 的响应形状保持不变**（显式白名单序列化，新增的内部 `partial`/`sources` 元数据不外露，§24.8）。
+
 ### 6.5 预算、缓存、降级
 
 | 机制 | 行为 |
@@ -416,6 +422,8 @@ DSH 只允许输出一个 JSON 对象：
 | 超时 | 单工具 8s；deep 的 agent 创建/`whenIdle` 上限 15s；fast 仍用 `answer.timeoutMs` |
 | 降级链 | deep 失败 → fast；fast 失败 → 抽取式；最终标记 `degraded=true` |
 
+`workspace` 分支不读 `answer.budget`，使用固定预算/超时（§24.7）：整体 **55s 单一 deadline** 从 workspace 请求入口起算（覆盖 KB 检索 + CodeGraph status/sync + DSH boot/create/followup/whenIdle）；单工具 8s；status 5s；sync 20s；总调用 12 次，`knowledge_search` 4、`knowledge_expand` 2、`codegraph_search` 4、`codegraph_read` 4、`code_grep` 3；最终正文按 `answer.maxAnswerChars`（默认 900）截断。
+
 ### 6.6 默认关闭的选项
 
 | 模块 | 做法 | 实测结论 | 默认 |
@@ -426,7 +434,7 @@ DSH 只允许输出一个 JSON 对象：
 
 ### 7.1 HTTP
 
-> T5 已实现 Web 控制台（`/`、`/settings`；`/sessions` 现为 302 兼容跳转）与设置/索引 API（详见 §17）；T6 已实现 MCP Streamable HTTP（`POST /mcp`，详见 §18）。下表 = **当前已实现**端点；除新增控制台路由与 `/mcp` 外，旧端点的响应形状逐字不变（现有测试锁定）。
+> T5 已实现 Web 控制台（`/`、`/settings`；`/sessions` 现为 302 兼容跳转）与设置/索引 API（详见 §17）；T6 已实现 MCP Streamable HTTP（`POST /mcp`，详见 §18）。下表 = **当前已实现**端点；除新增控制台路由、`/mcp` 与 2026-12-16 新增的 `/api/settings/workspaces`（§24.3）外，旧端点的响应形状逐字不变（现有测试锁定；`/api/answer` 以显式白名单序列化保持原形状，§24.8）。
 
 | 方法 / 路径 | 请求 | 返回 |
 | :--- | :--- | :--- |
@@ -447,6 +455,7 @@ DSH 只允许输出一个 JSON 对象：
 | `POST /api/settings/llm/test` | `{baseUrl?,model?,apiKeyEnv?,reasoningEffort?,apiKey?}` | `{ok,latencyMs,model,detail?}`；连接失败也是 200 |
 | `GET/PUT /api/settings/sources` | 视图 / `SourcesSaveInput` | 源视图 / 保存并热应用（§16.5/§17.3） |
 | `POST /api/settings/sources/test` | `{source}\|{sourceId}` | `{ok,latencyMs,baseUrl,kbUri,kbReachable,error?}`；连不上也是 200 |
+| `GET/HEAD/PUT /api/settings/workspaces` | GET/HEAD 无 body；PUT `{workspaces:[{path,group}], expectedDigest}` | 200 `{version,workspaces,digest}` / 保存并原子写 `<dataDir>/workspaces.json`（同 GET 视图）；PUT 需 CSRF 三条件；400 `EINVALID`+fields / 409 `ECONFLICT` / 405（`allow: GET, PUT`）/ 503 `EUNAVAILABLE`（§24.3） |
 | `POST /api/index/rebuild` | `{sourceId?}` | 重建结果（同步；409 `EBUSY` / 500 `EINDEX`） |
 | `GET/HEAD /api/index/rebuild/status` | — | **P3**：重建进度快照 `RebuildStatusView`（纯内存；§22.4） |
 | `GET/HEAD /api/index/rebuild/history` | `?limit=`（缺省 20，钳位 1..50） | **P3**：重建历史 `RebuildHistoryView`（只读文件；§22.3/§22.4） |
@@ -460,13 +469,13 @@ DSH 只允许输出一个 JSON 对象：
 
 ### 7.2 MCP 工具（stdio 与 `POST /mcp` 共用同一工厂）
 
-> 工具定义的唯一来源是 `src/mcp.ts` 的 `createMcpServer()`：stdio（内部 `node dist/src/cli.js mcp`，非用户入口）与 HTTP `POST /mcp`（§18）共用，schema 与文案逐字一致；下表是两个入口共同的工具面。
+> 工具定义的唯一来源是 `src/mcp.ts` 的 `createMcpServer()`：stdio（内部 `node dist/src/cli.js mcp`，非用户入口）与 HTTP `POST /mcp`（§18）共用，schema 与文案逐字一致；**当前（2026-12-16）两个入口共同的工具面只保留 `synaptex_answer`**（`synaptex_search`/`synaptex_expand` 已从 MCP 撤下；HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具保留，§24.8）。下表 = 当前工具面。
 
 | 工具 | 输入 | 输出 |
 | :--- | :--- | :--- |
-| `synaptex_search` | `query`、`topK?`、`project?`、`scopes?`、`federation?` | 最相关 section 指针 + snippet；联邦开启时追加 `toolRefs`/`federation`（M1.3） |
-| `synaptex_answer` | `query`、`topK?`、`mode?`、`project?`、`scopes?` | 1~5 条关键点 + citations；**不接联邦** |
-| `synaptex_expand` | `uri`、`heading` | 该 section 全文（≤6000 字）；不展开 toolRef |
+| `synaptex_answer` | `query`（必填）、`workspace?`（项目根绝对路径）、`topK?`、`mode?`、`project?`、`scopes?` | 正常：纯文本最终答案正文（单 text block；带 `workspace` 时可含正文内代码引用，如 `src/gateway.ts:60-80`）。回退（内嵌 DSH 不可用/未产出答案）：KB 命中 JSON `{query,degraded,results:[...], error?/partial?/sources?}`，不含 DSH 提示/代码结果/`toolRefs`/`federation`；带 `workspace` 未命中组映射 → `results: []`，非法 `workspace` → `isError`。**不接联邦** |
+
+历史（M1.3 时点）：`synaptex_search` 接受 `query/topK?/project?/scopes?/federation?`，联邦开启时输出追加 `toolRefs`/`federation`；`synaptex_expand` 接受 `uri/heading` 返回 section 全文（≤6000 字）。二者自 2026-12-16 起不在 MCP 工具面，详见 §24.8。
 
 所有工具只读。stdio 下 stdout 只承载 MCP JSON-RPC、日志走 stderr；HTTP 下响应体只承载 JSON-RPC（§18.2），日志同样走 stderr。
 
@@ -507,7 +516,7 @@ src/
 │  ├─ main.ts             #   进程入口：env / 信号 / 退出码（import 无副作用）
 │  ├─ http.ts             #   node:http server + 单层联邦包装 + memoryTools 关闭钩子
 │  ├─ router.ts           #   路由表 + 兜底错误（末尾先走 /mcp，再挂 T5 控制台分发）
-│  ├─ routes-settings.ts  #   T5：/api/settings/{llm,sources}* + /api/index/rebuild；P2：/api/settings/openviking-memory*
+│  ├─ routes-settings.ts  #   T5：/api/settings/{llm,sources}* + /api/index/rebuild；P2：/api/settings/openviking-memory*；2026-12-16：/api/settings/workspaces
 │  ├─ routes-console.ts   #   T5：overview / sessions / shutdown + 页面与静态分发
 │  ├─ overview.ts         #   T5：SettingsOverview 装配 + 零值统计工厂 + packageVersion
 │  ├─ csrf.ts             #   T5：写接口三条件（Content-Type / X-Synaptex-Request / Origin）
@@ -533,7 +542,7 @@ src/
 │  ├─ signals.ts          #   SIGINT/SIGTERM 优雅退出 helper
 │  ├─ endpoint.ts         #   回环判定与展示 URL
 │  └─ errors.ts           #   ServiceStartError / ServiceAlreadyRunningError
-├─ mcp.ts                 # MCP stdio 三个工具
+├─ mcp.ts                 # MCP 工具（2026-12-16 起仅 synaptex_answer；stdio/HTTP 共用）
 ├─ sources/
 │  ├─ timeout.ts          # 共享超时 / 真中止工具
 │  ├─ http-memory.ts      # M1.3：HTTP 记忆适配器（只读、read_content=false）
@@ -547,12 +556,22 @@ src/
 │  └─ store.ts            # index.db：documents/sections/log/feedback
 ├─ answer/
 │  ├─ service.ts          # fast/deep/auto、降级、citation 结构校验
+│  ├─ workspace.ts        # 工作区分支编排（校验/映射/KB 种子/CodeGraph/DSH/回退，§24.7）
 │  ├─ dsh-answerer.ts     # DSH agent、KB 工具、预算
 │  ├─ llm-answerer.ts     # 直接 HTTP LLM 适配器
 │  ├─ distill.ts          # 抽取式最小答案
 │  ├─ parse.ts            # JSON / citation 解析
 │  ├─ citation-verifier.ts# strict 模式
 │  └─ tool-state.ts       # 预算 + section 缓存
+├─ workspace/             # 2026-12-16 工作区→组映射、CodeGraph 与代码工具（§24）
+│  ├─ index.ts            #   稳定导出面
+│  ├─ runtime.ts          #   createWorkspaceRuntime（store + detector + codeGraph + grep；跨热应用复用）
+│  ├─ store.ts            #   workspaces.json 读取/校验/规范化/最长前缀/原子写
+│  ├─ settings.ts         #   设置门面（view/save；组存在性校验）
+│  ├─ detect.ts           #   CLI 定位 / status / sync / 内存可用性缓存 / ensureFresh
+│  ├─ codegraph.ts        #   codegraph query/node 后端（参数校验/映射/截断/错误归一）
+│  ├─ grep.ts             #   grep 后端（rg → git grep → 内置扫描）
+│  └─ tools.ts            #   registerCodeTools（codegraph_search/codegraph_read/code_grep）
 └─ dsh/boot.ts            # DSH 最小核心 boot / dispose
 ```
 
@@ -587,6 +606,7 @@ codegraph explore "answer service fallback"
 
 > 状态：代码与单测/集成测试已完成（`npm test` **214/214**，22 个测试文件）；真实旧库迁移 + 单 source 检索回归已跑通（2026-12-06），真实第二 KB 仍 blocked，见 §10.6。
 > 方案：仍用单个 `index.db`，在文档上增加 `source_id/project`；不按项目拆库、不新增依赖。
+> 历史口径：本节为 M1.2 时点契约；当时 MCP 工具为 `synaptex_search` / `synaptex_answer` / `synaptex_expand`，2026-12-16 起 MCP 只保留 `synaptex_answer`（`synaptex_search`/`synaptex_expand` 仅保留 HTTP 与内嵌 DSH 内部能力，§24.8）。
 
 ### 10.1 配置模型
 
@@ -689,6 +709,7 @@ Answer（`src/answer/`）：
 
 > 状态：代码与单测/集成测试完成（`npm run build` exit 0、`npm test` **351/351**，27 个测试文件；独立整体审查 PASS_WITH_MINOR 的 3 条 should-fix 已处理：S-1 URL 凭据/错误脱敏、S-2 MCP 原型键防御、S-3 CLI 级联邦端到端测试）；真实 live 延迟只作手工观测、**不设自动门禁**。改动仍在工作区未提交，等待 Lead 收口。
 > 默认关闭：`federation.enabled=false`；未配置 `memoryTools` 时 wrapper 不安装、零网络，输出与 M1.2 逐字一致。方案与裁决（Q1~Q13）见 git 历史。
+> 历史口径：本节为 M1.3 时点契约；当时 MCP 工具为 `synaptex_search` / `synaptex_answer` / `synaptex_expand`，2026-12-16 起 MCP 只保留 `synaptex_answer`（MCP 回退 KB JSON 不启用记忆工具联邦，`toolRefs`/`federation` 不出现在回退结果；§24.8）。本节中的 MCP `synaptex_search` 参数/schema 指针仅作历史记录；HTTP `/api/search` 的 `federation?` 与联邦实现不变。
 
 ### 11.1 目标与只读边界
 
@@ -1128,6 +1149,7 @@ preflight（sources-validate）→ patch
 | R18 | `GET`/`HEAD` `/api/settings/backups/download` | `?name=` | 200 备份**原样字节** + `attachment; filename="<name>"`；≤1MiB | 400 `EINVALID`（缺/穿越/名单外/非普通/0 字节/过大）/ 405 / 503 `EUNAVAILABLE` |
 | R19 | `GET`/`HEAD` `/api/integration/agents` | — | 200 `McpIntegrationView`：`server` + `manual.prompt` + `agents[]`（DSH / Claude Code / Codex 的 `detected/path/configPath/profiles/snippet/instructions`） | 405 `EMETHOD` + `allow: GET` / 503 `EUNAVAILABLE`（缺 `agentIntegration`） |
 | R20 | `GET`/`HEAD` `/sessions` | — | 302 `location: /settings#sessions`；不再服务 `sessions.html` | 405 `EMETHOD` |
+| R21 | `GET`/`HEAD` `PUT` `/api/settings/workspaces` | GET/HEAD 无 body；PUT `{workspaces:[{path,group}], expectedDigest}`（顶层键仅 `workspaces`/`expectedDigest`，条目键仅 `path`/`group`；`expectedDigest` 必填 16 位小写 hex） | GET/HEAD 200 `{version:1, workspaces, digest}`（不写盘）；PUT 200 同 GET 视图（原子写 `<dataDir>/workspaces.json`） | 400 `EINVALID`+fields（空/相对/重复路径、组不存在、未知字段、形状错）/ 409 `ECONFLICT`（digest 不一致）/ 403 CSRF（仅 PUT）/ 405 `EMETHOD`+`allow: GET, PUT`（方法不符）/ 503 `EUNAVAILABLE`（缺 console 或 `workspaces` 门面；读取失败非 ENOENT 同 503） |
 
 * 错误体：`{error:{code,message,fields?}}`（`fields` 空数组不输出）；**不设任何 CORS 头**。
 * **D4 前置防御**：`SecretStoreError{ENOTSUP}`（沿 `cause` 链 ≤4 层、按鸭子类型 `name + code` 识别）→ `503 EUNAVAILABLE`，**不新增** `ENOTSUP` 顶层错误码；`EDPAPI`/`EWRITE` 不特殊映射（仍走 `EBUILD`→500）。当前代码路径**不可达**（T2 已把 `beforePersist` 的密钥错误包成 `EBUILD`），属防御分支，只用假门面构造测试（S9b-S9e）。
@@ -1165,11 +1187,11 @@ preflight（sources-validate）→ patch
 | 文件 | 内容 |
 | :--- | :--- |
 | `web/index.html` | 原检索页 + 顶部导航（会话入口指向 `/settings#sessions`）+ `/console.css` 链接（内联样式/脚本原样保留） |
-| `web/settings.html` | **服务台壳**：顶部栏左侧是品牌标题 + 折叠按钮，右侧是“搜索功能 / 状态 / 设置”三个按钮；左侧是可收起的服务导航（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）。“搜索功能”是命令面板（可跳转服务视图与设置分区），“状态/设置”打开**非全屏 `<dialog>`**；弹框内部左侧是 6 个设置分区（服务状态 → LLM → OpenViking 源 → 记忆查询 → 日志与诊断 → MCP 接入，原 5 个源码顺序不变）。主区概览为服务卡片；MCP 接入放在设置弹框的 MCP 分区（端点/工具、手动接入提示词，以及 DSH / Claude Code / Codex 的目录检测与接入向导）；服务台不再有每个视图重复的全局页头。设置内容与 P2/P3/P4 既有区块原样保留 |
+| `web/settings.html` | **服务台壳**：顶部栏左侧是品牌标题 + 折叠按钮，右侧是“搜索功能 / 状态 / 设置”三个按钮；左侧是可收起的服务导航（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）。“搜索功能”是命令面板（可跳转服务视图与设置分区），“状态/设置”打开**非全屏 `<dialog>`**；弹框内部左侧是 **7 个设置分区**（服务状态 → LLM → OpenViking 源 → **工作区** → 记忆查询 → 日志与诊断 → MCP 接入；原 5 个源码顺序不变，`#workspaces` 于 2026-12-16 插在 `#sources` 之后，§24.3）。主区概览为服务卡片；MCP 接入放在设置弹框的 MCP 分区（端点/工具、手动接入提示词，以及 DSH / Claude Code / Codex 的目录检测与接入向导；工具表仅 `synaptex_answer`）；工作区分区维护 `<dataDir>/workspaces.json` 映射（路径/组表格、增删改/刷新/保存、字段错误与 409 刷新）。服务台不再有每个视图重复的全局页头。设置内容与 P2/P3/P4 既有区块原样保留 |
 | `web/console.css` | 导航 + 管理页样式；**无裸 `body/main/header/form/button` 规则**（避免覆盖检索页内联样式）；P4 日志行/徽标/尾部样式 |
-| `web/console.js` | IIFE + 唯一网络出口 `api()`（自动 JSON 头 + CSRF 头 + 错误体解析）；全部渲染走 `textContent`/`createElement`/`replaceChildren`；密钥输入永不回填、请求后立即清空；请求在飞时按钮 `disabled`+`aria-busy`；409 提示刷新；重建索引 180s `AbortController`；P4 `logs`/`backups` 两路独立错误态、`<a download>` 直连、`formatBytes` |
+| `web/console.js` | IIFE + 唯一网络出口 `api()`（自动 JSON 头 + CSRF 头 + 错误体解析）；全部渲染走 `textContent`/`createElement`/`replaceChildren`；密钥输入永不回填、请求后立即清空；请求在飞时按钮 `disabled`+`aria-busy`；409 提示刷新；重建索引 180s `AbortController`；P4 `logs`/`backups` 两路独立错误态、`<a download>` 直连、`formatBytes`；2026-12-16 工作区映射：`loadWorkspaces`/`renderWorkspaces`/`renderWorkspaceRows`/`onWorkspacesSave`/`onWorkspacesRefresh`，`refreshAll()` 独立错误块拉取映射，保存 `PUT {workspaces, expectedDigest}`、409 重新加载、字段错误 `fields[].path` 定位（§24.3） |
 
-旧顶部导航（`nav.syn-nav`）只保留在检索页；服务台使用独立的顶部栏 + 左侧服务导航（`syn-topbar` / `syn-app-nav`），服务视图由 `console.js` 切换（无 JS 时默认概览可见）。`/sessions` 302 到服务台会话视图，不再复制旧导航。管理页弹框内部是 `role="tablist"` + `role="tabpanel"` 的 ARIA 页签：点击/`ArrowUp`/`ArrowDown`/`Home`/`End` 切换；URL hash（`#status`/`#llm`/`#sources`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框，panel 内锚点（如 `#logs-kv`、`#rebuild-status`）自动归到所属分区。主区 `#overview`/`#search`/`#sessions` 切换服务视图（MCP 不再是主区视图）；6 个设置 panel 保留原 5 个 id/顺序并在末尾追加 `#mcp`，原 5 个分区数据仍由 `refreshAll()` 一次加载，MCP 检测在第一次打开 MCP 分区时按需加载。
+旧顶部导航（`nav.syn-nav`）只保留在检索页；服务台使用独立的顶部栏 + 左侧服务导航（`syn-topbar` / `syn-app-nav`），服务视图由 `console.js` 切换（无 JS 时默认概览可见）。`/sessions` 302 到服务台会话视图，不再复制旧导航。管理页弹框内部是 `role="tablist"` + `role="tabpanel"` 的 ARIA 页签：点击/`ArrowUp`/`ArrowDown`/`Home`/`End` 切换；URL hash（`#status`/`#llm`/`#sources`/`#workspaces`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框，panel 内锚点（如 `#logs-kv`、`#rebuild-status`）自动归到所属分区。主区 `#overview`/`#search`/`#sessions` 切换服务视图（MCP 不再是主区视图）；**7 个设置 panel** = 原 5 个（`status/llm/sources/memory/logs`）+ `#mcp` + 2026-12-16 插入 `#sources` 之后的 `#workspaces`，原 5 个分区数据仍由 `refreshAll()` 一次加载（含映射 GET；失败只落本区块错误），MCP 检测在第一次打开 MCP 分区时按需加载。
 
 ### 17.6 已知限制
 
@@ -1203,7 +1225,7 @@ preflight（sources-validate）→ patch
 | `src/mcp-http/index.ts` | 稳定导出面（router 取 `handleMcpRequest`；测试取 `MCP_ALLOWED_METHOD` 等常量，避免断言写死） | 上述 5 个运行期值 |
 | `src/server/router.ts` | `/api/feedback` 之后、控制台分发（`handleSettingsApi`/`handleConsoleRequest`）之前挂载 | — |
 
-**`src/mcp.ts` 零改动**：工具定义唯一来源仍是 `createMcpServer()`（3 个工具、schema、文案与 stdio 逐字一致）；HTTP 层只做「每请求建一个 server + 一个 transport」。
+**当时（T6）`src/mcp.ts` 零改动**：工具定义唯一来源仍是 `createMcpServer()`（当时 3 个工具、schema、文案与 stdio 逐字一致）；HTTP 层只做「每请求建一个 server + 一个 transport」。**2026-12-16 起**该工具定义已切换为仅 `synaptex_answer`（可选 `workspace`、纯文本/回退 KB JSON，§24.8），`mcp-http/handler.ts` 同步透传 `workspaceAnswer`。
 
 ### 18.2 端点与传输契约
 
@@ -1228,11 +1250,11 @@ preflight（sources-validate）→ patch
 
 ### 18.4 工具与快照
 
-* **每请求一份**：`createMcpServer({ gateway: options.gateway, sections: options.index ?? NO_INDEX_SECTIONS, ...(answer ? { answer } : {}) })`。
+* **每请求一份**：`createMcpServer({ gateway: options.gateway, sections: options.index ?? NO_INDEX_SECTIONS, ...(answer ? { answer } : {}), ...(workspaceAnswer ? { workspaceAnswer } : {}) })`（`workspaceAnswer` 于 2026-12-16 加入，§24.8/§24.9）。
 * 快照来源就是 router 收到的 `options`：`createHttpServer` 每请求调 `runtime.current()`（§15.6），因此热应用后下一个 `POST /mcp` 自动用新 `gateway`/`answer`/`index`，不存在「长生命周期 transport 抱住旧组件」的路径。
 * `gateway` 与 stdio 同源：都是预包联邦的 `FederatedGateway`（关闭态即裸 gateway），语义与 `/api/search` 一致。
-* `sections` 缺省用 `NO_INDEX_SECTIONS`（`getSections → null`）：`synaptex_expand` 返回与 stdio 同款 `section not found: uri#heading`，不新增分支。
-* `answer` 是进程内同一个 `AnswerService`（`/api/answer` 的实现），**不 spawn 子进程、不 boot 独立 DSH 进程**；未装配时工具返回 `isError` + `answer backend 未配置…`（`src/mcp.ts:103-108`，与 §18.2「未知工具」同为 `result.isError` 形态）。
+* `sections` 缺省用 `NO_INDEX_SECTIONS`（`getSections → null`，兼容旧构造参数；`synaptex_expand` 已不在 MCP 工具面，§24.8）。
+* `answer` 是进程内同一个 `AnswerService`（`/api/answer` 的实现），**不 spawn 子进程、不 boot 独立 DSH 进程**；当时未装配时工具返回 `isError` + `answer backend 未配置…`（T6 口径；**2026-12-16 起** `synaptex_answer` 在 answer 后端缺失时按 DSH 不可用处理，回退 KB 命中 JSON，§24.8）。
 * MCP 调用**不写** `retrieval_log`（与 stdio 一致，§18.6 M1）。
 
 ### 18.5 生命周期与并发
@@ -1248,7 +1270,7 @@ preflight（sources-validate）→ patch
 | # | 限制 | 影响 / 处置 |
 | :-- | :--- | :--- |
 | M1 | MCP 调用不进 `retrieval_log`，`/api/stats` 与 Phase 3 会话页看不到 MCP 流量 | 与 stdio 现状一致；若要求统计另开任务（会动 E3 统计口径） |
-| M2 | 无 index 时 `synaptex_expand` 的文案与「章节不存在」相同 | `NO_INDEX_SECTIONS` 复用 stdio 分支；不为此改 `src/mcp.ts` |
+| M2 | （历史 T6）无 index 时 `synaptex_expand` 的文案与「章节不存在」相同 | `NO_INDEX_SECTIONS` 保留兼容；2026-12-16 起 MCP 不再暴露 `synaptex_expand`（§24.8） |
 | M3 | 未知工具是 `200 + isError:true`，不是 JSON-RPC error | SDK 行为（`McpServer` 把 `-32602` 包成工具错误内容）；客户端按 `isError` 判定即可 |
 | M4 | 无 MCP 级超时 | 沿用 Node `requestTimeout=300s`；客户端默认请求超时 60 s（SDK 默认值），deep answer 可能客户端先超时 |
 | M5 | 无 SSE 推送 / 无 session / 无鉴权 / 无工具级配额 | 本期只面向本机单客户端；后续阶段再评估 |
@@ -1612,3 +1634,166 @@ P4 把「日志只有 stdout/stderr、页面只显示路径、备份只能去文
 6. **竞态残余**：日志侧 `lstat→open→realpath` 与备份下载 `lstat→statFile→readFile` 之间仍有极小窗口；日志已用根锚定 + `O_NOFOLLOW` 收窄，备份未做 realpath 锚（P4-C F5，本机单用户信任边界）。
 7. **不做**：配置导入、`<dataDir>` 整包备份/回滚（design `:202` 标「（后续）」）、日志轮转/级别配置/远程上报；记 backlog。
 8. **POSIX 权限**：备份/导出未在 Windows 之外实测 `0o600`；`deepRedact` 对 `Date/Buffer/undefined` 宿主注入形态不特殊处理（生产 raw 来自 JSON）。
+
+## 24. 工作区代码增强与 `synaptex_answer` 一站解答（2026-12-16）
+
+> 设计依据：[workspace-code-answer-plan.md](workspace-code-answer-plan.md)（§3 决策与 §13 契约冻结；截至本文落盘该文件仍在工作区未入库，随待提交清单由 Lead 裁决）。实现：T1–T7 + 第二轮 R1–R6 修复/补测、R7 文档同步、R8 冒烟/门禁；**未 commit/push、未 bump 版本号（仍 `0.1.0`）**。
+> 测试与门禁（2026-12-16 实测）：`npm test` **1587 tests / 1586 pass / 0 fail / 1 skipped**（109 个测试文件，较基线 1566 +21 用例）；`npm run build` exit 0；`node scripts/cli-probe.mjs --self-test` → `SELFTEST OK`；`node scripts/release.mjs --check --skip-build` exit 0（9 PASS / 2 WARN / 1 SKIP；WARN = Unreleased 未折段 + git dirty）；`git diff --check` 干净。真实 CodeGraph 手工冒烟证据：`.tmp/workspace-code-answer/smoke-report.md`（不纳入自动门禁）。
+
+### 24.1 范围与决策（冻结契约落地）
+
+| 主题 | 决策 | 落点 |
+| :--- | :--- | :--- |
+| 对外 MCP 工具面 | **只保留 `synaptex_answer`**；`synaptex_search`/`synaptex_expand` 从 MCP 撤下（HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具保留，契约不变） | `src/mcp.ts`；§24.8 |
+| `synaptex_answer` 输入 | `query` 必填；新增非必填 `workspace`（项目根绝对路径，须存在且为目录）；保留 `topK/mode/project/scopes`，带 `workspace` 时 `mode/project/scopes` 被忽略 | `src/mcp.ts`；§24.8 |
+| 正常输出 | 纯文本最终答案正文（单 text block；可含 Markdown；带 `workspace` 时代码引用内联在正文，如 `src/gateway.ts:60-80`）；不返回 KB `results`/citations/代码结果数组/工具过程/DSH 字段 | §24.7/§24.8 |
+| 唯一回退 | 内嵌 DSH 不可用/未产出答案 → KB 命中 JSON（沿用原 `synaptex_search` 形状；不含 DSH 提示/代码结果/`toolRefs`/`federation`） | §24.8 |
+| 工作区 → 组映射 | 独立文件 `<dataDir>/workspaces.json`（不进 `config.json`、不参与导出/备份）；组 = 现有 source `id`；路径段最长前缀；设置页维护 | §24.2/§24.3 |
+| KB 范围 | 组命中 = 组 source + 启用的 global source；未命中 = 不查 KB；忽略调用方 `project/scopes` | §24.4 |
+| 代码读取 | 真实 `codegraph` CLI + 工作区索引自动检测；仅内存正向缓存；过期先 `sync`，失败回退 grep；**永不 `init`** | §24.5 |
+| 内嵌 DSH 流程 | 带 `workspace` 统一走 DSH 带工具流程；KB 种子/空/低分/degraded/partial 不提前弃权；请求级固定预算 + 单一 55s deadline | §24.7 |
+| 兼容 | HTTP `/api/answer` 及既有 HTTP 接口/页面不回归；不传 `workspace` 的 fast/deep/auto 行为保留（仅 MCP 输出层转纯文本） | `tests/answer.test.ts`、`tests/mcp.test.ts`、`tests/http*.test.ts` |
+
+### 24.2 `workspaces.json` 存储与匹配
+
+* **文件**：`<dataDir>/workspaces.json`，结构 `{version:1, workspaces:[{path, group}]}`（canonical 序列化 2 空格缩进 + 尾换行，与 `config.json` 同口径）。文件不存在视为空映射；**不写入 `config.json`**，不参与配置导出/备份（`GET /api/settings/export` 与 `/api/settings/backups` 不含它）。
+* **保存校验**（`src/workspace/store.ts` `validateWorkspaces`/`WorkspacesStore.save`，门面 `src/workspace/settings.ts`）：
+  * `path` 非空字符串、平台语义下绝对路径；保存前词法规范化：trim → 平台绝对校验 → `path.resolve` → 去尾部分隔符（根路径保留分隔符）；**不做 symlink 解析**；保存不要求目录当前存在；
+  * 规范化后重复路径拒绝（Windows 比较不区分大小写、POSIX 区分大小写）；
+  * `group` 必须存在于当前 `resolveSources(config)` 的 source id（只判存在性，不判 enabled）；保存时实时用 `settings.config()` 校验；
+  * 请求体顶层只允许 `workspaces`、`expectedDigest`；条目只允许 `path`、`group`；`expectedDigest` 必填且为 16 位小写 hex（sha256 前 16 hex，与现有设置接口 `digestOf` 同口径）；未知顶层键/形状错 → 400 `EINVALID` + `fields[]`（字段路径 `workspaces[i].path|group`、`expectedDigest` 等）；
+  * `expectedDigest` 与当前文件原文摘要不一致 → 409 `ECONFLICT`（`fields:[{path:'expectedDigest'}]`）；
+  * 写盘：同目录临时文件 + rename 原子写（复用 `writeConfigAtomic`）；失败清理临时文件、原文件不变；不备份；写入 `<dataDir>` 之外被拒绝。
+* **读取**（`readWorkspacesDocument`）：文件不存在 → 空映射 + `digestOf('')`（`e3b0c44298fc1c14`）；非法 JSON / 非对象 / `version!==1` / `workspaces` 非数组 → 空列表 + warning（`view` 仍返回 `{version:1, workspaces:[], digest}`，digest 对原文计算；`readWorkspacesDocument` 内部保留原文摘要）；非法条目（非对象、空/非绝对 path、空 group、重复路径）跳过 + warning；读失败（非 ENOENT，如 EACCES）→ `SettingsError{code:'EUNAVAILABLE'}` → HTTP 503。
+* **匹配**（`matchWorkspaceMapping` / `WorkspacesStore.resolve`）：工作区路径等于或位于映射路径之下即命中，按**路径段**取最长前缀（`D:\GitHub\mlbb` 不匹配 `D:\GitHub\mlbb2`）；一个工作区只取一个组；不做 symlink 解析；映射引用的 group 在当前 `sources` 中不存在（source 已删除）→ 运行期视为未映射并记录警告（日志 `工作区映射引用的组不存在`），设置页视图仍展示待用户修正。
+* **视图/接口** `WorkspacesView = {version:1, workspaces:[{path,group}], digest}`；GET/HEAD 不写盘、不建目录；构造期零 IO；`WorkspacesStore` 经 `WorkspaceRuntime` 与设置门面共享同一实例（热应用后仍读同一文件）。
+
+### 24.3 设置 API 与页面
+
+| 方法 / 路径 | 请求 | 成功 / 失败 |
+| :--- | :--- | :--- |
+| `GET`/`HEAD /api/settings/workspaces` | — | 200 `{version, workspaces, digest}`；读失败非 ENOENT → 503 `EUNAVAILABLE`；缺 console/`workspaces` 门面 → 503；方法不符 → 405 `EMETHOD` + `allow: GET, PUT`；无需 CSRF |
+| `PUT /api/settings/workspaces` | `{workspaces:[{path,group}], expectedDigest}`（白名单校验见 §24.2） | 200 同 GET 最新视图（原子写） ；400 `EINVALID`+fields / 409 `ECONFLICT` / 403 CSRF（`guardWriteRequest` 三条件，失败不读 body）/ 405 / 503 |
+
+* 路由落点：`src/server/routes-settings.ts`（`SETTINGS_PATHS` 白名单 + `handleWorkspaces` + `parseWorkspacesSaveBody` 形状校验），`HttpConsoleDeps.workspaces?: WorkspacesSettings`（可选字段，缺省 503 `EUNAVAILABLE`，避免破坏既有假 deps 测试）；错误体沿用 `{error:{code,message,fields?}}`。
+* **设置页**（`web/settings.html` / `web/console.js` / `web/console.css`）：新增 `#workspaces` 分区（`data-tab="workspaces"`、`role="tabpanel"`），插在 `#sources` 之后成为第 3 个分区；设置弹框共 **7 个分区**（`status → llm → sources → workspaces → memory → logs → mcp`），URL `#workspaces` 可直达。
+  * 表格列 `路径` / `组`；组下拉来自 `GET /api/settings/sources` 当前 source 列表（不新增组接口）；缺失的组显示为 `xxx（源不存在）` 供修正；支持新增行、删除行、编辑、刷新、保存；行字段 `data-field="workspaces[i].path|group"` 与服务端 400 `fields[].path` 对应；
+  * 前端函数（`web/console.js`）：`workspaceError`、`workspaceSourceIds`、`workspaceRowsFromView`、`blankWorkspace`、`workspaceRow`、`renderWorkspaceRows`、`renderWorkspaces`、`onWorkspacesAdd`、`loadWorkspaces`、`workspacesSaveBody`、`onWorkspacesSave`、`onWorkspacesRefresh`；`refreshAll()` 以独立错误块拉取映射（失败只落本区块，不清空其它区块）；保存成功更新 digest/rows 并提示；409 提示后重新 `loadWorkspaces()` 刷新为最新内容；400 通过 `showRequestError` 定位字段；
+  * 页面安全约束：DOM 只用 `createElement`/`textContent` 等安全 API，无 `innerHTML`/`eval`/Storage/Blob；`web/settings.html` 为静态壳，不预渲染路径/组；保存不做 CodeGraph 检测（检测在首次使用该工作区的请求中进行）；保存不要求目录存在；
+  * 测试：`tests/web-console-tabs.test.ts`（7 分区/顺序/ARIA/`hidden`/MCP 工具表仅 `synaptex_answer`）、`tests/web-console-workspaces-page.test.ts`（`node:vm` 假 DOM/api 行为级：load、保存成功 body 含 trim 后路径与 `expectedDigest`、409 重新拉取、400 字段级错误）、`tests/workspace-settings-api.test.ts`、`tests/workspace-export-backup.test.ts`。
+
+### 24.4 内部 KB 范围 `workspaceScope`
+
+* `src/types.ts`：`SearchContext.workspaceScope?: {sourceIds: readonly string[]; includeGlobal: boolean}`（**仅内部**；HTTP/MCP 入参不接受该字段，`/api/search`、`/api/answer`、`/api/section` 语义不变）。
+* `src/gateway.ts`：`workspaceScope` 存在时走 `eligibleSourcesForWorkspace(sourceIds, includeGlobal)`：只取 `enabled !== false` 的 source，满足 `id ∈ sourceIds` 或 `(includeGlobal && scope === 'global')`，同一 source 只计一次；**不回退**到其它 project source；无合格 source → 返回 `{query, results: [], latencyMs, degraded:false}`（不报错、不泄漏其它组）。字段缺省时保持既有 `eligibleSources(project, scopes)`、单/多 source 输出形状逐字不变。
+* 组命中时 `src/answer/workspace.ts` 构造 `kbContext = { workspaceScope: { sourceIds: [group], includeGlobal: true }, federation: false }`；`FederatedGateway` 原样透传 context（`tests/federation-wiring.test.ts` 覆盖）。source 被 disabled 时该 source 不参与但启用 global 仍参与；source 被删除 → 未映射（不查 KB）。
+
+### 24.5 CodeGraph 检测、缓存、新鲜度与回退
+
+* **CLI 定位**（`src/workspace/detect.ts` `locateCodeGraphCli`）：`SYNAPTEX_CODEGRAPH_PATH` 非空优先（`.js/.cjs/.mjs` 用 `process.execPath` + 文件，其它直接执行）；否则 Windows 在 PATH 目录 + `%APPDATA%\npm` + `npm_config_prefix` 下扫描 `node_modules`（`@colbymchenry/codegraph`、`codegraph` 及名称含 `codegraph` 的包）：平台包 `@colbymchenry/codegraph-win32-<arch>` 的 `node.exe` + `lib/dist/bin/codegraph.js`、包根 `lib/dist/bin/codegraph.js`、`npm-shim.js`、`.cmd/.ps1` 文本中的 JS 入口、`.exe/.com` 兜底；**不经 `cmd.exe`**；非 Windows 用 PATH 中 `codegraph`。构造期零 IO，找不到 CLI → 不可用且不缓存（下次重检）。
+* **检测/新鲜度**：`codegraph status --json <workspace>`（`DEFAULT_STATUS_TIMEOUT_MS = 5000`）需 exit 0、输出可解析为 JSON 对象、`initialized === true`；`isCodeGraphIndexStale(status)` 过期条件（冻结 §6.3）：`pendingChanges.added|modified|removed` 任一 `> 0`，或 `index.reindexRecommended === true`，或 `index.state` 存在（**含空串**）且 `!== 'complete'`（D1 口径：`typeof index.state === 'string' && index.state !== 'complete'`）。过期执行 `codegraph sync <workspace>`（`DEFAULT_SYNC_TIMEOUT_MS = 20000`），exit 0 才可用；**永不调用 `init`**。
+* **缓存**（`CodeGraphDetectorImpl`）：仅内存 Map，key = 规范化工作区路径（Windows 折叠小写）；**只缓存可用**（`{available:true, cliVersion?, indexState?, checkedAt}`）；不可用不缓存；同一 key 的并发检测/`ensureFresh` 单飞合并（in-flight Map）；`ensureFresh(workspace, budgetMs?)` 每次带 workspace 请求进入代码阶段前执行 status（已缓存可用也执行），必要时 sync；`budgetMs` 限制本次 status/sync 超时（`min(默认超时, 剩余预算)`），预算耗尽则不启动 status/sync 直接不可用；`detect(workspace)` = `ensureFresh`；`invalidate(workspace, reason?)` 删除缓存并记日志；不可用/失败日志 `[codegraph] ... unavailable: ...` 不返回给调用方。状态字段 `lastError` 仅用于诊断。
+* **回退**：检测失败/不可用/`sync` 失败 → 本次按不可用处理（不注册 `codegraph_*`；DSH 只用 `code_grep`）；已注册的 CodeGraph 工具调用失败（CLI 非零/超时/坏 JSON/参数通过后的执行失败）→ `detector.invalidate` 清缓存、工具返回 `CODE_TOOL_ERROR`，DSH 可改用 grep；参数校验失败不清缓存（CR-8）；下一次带 workspace 请求重新检测。检测/status/sync 的固定超时与预算见 §24.7。
+
+### 24.6 代码工具契约（内嵌 DSH 内部工具，不暴露为 MCP）
+
+后端：`src/workspace/codegraph.ts`（`CodeGraphBackend`）、`src/workspace/grep.ts`（`GrepBackend`）；注册：`src/workspace/tools.ts`（`registerCodeTools`）；参数由 DSH 生成，Synaptex 不从 KB 文本猜参数。
+
+| 工具 | 参数（`src/workspace/tools.ts` schema） | 返回 / 限制 |
+| :--- | :--- | :--- |
+| `codegraph_search` | `query`（1..500 字符，必填，不能以 `-` 开头）、`limit`（1..20，缺省 8，越界钳位） | JSON 字符串 `{results:[{name,kind,file,line,endLine,qualifiedName?,signature?}], truncated}`；不返回源码；包装 `codegraph query -j -p <workspace> --limit <n> <query>`；剔除 `Results truncated at ...` 提示行后取 JSON 数组，`truncated` = 仅提示行（整行匹配）或解析条数 > limit（裁剪到 limit） |
+| `codegraph_read` | `symbol?`、`file?`（至少一个；同给表示在该文件消歧）；`offset`（1..1000000，缺省 1）、`limit`（1..200，缺省 80）仅可用于只给 `file` 的模式；`file` 必须是 workspace 内相对路径（拒绝绝对路径、盘符、`..` 逃逸、NUL） | 文本（源码/调用关系）；包装 `codegraph node -p <workspace> [name] [-f file] [--offset --limit]`；总长 ≤ 8000 字符，超出截断并追加 `\n...[truncated]`（`READ_OUTPUT_MAX_CHARS`/`READ_TRUNCATION_MARKER`） |
+| `code_grep` | `pattern`（非空、字面量、大小写敏感，必填）、`path?`（workspace 内相对路径，缺省整个 workspace；拒绝绝对/`..` 逃逸/NUL）、`limit`（1..200，缺省 30）、`contextLines`（0..10，缺省 2） | JSON 字符串 `{matches:[{file,line,text,context:[{line,text}]}], truncated}`；`context` 为匹配行前后各最多 `contextLines` 行（不含匹配行）；后端固定顺序 `rg` →（workspace 是 git 仓库时）`git grep` → 内置 Node 扫描；某后端成功（含 0 匹配）即返回；**`git grep` 仅覆盖已跟踪文件（无 `rg` 时未跟踪文件不命中）**；内置扫描跳过 `.git`/`node_modules`/`.codegraph`/`dist`/`build`（任意深度）、符号链接、二进制（前 8KB 含 NUL）、> 1MiB 文件 |
+
+* **失败归一**：工具失败（超时、CLI 错误、输出不可解析、路径非法等）一律返回 JSON 字符串 `{"error":"CODE_TOOL_ERROR","message":"..."}`，**不向 DSH 抛异常**；预算超限返回 `{"error":"BUDGET_EXCEEDED","reason":"...","instruction":"不要再调用工具；立刻用已获得内容输出最终答案正文。"}`。
+* **注册条件**：`codegraph_search`/`codegraph_read` 仅 `codeGraphAvailable && codeGraphBackend` 时注册；`code_grep` 始终注册（workspace 有效即有此工具）；工具由当前请求 `workspace` 闭包绑定，参数 schema **不含** `workspace`。
+* **超时/预算**：单工具 `WORKSPACE_TOOL_TIMEOUT_MS = 8000`（外层 `withToolTimeout` 兜底）；`grep` 后端内另有统一 deadline（`timeoutMs` 默认 8000，剩余预算不足即返回失败、不再启动下一后端）；预算计数由 `ToolState`（`src/answer/tool-state.ts`）管理：`allowCodegraphSearch`/`allowCodegraphRead`/`allowCodeGrep` 共用总调用上限 12，额外限额 `codegraphSearch:4`/`codegraphRead:4`/`codeGrep:3`；`snapshot()` 含各类计数。
+* **参数校验失败 vs CLI 失败**：`CodeGraphBackend.search/read` 对参数校验失败返回 `{ok:false, invalid:true}`；`registerCodeTools` 不因此 `invalidate`；CLI/超时/解析失败才调用 `detector.invalidate(workspace, message)`。
+* **F1 修复（2026-12-16 真机冒烟发现并修复）**：此前 `git grep` 参数误带 rg 风格 `-s`，git 2.56.1 报 `error: unknown switch 's'`（exit 129）导致该后端恒失败。现已删除 `-s`，参数固定为 `git -C <workspace> grep --no-color -n -F -I -C <contextLines> -e <pattern> -- <path>`（rg 后端仍保留自己的 `-s`）；`tests/workspace-code-tools.test.ts` 对完整参数序列做严格断言并断言不含 `-s`；真机复验（无 `rg` 的 git 仓库）确认走 `git grep` 且可用。**语义**：`git grep` 只覆盖已跟踪文件——无 `rg` 时未跟踪文件不命中（后端顺序的既定行为）；非 git 目录或 `git grep` 失败才回退内置扫描（含未跟踪文件，跳过排除目录/符号链接/二进制/>1MiB）。详见 §24.9/§24.10 与 `.tmp/workspace-code-answer/smoke-report.md`。
+
+### 24.7 内嵌 DSH workspace 流程、prompt、预算与单一 deadline
+
+**编排**（`src/answer/workspace.ts` `WorkspaceAnswerService.answerWorkspace`；`AnswerService.answerWorkspace` 仅登记在途计数并调用注入的 runner，热应用 `waitIdle` 可等待其结束）：
+
+1. 入口即记录 `deadline = now() + timeoutMs`（`timeoutMs` 默认 `WORKSPACE_ANSWER_TIMEOUT_MS = 55000`，测试可注入小值）；`remaining()` 为剩余预算；`validateWorkspaceInput(workspace)` 失败抛 `WorkspaceInputError`（MCP/服务层给 `isError` 或错误信号）；
+2. 解析映射：`workspaces.resolve(workspace, sources())`（`sources = resolveSources(config)`；异常/源已删除 → 未映射 + 日志）；命中时 `kbEnabled=true` 且 `kbContext = {workspaceScope:{sourceIds:[group], includeGlobal:true}, federation:false}`；未命中 `kbContext=undefined`、**不查 KB**、无 KB 种子；
+3. 有组时 KB 检索一次（`gateway.search(query, topK, kbContext)`，`topK` 取值 1..50，缺省 `candidateTopK ?? 15`）：在剩余预算内 race；结果/`degraded`/`partial`/`sources`/`error` 全部记录；**空/低分/degraded/partial 都不提前弃权**；由结果组装 seeds（`sections` 命中同 heading 的全文，否则 snippet）；检索抛错 → `degraded=true` + KB 侧 error（截断 300 字符）；
+4. 无 DSH 注入（如无 LLM key 的装配）→ 直接返回 KB 回退（`answered:false`、`text:''`、`results` 为本次 KB 命中、`degraded/partial/sources/error` 按 KB 侧），**不触发 CodeGraph 检测/代码读取**；deadline 已耗尽 → 同样回退；
+5. CodeGraph 状态/新鲜度检查（`codeGraph.ensureFresh(workspace, remaining)`，缺省走 `detect`）：剩余预算内 race；失败/超时 → `available=false`（日志），继续；
+6. 统一内嵌 DSH 带工具流程 `dsh.answerWorkspace({...})`（剩余预算作 `timeoutMs` 传入）：返回 trim 后非空文本 → `{answered:true, text: 截断到 maxAnswerChars(默认 900), results:[], degraded:false, latencyMs}`；空文本/抛错/超时 → 回退 KB（`answered:false`，仅 KB 侧字段，不带 DSH 错误/代码结果）；deadline 检查在每个 await 之间执行，超时统一回退。
+
+**DSH workspace 分支**（`src/answer/dsh-answerer.ts` `DshAnswerer.answerWorkspace`）：
+
+* 固定预算（不读 `answer.budget`）：`WORKSPACE_BUDGET = {maxToolCalls:12, maxSearchCalls:4, maxExpandCalls:2}` + extras `{codegraphSearch:4, codegraphRead:4, codeGrep:3}`；`ToolState` 同时约束总调用与单项；
+* `kbEnabled` 归一为 `input.kbEnabled === true && input.kbContext !== undefined`（CR-11，注册与 prompt 使用同一布尔；无 kbContext 不注册/不声称 KB 可用）；
+* 同一 deadline：`ensureRuntime()` boot 以 `withBootTimeout` 纳入实例超时与外部剩余预算的 min；**仅 boot 超时**调用 `abandonBooting()`（递增 `bootGeneration`、清理悬挂 `booting` 单飞，迟到的旧 boot 完成被丢弃并异步 `dispose`，后续请求重新 boot）；`agents.create`（`withTimeout`）、`followup` 之后 `agent.whenIdle()` 均用剩余预算；`finally` 移除事件监听并 `dispose` agent；
+* 请求级闭包：session 独立创建；`setup(agentCtx)` 注册本次请求工具（`registerWorkspaceTools`）：`knowledge_search`/`knowledge_expand` 仅 `kbEnabled && kbContext && gateway/sections`；`codegraph_search`/`codegraph_read` 仅 `codeGraphAvailable && codeGraphBackend`；`code_grep` 始终注册；其余 DSH 全局工具通过 `tools.restrict({deny})` 屏蔽（keep-set = 本次实际注册的工具）；
+* 结果收集：监听 `session/event` 的 `assistant/message` 文本累积，等待 `whenIdle` 后取非空最终文本（trim），按 `maxAnswerChars` 截断（`answer.maxAnswerChars`，默认 900）；不解析 JSON、不做 citation 校验；
+* prompt（`buildWorkspacePrompt`/`buildWorkspaceSystemPrompt`）六条规则：先用 `knowledge_search` 查 KB 作背景（无 KB 时明确不要调用 `knowledge_*`）；最终回答前必须读取相关代码（有 CodeGraph 优先，符号/文本不足用 `code_grep`），即使 KB 足够也要给出代码依据；KB 不足时自行构造代码查询参数继续查证，不向调用方索要更多信息；最终只输出答案正文（可 Markdown），代码引用内联为 workspace 相对路径 + 行范围（如 `（src/gateway.ts:60-80）`）；不写 KB 引用/结果列表/工具过程/DSH 说明；读不到代码或工具不可用时仍根据 KB 整理，无代码依据就不写代码引用；附工具预算行与 KB 初始候选（sections 渲染受 `sectionTextLimit`/`promptCharLimit` 限制）。
+
+### 24.8 MCP 契约切换与回退 JSON
+
+* **工具面**（`src/mcp.ts` `createMcpServer`）：只注册 `synaptex_answer`；schema：`query: z.string()`（必填）、`workspace: z.string().optional()`、`topK: z.number().int().min(1).max(50).optional()`、`mode: z.enum(['fast','deep','auto']).optional()`、`project: z.string().optional()`、`scopes: z.array(z.enum(['project','global'])).optional()`；annotations `readOnlyHint: true`；**不回传** `synaptex_search`/`synaptex_expand`。
+* **带 `workspace` 分支**：先 `validateWorkspaceInput`；非法（非字符串/空/相对/不存在/不是目录）→ `{isError:true, content:[{type:'text', text:'workspace 参数无效：<原因>'}]}`（不进入回答流程）；runner 缺失 → 防御性 `{query,degraded:true,results:[]}`；runner 抛 `WorkspaceInputError` → 同上 `isError`，其它异常 → 防御性空回退；`answered===true && text.trim()!==''` → 单 text block 纯文本；否则 `fallbackFrom(result)` → KB JSON（只带 KB 侧 `error`，不追加 DSH 错误）。
+* **不带 `workspace` 分支**：context 固定 `federation:false` + 可选 `project`/`scopes`；有 `answer.answer` 时调用 `answer.answer(query, topK, mode, context)`；**仅当** `points.length>0 && result.degraded!==true && result.abstain===undefined && 连接文本 trim 非空` 才返回纯文本（`points[].text` 以 `\n` 连接）；否则回退 `fallbackFrom`，`error` 经 `kbSideError` 过滤：按 `; ` 分段剔除 `fast failed:`/`deep failed:`/`fast|deep answer had no supported citations`/`DSH…` 段，保留 KB 侧段（如网关/partial 错误），全空则省略 `error`（CR-1）；answer backend 缺失或调用抛错 → 直接 `gateway.search(query, topK, context)` 回退，其异常 → `{query,degraded:true,results:[],error}`（截断 300 字符）。
+* **回退 JSON 固定形状**（`fallbackFrom`/`mapResult`）：`{query, degraded, results:[{uri,heading,rank,score,snippet, source?,project?,scope?}], error?, partial?, sources?}`；不启用记忆工具联邦，**不出现** `toolRefs`/`federation`/DSH 字段/代码结果数组/工具过程；带 `workspace` 未命中组映射（含 source 已删除）→ 不查 KB、`results: []`、`degraded:false`；无 KB 命中且未命中组 → 空命中 JSON，不返回 DSH 提示。
+* **HTTP 契约保持**：`src/server/router.ts` 对 `POST /api/answer` 显式白名单序列化 `{query, answer, results, latencyMs, degraded, mode?, error?, abstain?}`，`AnswerResult` 新增的内部 `partial`/`sources` 元数据不外露；MCP 层不使用 HTTP 序列化，回退时按需带 `partial`/`sources`。
+* **接入面同步**：`src/integration/agents.ts` `TOOL_NAMES = ['synaptex_answer']`；手动接入提示词只列 `synaptex_answer`（说明 `workspace` 与一站式解答）并移除 `synaptex_search`/`synaptex_expand`；`web/settings.html` MCP 分区工具表仅一行 `synaptex_answer`；`tests/agent-integration.test.ts`、`tests/web-console-tabs.test.ts` 静态锁定。
+* **装配**：`src/mcp-http/handler.ts` 把 `workspaceAnswer` 传入 `createMcpServer`；`src/server/types.ts` 新增可选 `HttpServerOptions.workspaceAnswer`；`toHttpOptions` 从 `ServiceHandles.workspaceAnswer` 透传；CLI `src/cli.ts` `commandMcp` 构造 `createWorkspaceRuntime({dataDir})`，有 answer 时 `buildAnswerService(..., workspaceRuntime)` 并把 AnswerService 作为 `workspaceAnswer`，无 answer 时构造独立 `WorkspaceAnswerService`（无 `dsh`，仅 KB 回退），`runMcpStdio({gateway, sections, answer, workspaceAnswer})` 与 HTTP `/mcp` 使用同一工厂同一契约；stdio 启动提示改为 `MCP stdio 已启动（synaptex_answer）`。
+
+### 24.9 装配、热应用与测试证据
+
+| 模块 / 文件 | 职责 |
+| :--- | :--- |
+| `src/workspace/store.ts` | 映射文件读取/校验/规范化/最长前缀/`WorkspacesStore`（view/save/resolve/原子写，不备份、不写 config.json） |
+| `src/workspace/settings.ts` | `createWorkspacesSettings` 门面（`view`/`save`，保存用 `resolveSources(settings.config())` 实时校验组） |
+| `src/workspace/detect.ts` | `locateCodeGraphCli`、`parseCodeGraphStatus`、`isCodeGraphIndexStale`、`CodeGraphDetectorImpl`（status/sync/缓存/单飞/`ensureFresh`/`invalidate`） |
+| `src/workspace/codegraph.ts` | `createCodeGraphBackend`（search/read 参数校验、CLI 调用、输出映射、截断、`invalid` 标记） |
+| `src/workspace/grep.ts` | `createGrepBackend`（rg → git grep → 内置扫描；统一 deadline；参数/路径校验） |
+| `src/workspace/tools.ts` | `registerCodeTools`（条件注册、请求级闭包、预算、超时、失败归一、失败清 CodeGraph 缓存） |
+| `src/workspace/runtime.ts` / `index.ts` | `createWorkspaceRuntime`（store+detector+codeGraph+grep，构造期零 IO）/ 稳定导出面 |
+| `src/answer/workspace.ts` | `WorkspaceAnswerService`（校验→映射→KB 种子→CodeGraph 检查→DSH→纯文本/KB 回退；单一 55s deadline） |
+| `src/answer/dsh-answerer.ts` / `types.ts` | `DshAnswerer.answerWorkspace`、`buildWorkspacePrompt`、`registerWorkspaceTools`、`WORKSPACE_*` 常量；workspace 固定预算与 boot 超时清理 |
+| `src/answer/service.ts` / `tool-state.ts` | `AnswerService.answerWorkspace` 在途计数；`ToolState` extras（codegraphSearch/codegraphRead/codeGrep）；`AnswerResult` 元数据 `partial`/`sources` |
+| `src/answer/assemble` / `src/service/service.ts` | `WorkspaceRuntime` 在 `startService` 构造一次并跨热应用复用；`createWorkspacesSettings` 复用同一 store；`ServiceHandle.workspaces`/`workspaceRuntime`；`StartServiceOptions.workspaceRuntime` / `workspaceRuntime` 注入项（测试） |
+| `src/server/{routes-settings,console-types,types,router}.ts`、`src/mcp-http/handler.ts` | `/api/settings/workspaces` 路由/门面/CSRF/白名单；`/api/answer` 白名单序列化；`workspaceAnswer` 透传到 MCP 工厂 |
+| `src/mcp.ts` / `src/integration/agents.ts` / `src/cli.ts` | MCP 仅 `synaptex_answer`（`workspace` 分支、纯文本、回退 JSON、`kbSideError`）；接入工具清单/提示词；CLI stdio 装配 |
+| `src/types.ts` / `src/gateway.ts` / `src/federation.ts` | `WorkspaceScope`/`SearchContext.workspaceScope`/`WorkspaceAnswerInput/Result/Runner`；Gateway 按 source id + global 选源（旧路径不变）；联邦透传 |
+| `web/{settings.html,console.js,console.css}` | 第 3 分区 `#workspaces`（7 分区）、路径/组表格、错误/409 刷新、安全 DOM；MCP 工具表仅一行 |
+
+**运行时复用**：`startService` 在解析配置/密钥后构造一次 `WorkspaceRuntime`（构造期零 IO），并建 `createWorkspacesSettings({store: runtime.store, settings:{config:()=>settings?.config() ?? config}})`；之后每次热应用重建 `assembleComponents`/`buildAnswerService` 都复用同一个 `WorkspaceRuntime`（CodeGraph 正向缓存不丢失，CLI 注入的 fake detector 在热应用后仍为同一实例）。`tests/workspace-runtime-reuse.test.ts`（真实 `startService` + `sources.save` 热应用，断言 runtime/detector/store 引用不变且 `status` 调用次数不增）、`tests/workspace-cli-mcp.test.ts`（CLI `commandMcp` 装配静态锁 + 无索引最小退出路径）。
+
+**测试清单（本轮新增 12 个文件；另更新既有 MCP/页面/装配测试）**：
+
+* `tests/workspace-store.test.ts`（映射读取/校验/规范化/最长前缀/原子写/源删除）
+* `tests/workspace-settings-api.test.ts`（GET/HEAD/PUT、CSRF、409、400 字段、405、503 真实装配）
+* `tests/workspace-export-backup.test.ts`（真实 `startService` 导出/备份列表/下载不含 workspaces）
+* `tests/workspace-detect.test.ts`（CLI 定位/status/sync/缓存/并发/超时/永不 init/D1 state 空串）
+* `tests/workspace-code-tools.test.ts`（三工具参数/输出/截断/路径/后端链/失败归一/CR-8/9/10）
+* `tests/answer-workspace.test.ts`（KB 范围/不弃权/有代码/无组/DSH 失败回退/纯文本/预算/单一 deadline/CR-11）
+* `tests/answer-workspace-isolation.test.ts`（并发请求上下文/工具集/prompt/gateway 隔离）
+* `tests/workspace-runtime-reuse.test.ts`（热应用后同 runtime/detector/store 与缓存保留）
+* `tests/mcp-workspace.test.ts`（工具面/纯文本/`workspace` 校验/回退 JSON/CR-1 脱敏）
+* `tests/workspace-cli-mcp.test.ts`（CLI `commandMcp` 装配锁 + 无索引退出）
+* `tests/web-console-workspaces-page.test.ts`（页面行为级 load/save/409/400 + 安全 DOM 静态锁）
+* `tests/gateway-source-scope.test.ts`（`workspaceScope` 选源/禁用/未知 id/去重/旧输出零回归）
+
+**门禁实测（2026-12-16，日志 `.tmp/workspace-code-answer/r2-gates.log`）**：`npm run build` exit 0；`npm test` exit 0，**tests 1587 / suites 240 / pass 1586 / fail 0 / skipped 1**（`tests/temp-safety.test.ts` 通过；新增测试全离线、临时目录只用 `tests/helpers/tmp.ts` 的 `.tmp/tests`）；`node scripts/cli-probe.mjs --self-test` → `SELFTEST OK`；`node scripts/release.mjs --check --skip-build` exit 0（9 PASS / 2 WARN / 1 SKIP：WARN=Unreleased 未折段、git 工作区 dirty；SKIP=--skip-build）；`git diff --check` exit 0；`package.json` 版本仍 `0.1.0`、`package-lock.json` 零改动；未 commit/push、`dist/` 未入库。
+
+**真实 CodeGraph 手工冒烟（2026-12-16，不纳入自动门禁；记录 `.tmp/workspace-code-answer/smoke-report.md`）**：
+
+* 在 `.tmp/workspace-code-answer/smoke/` 建临时项目 `proj`（git 仓库，`src/calc.ts`/`src/big.ts`/`notes.txt`）并执行真实 `codegraph init -y`（1.6.7，indexed 2 files / 6 nodes），另建无索引目录 `proj-nogit`（`plain.txt`、`node_modules/ignored.txt`、二进制与 >1MiB 文件）。
+* CLI 定位真实命中 Windows 平台包：`C:\Users\admin\AppData\Roaming\npm\node_modules\@colbymchenry\codegraph\node_modules\@colbymchenry\codegraph-win32-x64\node.exe` + `...\lib\dist\bin\codegraph.js`；`--version` → `1.6.7`；本机无 `rg`（`locateExecutable('rg')` 为 `undefined`）。
+* `createCodeGraphDetector` 真实执行：fresh `ensureFresh(proj)` → 仅 1 次 `status --json`（timeout 5000ms）→ `available:true, cliVersion:1.6.7, indexState:complete`；修改 `src/calc.ts` 后真实 `status` 报 `pendingChanges.modified=1`（stale true），`ensureFresh` 依次执行 `status`（5000ms）+ `sync`（20000ms）→ 仍可用并缓存；`codegraph_search`（`addNumbers` / `extraSmokeSymbol`）返回映射 JSON；`codegraph_read` symbol 返回源码+调用关系、file 模式按 offset/limit 行范围、`src/big.ts` 200 行输出截断到 8000 字符；参数错误（`query:'-rf'`、`file:'../escape.ts'`）返回 `invalid:true` 且不调 CLI/不清缓存。
+* 回退：将 `SYNAPTEX_CODEGRAPH_PATH` 指向不存在路径 → `ensureFresh(proj)` 返回 `available:false`（`status failed ... ENOENT`，只尝试 `status`、无 `sync`/`init`）；`registerCodeTools` 在 `codeGraphAvailable:false` 时只注册 `code_grep`；真实 grep 后端（无 `rg`）在 git 仓库 `proj` **走 `git grep` 后端**（日志 `code_grep git grep hits`）：已跟踪 `notes.txt` 命中、未跟踪 `untracked.txt` 不命中（仅匹配已跟踪文件的语义），后端传给 git 的参数为 `-C <proj> grep --no-color -n -F -I -C 1 -e needle-token -- .`（无 `-s`，exit 0；对照：旧参数含 `-s` 时 git 2.56.1 exit 129 `unknown switch 's'`）；非 git `proj-nogit` 走内置扫描仅命中 `plain.txt`（跳过 `node_modules`、二进制、>1MiB）；越过 workspace 的 `path` 返回错误。
+* MCP 真实端到端（真实 `startService` + `createMemorySecretStore` + 无 LLM key（`SYNAPTEX_SMOKE_NO_KEY`）+ OpenViking 指向 `http://127.0.0.1:1`，数据目录 `.tmp/workspace-code-answer/smoke/data`）：`POST /mcp` 真实 SDK 客户端 `tools/list` 仅 `synaptex_answer`（required=`['query']`，properties 含 `workspace`）；HTTP `GET/PUT /api/settings/workspaces` 真实写入 `workspaces.json`（映射 `proj → default`，digest 变更）且错误 digest 返回 409 `ECONFLICT`；`tools/call synaptex_answer` 带已映射 `workspace` → 非 `isError`、KB 回退 JSON `{query,degraded:true,results:[],error:"fetch failed"}`（KB 侧错误、无 DSH 文本/代码结果/`toolRefs`/`federation`）；带未映射 `workspace` → `{query,degraded:false,results:[]}`（不查 KB）；非法 `workspace` → `isError` 文案 `workspace 参数无效：workspace 目录不存在或不是目录`；调用 `synaptex_search` → `isError` + `Tool synaptex_search not found`。
+
+### 24.10 已知限制、缺陷与待人工
+
+1. **`git grep` 仅覆盖已跟踪文件（无 `rg` 时的后端语义）**：F1（`git grep` 参数误带 `-s` 导致 git 2.56.1 exit 129）已于 2026-12-16 修复并真机复验（§24.6/§24.9）。当前无 `rg` 的 git 仓库由 `git grep` 处理：已跟踪文件命中，未跟踪文件**不命中**；非 git 目录或 `git grep` 失败才回退内置扫描（会包含未跟踪文件）。需要覆盖未跟踪文件时可在环境提供 `rg`（优先于 git grep）或使用非 git 工作区。
+2. **CodeGraph CLI 的项目解析**：`codegraph status --json <dir>` 会从 `<dir>` 向上查找 `.codegraph`；位于已索引仓库（如本仓库 `.tmp/` 下）的临时/子目录工作区会解析到祖先项目索引（本次冒烟观察：`proj-nogit` 返回 `projectPath=D:\GitHub\Synaptex`）。独立无 `.codegraph` 的工作区按未初始化处理（离线单测覆盖；本机临时工作区受限未真机复现该分支）。冒烟期间祖先仓库 `.codegraph` 索引被真实 CLI 同步（gitignore 产物，无跟踪文件改动）。
+3. **真实 DSH/LLM 端到端待人工**：无 LLM key 环境下只验证了 MCP 带 workspace 的 KB 回退；真实 DSH 模型按 prompt 调用 `codegraph_search`/`codegraph_read`/`code_grep` 生成代码引用答案的完整链路需在有 key/DSH 环境人工验收（DSH 流程与工具注册由离线 fake 测试覆盖，真实 CodeGraph CLI 由后端/工具层冒烟覆盖）。`code_grep` 的 `rg` 命中路径本机无 `rg` 未真机验证。
+4. **页面点击流待人工**：工作区映射页无浏览器自动化；静态锁、`node:vm` 行为级用例与真实 HTTP 写接口已覆盖，浏览器内增删改/409 刷新交互需人工点验。
+5. **CLI stdio 端到端待人工**：`node dist/src/cli.js mcp` 的真实会话需要合法 `index.db` + DSH profile + stdin 阻塞，自动测试只锁静态装配与无索引最小退出路径。
+6. **`docs/workspace-code-answer-plan.md` 未入库**：作为设计依据保留在工作区，是否随本次改动入库由 Lead/提交阶段裁决；正式文档不依赖其入库状态（本文链接在文件保留时有效）。
+7. **本轮无验收记录文档**（Q7 裁决）：验收证据落临时目录 `.tmp/workspace-code-answer/`（`tasks.md`、`smoke-report.md`、`r2-gates.log`、`docs-report.md`）。

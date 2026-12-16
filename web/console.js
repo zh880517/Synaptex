@@ -26,8 +26,8 @@
   var REBUILD_HISTORY_LIMIT = 20;
   /** P3：失败摘要最多展开的条数（与 `REBUILD_ERROR_MAX = 5` 一致）。 */
   var REBUILD_ERROR_DISPLAY_MAX = 5;
-  /** 管理页左侧分区（顺序与 HTML 的 6 个 panel 一致）。 */
-  var SETTINGS_TABS = ['status', 'llm', 'sources', 'memory', 'logs', 'mcp'];
+  /** 管理页左侧分区（顺序与 HTML 的 7 个 panel 一致）。 */
+  var SETTINGS_TABS = ['status', 'llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'];
   /** 主区的功能视图（左侧服务导航里的页内入口）。 */
   var APP_VIEWS = ['overview', 'search', 'sessions'];
   /** 顶部栏搜索（功能跳转）的条目。 */
@@ -38,6 +38,7 @@
     { label: '服务状态', hint: '设置 · 状态', run: function () { openSettingsDialog('status'); } },
     { label: 'LLM 设置', hint: '设置 · 模型 / 密钥', run: function () { openSettingsDialog('llm'); } },
     { label: 'OpenViking 源', hint: '设置 · 知识库', run: function () { openSettingsDialog('sources'); } },
+    { label: '工作区', hint: '设置 · 工作区映射', run: function () { openSettingsDialog('workspaces'); } },
     { label: '记忆查询', hint: '设置 · 插件开关', run: function () { openSettingsDialog('memory'); } },
     { label: '日志 / 诊断', hint: '设置 · 日志', run: function () { openSettingsDialog('logs'); } },
     { label: 'MCP 接入', hint: '设置 · Agent 工具', run: function () { openSettingsDialog('mcp'); } },
@@ -53,6 +54,9 @@
     mode: 'single',
     llm: null,
     sources: null,
+    workspaces: null,
+    workspacesDigest: '',
+    workspaceRows: [],
     memory: null,
     rebuild: null,
     rebuildHistory: null,
@@ -191,6 +195,7 @@
       if (panel) panel.hidden = !selected;
     }
     if (target === 'mcp' && state.integration === null) void loadIntegration();
+    if (target === 'workspaces' && state.workspaces === null) void loadWorkspaces();
     if (opts.updateHash === true) {
       var hash = '#' + target;
       if (window.location.hash !== hash && window.history
@@ -1580,6 +1585,7 @@
     if (masked) {
       notice('warn', ['当前配置含脱敏值（***）：请重新填写 baseUrl 后再保存，原样回传会被拒绝。']);
     }
+    renderWorkspaces();
   }
 
   function isMasked(value) {
@@ -2096,6 +2102,199 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 工作区 → 知识库组映射区块（T2）：表格列路径/组；组下拉来自 sources 视图；
+  // 写接口 PUT {workspaces, expectedDigest}（api() 自动带 CSRF 头）；DOM 只用安全 API。
+  // ---------------------------------------------------------------------------
+
+  function workspaceError(text) {
+    setBlockError('workspaces-error', text === undefined || text === null ? '' : String(text));
+  }
+
+  function workspaceSourceIds() {
+    var list = state.sources && Array.isArray(state.sources.sources) ? state.sources.sources : [];
+    var ids = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var id = list[i] && typeof list[i].id === 'string' ? list[i].id : '';
+      if (id !== '' && ids.indexOf(id) < 0) ids.push(id);
+    }
+    return ids;
+  }
+
+  function workspaceRowsFromView(view) {
+    if (!view || !Array.isArray(view.workspaces)) return [];
+    return view.workspaces.map(function (item) {
+      return { path: item && item.path ? String(item.path) : '', group: item && item.group ? String(item.group) : '' };
+    });
+  }
+
+  function blankWorkspace() {
+    var ids = workspaceSourceIds();
+    return { path: '', group: ids.length > 0 ? ids[0] : '' };
+  }
+
+  function workspaceRow(row, index, sourceIds) {
+    // data-field: workspaces[i].path / workspaces[i].group（服务端 400 fields[].path 定位用）
+    var tr = el('tr');
+
+    var pathCell = el('td');
+    var path = el('input');
+    path.className = 'syn-workspace-path';
+    path.type = 'text';
+    path.value = row.path === undefined || row.path === null ? '' : String(row.path);
+    path.placeholder = '例如 D:\\GitHub\\my-project';
+    path.setAttribute('data-field', 'workspaces[' + index + '].path');
+    path.addEventListener('input', function () {
+      row.path = path.value;
+      workspaceError('');
+    });
+    pathCell.append(path);
+    tr.append(pathCell);
+
+    var groupCell = el('td');
+    var select = el('select');
+    select.setAttribute('data-field', 'workspaces[' + index + '].group');
+    var placeholder = el('option', null, '请选择组');
+    placeholder.value = '';
+    select.append(placeholder);
+    var choices = sourceIds.slice();
+    var current = row.group === undefined || row.group === null ? '' : String(row.group);
+    if (current !== '' && choices.indexOf(current) < 0) {
+      var missing = el('option', null, current + '（源不存在）');
+      missing.value = current;
+      select.append(missing);
+    }
+    for (var i = 0; i < choices.length; i += 1) {
+      var option = el('option', null, choices[i]);
+      option.value = choices[i];
+      select.append(option);
+    }
+    select.value = current;
+    select.addEventListener('change', function () {
+      row.group = select.value;
+      workspaceError('');
+    });
+    groupCell.append(select);
+    tr.append(groupCell);
+
+    var actions = el('td');
+    var remove = el('button', 'syn-btn syn-btn-danger syn-btn-small', '删除');
+    remove.type = 'button';
+    remove.setAttribute('data-action', 'workspaces-remove');
+    remove.addEventListener('click', function () {
+      state.workspaceRows.splice(index, 1);
+      workspaceError('');
+      renderWorkspaces();
+    });
+    actions.append(remove);
+    tr.append(actions);
+    return tr;
+  }
+
+  function renderWorkspaceRows() {
+    var tbody = byId('workspaces-rows');
+    if (tbody) {
+      clear(tbody);
+      var sourceIds = workspaceSourceIds();
+      if (state.workspaceRows.length === 0) {
+        var emptyRow = el('tr');
+        var cell = el('td', null, '暂无工作区映射：点击“新增工作区”添加。');
+        cell.colSpan = 3;
+        emptyRow.append(cell);
+        tbody.append(emptyRow);
+      } else {
+        for (var i = 0; i < state.workspaceRows.length; i += 1) {
+          tbody.append(workspaceRow(state.workspaceRows[i], i, sourceIds));
+        }
+      }
+    }
+  }
+
+  function renderWorkspaces() {
+    workspaceError('');
+    renderWorkspaceRows();
+    var save = byId('workspaces-save');
+    if (save) save.disabled = state.workspaces === null;
+  }
+
+  function onWorkspacesAdd() {
+    clearFieldErrors();
+    workspaceError('');
+    state.workspaceRows.push(blankWorkspace());
+    renderWorkspaces();
+  }
+
+  async function loadWorkspaces() {
+    workspaceError('');
+    await request(async function () {
+      try {
+        var sourcesTask = state.sources
+          ? Promise.resolve(state.sources)
+          : api('GET', '/api/settings/sources');
+        var results = await Promise.all([api('GET', '/api/settings/workspaces'), sourcesTask]);
+        state.workspaces = results[0];
+        state.workspacesDigest = state.workspaces && typeof state.workspaces.digest === 'string'
+          ? state.workspaces.digest
+          : '';
+        state.sources = results[1];
+        state.sourcesDigest = state.sources && typeof state.sources.digest === 'string'
+          ? state.sources.digest
+          : '';
+        state.workspaceRows = workspaceRowsFromView(state.workspaces);
+        renderSources();
+        workspaceError('');
+      } catch (err) {
+        workspaceError('工作区映射读取失败：' + describeError(err));
+      }
+    });
+  }
+
+  function workspacesSaveBody() {
+    return {
+      workspaces: state.workspaceRows.map(function (row) {
+        return {
+          path: String(row.path === undefined || row.path === null ? '' : row.path).trim(),
+          group: String(row.group === undefined || row.group === null ? '' : row.group)
+        };
+      }),
+      expectedDigest: state.workspacesDigest
+    };
+  }
+
+  async function onWorkspacesSave() {
+    clearNotices();
+    clearFieldErrors();
+    workspaceError('');
+    var view = state.workspaces;
+    if (!view) {
+      workspaceError('工作区映射尚未加载：请先刷新。');
+      return;
+    }
+    await request(async function () {
+      try {
+        var result = await api('PUT', '/api/settings/workspaces', workspacesSaveBody());
+        clearFieldErrors();
+        state.workspaces = result;
+        state.workspacesDigest = result && typeof result.digest === 'string' ? result.digest : '';
+        state.workspaceRows = workspaceRowsFromView(result);
+        renderWorkspaces();
+        notice('ok', ['工作区映射已保存。']);
+      } catch (err) {
+        workspaceError(describeError(err));
+        showRequestError(err);
+        if (err && err.status === 409) {
+          workspaceError('工作区映射已被其它页面或进程修改，已刷新为最新内容，请核对后重试。');
+          await loadWorkspaces();
+          workspaceError('工作区映射已被其它页面或进程修改，已刷新为最新内容，请核对后重试。');
+        }
+      }
+    });
+  }
+
+  async function onWorkspacesRefresh() {
+    await loadWorkspaces();
+  }
+
+  // ---------------------------------------------------------------------------
   // 记忆查询开关区块（P2 S5）：只读文件层解析值；写入/恢复都先备份
   // ---------------------------------------------------------------------------
 
@@ -2384,6 +2583,7 @@
       var rebuildHistoryTask = api('GET', '/api/index/rebuild/history?limit=' + String(REBUILD_HISTORY_LIMIT));
       var logsTask = api('GET', '/api/logs?limit=200');
       var backupsTask = api('GET', '/api/settings/backups');
+      var workspacesTask = api('GET', '/api/settings/workspaces');
       var results = await Promise.all([
         overviewTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; }),
         llmTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; }),
@@ -2392,7 +2592,8 @@
         rebuildTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; }),
         rebuildHistoryTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; }),
         logsTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; }),
-        backupsTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; })
+        backupsTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; }),
+        workspacesTask.then(function (value) { return { value: value }; }, function (err) { return { error: err }; })
       ]);
       var failures = [];
       if (results[0].error) failures.push('服务状态：' + describeError(results[0].error));
@@ -2471,6 +2672,21 @@
         setBlockError('logs-backups-error', backupsError);
         renderBackupRows(state.backups);
       }
+      // 工作区映射同样逐块失败隔离：失败只在本区块显示，不把整页刷成错误。
+      if (results[8].error) {
+        state.workspaces = null;
+        state.workspaceRows = [];
+        renderWorkspaces();
+        workspaceError('工作区映射读取失败：' + describeError(results[8].error));
+      } else {
+        state.workspaces = results[8].value;
+        state.workspacesDigest = state.workspaces && typeof state.workspaces.digest === 'string'
+          ? state.workspaces.digest
+          : '';
+        state.workspaceRows = workspaceRowsFromView(state.workspaces);
+        workspaceError('');
+        renderWorkspaces();
+      }
       if (failures.length > 0) notice('error', failures);
     });
   }
@@ -2534,6 +2750,13 @@
     if (memoryRestore) memoryRestore.addEventListener('click', function () { void onMemoryRestore(); });
     var memoryRefresh = byId('memory-refresh');
     if (memoryRefresh) memoryRefresh.addEventListener('click', function () { void onMemoryRefresh(); });
+
+    var workspacesAdd = byId('workspaces-add');
+    if (workspacesAdd) workspacesAdd.addEventListener('click', function () { onWorkspacesAdd(); });
+    var workspacesSave = byId('workspaces-save');
+    if (workspacesSave) workspacesSave.addEventListener('click', function () { void onWorkspacesSave(); });
+    var workspacesRefresh = byId('workspaces-refresh');
+    if (workspacesRefresh) workspacesRefresh.addEventListener('click', function () { void onWorkspacesRefresh(); });
 
     var logsRefresh = byId('logs-refresh');
     if (logsRefresh) logsRefresh.addEventListener('click', function () { void onLogsRefresh(); });

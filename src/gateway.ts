@@ -89,11 +89,19 @@ export class Gateway implements GatewayRunner {
     }
 
     // 1) 选 source：enabled + scope + project 三重过滤；无匹配 source 显式报错，不静默空。
+    //    内部 workspaceScope（工作区组检索）存在时改走按 id + global 选择，忽略 project/scopes。
     const scopes = context?.scopes ?? DEFAULT_SCOPES;
     const project = context?.project ?? this.defaultProject;
-    const eligible = this.eligibleSources(project, scopes);
+    const workspaceScope = context?.workspaceScope;
+    const eligible = workspaceScope !== undefined
+      ? this.eligibleSourcesForWorkspace(workspaceScope.sourceIds, workspaceScope.includeGlobal)
+      : this.eligibleSources(project, scopes);
     const sourceIds = eligible.map((source) => source.id);
     if (eligible.length === 0) {
+      // workspaceScope 无合格 source：返回空结果、无 error（不泄漏其它组，plan.md §3.3）。
+      if (workspaceScope !== undefined) {
+        return { query, results: [], latencyMs: latencyMs(), degraded: false };
+      }
       return {
         query,
         results: [],
@@ -205,6 +213,27 @@ export class Gateway implements GatewayRunner {
         && scopes.includes(source.scope)
         && (source.scope === 'global' || source.project === project),
     );
+  }
+
+  /**
+   * 内部按 source id 集合 + 可选启用 global 选源（仅当 SearchContext.workspaceScope 存在时使用）：
+   * - enabled 且（id ∈ sourceIds 或（includeGlobal 且 scope=global））；
+   * - 同一 source 只计一次；先于 legacy 判断（client 构造也尊重限定）；
+   * - 不回退到其它 project source，避免跨组泄漏。
+   */
+  private eligibleSourcesForWorkspace(sourceIds: readonly string[], includeGlobal: boolean): KbSource[] {
+    const wanted = new Set(sourceIds);
+    const seen = new Set<string>();
+    const eligible: KbSource[] = [];
+    for (const source of this.sources) {
+      if (source.enabled === false) continue;
+      if (seen.has(source.id)) continue;
+      if (wanted.has(source.id) || (includeGlobal && source.scope === 'global')) {
+        seen.add(source.id);
+        eligible.push(source);
+      }
+    }
+    return eligible;
   }
 
   /**

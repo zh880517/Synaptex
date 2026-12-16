@@ -48,7 +48,11 @@ describe('MCP 接入检测（模块）', () => {
     assert.equal(view.server.name, 'synaptex');
     assert.equal(view.server.transport, 'streamable-http');
     assert.equal(view.server.url, URL);
-    assert.deepEqual(view.server.tools, ['synaptex_search', 'synaptex_answer', 'synaptex_expand']);
+    assert.deepEqual(view.server.tools, ['synaptex_answer']);
+    assert.match(view.manual.prompt, /synaptex_answer/);
+    assert.match(view.manual.prompt, /workspace/);
+    assert.equal(view.manual.prompt.includes('synaptex_search'), false);
+    assert.equal(view.manual.prompt.includes('synaptex_expand'), false);
     assert.match(view.manual.prompt, /streamable-http/);
     assert.ok(view.manual.prompt.includes(URL));
 

@@ -201,10 +201,10 @@ function rebindPort(port: number): Promise<void> {
   });
 }
 
-const TOOL_NAMES = ['synaptex_answer', 'synaptex_expand', 'synaptex_search'];
+const TOOL_NAMES = ['synaptex_answer'];
 
 describe('`/mcp` 真实服务端到端（T6）', () => {
-  it('真实挂载：/health 200 + MCP initialize/tools/list 200 且 3 工具', async () => {
+  it('真实挂载：/health 200 + MCP initialize/tools/list 200 且仅 1 个工具', async () => {
     const started = await startForTest();
     try {
       const health = await getJson(started.url, '/health');
@@ -226,12 +226,12 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
     }
   });
 
-  it('tools/call synaptex_search 走真实快照 gateway（query/project 透传）', async () => {
+  it('tools/call synaptex_answer（无 answer 后端）走真实快照 gateway 回退 KB JSON（query/project 透传）', async () => {
     const started = await startForTest();
     try {
       await withClient(started.url, async (client) => {
         const result = await client.callTool({
-          name: 'synaptex_search',
+          name: 'synaptex_answer',
           arguments: { query: '服务级检索', topK: 2, project: 'svc-proj' },
         });
         assert.notEqual(result.isError, true);
@@ -244,14 +244,14 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
       const gateway = started.gateways[0];
       assert.ok(gateway);
       assert.deepEqual(gateway.seen, [
-        { query: '服务级检索', topK: 2, context: { project: 'svc-proj' } },
+        { query: '服务级检索', topK: 2, context: { project: 'svc-proj', federation: false } },
       ]);
     } finally {
       await stop(started);
     }
   });
 
-  it('answer 未装配：synaptex_answer → isError，服务不崩', async () => {
+  it('answer 未装配：synaptex_answer 回退 KB 命中 JSON，服务不崩', async () => {
     const started = await startForTest();
     try {
       await withClient(started.url, async (client) => {
@@ -259,8 +259,11 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
           name: 'synaptex_answer',
           arguments: { query: '没有答案后端' },
         });
-        assert.equal(result.isError, true);
-        assert.match(firstText(result), /answer backend 未配置/);
+        assert.notEqual(result.isError, true);
+        const payload = JSON.parse(firstText(result)) as { query: string; degraded: boolean; results: unknown[] };
+        assert.equal(payload.query, '没有答案后端');
+        assert.equal(payload.degraded, false);
+        assert.deepEqual(payload.results, []);
       });
       assert.equal(started.answers.length, 0, '未注入 createAnswer 时不得凭空造 answer');
       // 一次失败的工具调用不能影响进程：健康检查仍 200。
@@ -298,7 +301,7 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
 
       await withClient(started.url, async (client) => {
         const result = await client.callTool({
-          name: 'synaptex_search',
+          name: 'synaptex_answer',
           arguments: { query: '热应用之后' },
         });
         assert.notEqual(result.isError, true);
@@ -312,7 +315,7 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
     }
   });
 
-  it('answer 已装配：synaptex_answer → isError 未设且文本为注入 fake 的标记', async () => {
+  it('answer 已装配：synaptex_answer 返回注入 fake 的纯文本标记', async () => {
     const started = await startForTest({ answer: true });
     try {
       assert.equal(started.answers.length, 1, '启动装配应构造一次 answer');
@@ -322,12 +325,7 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
           arguments: { query: '有答案后端', mode: 'fast' },
         });
         assert.notEqual(result.isError, true);
-        const payload = JSON.parse(firstText(result)) as {
-          answer: { points: Array<{ text: string }> };
-          mode?: string;
-        };
-        assert.equal(payload.answer.points[0]?.text, ANSWER_MARKER);
-        assert.equal(payload.mode, 'fast');
+        assert.equal(firstText(result), ANSWER_MARKER);
       });
       assert.equal(started.answers[0]?.calls, 1, 'answer 必须恰被调用一次');
     } finally {
@@ -385,7 +383,7 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
     try {
       await withClient(started.url, async (client) => {
         const result = await client.callTool({
-          name: 'synaptex_search',
+          name: 'synaptex_answer',
           arguments: { query: '关闭前最后一笔' },
         });
         assert.notEqual(result.isError, true);

@@ -75,6 +75,7 @@ const SETTINGS_PATHS: ReadonlySet<string> = new Set([
   '/api/settings/llm/test',
   '/api/settings/sources',
   '/api/settings/sources/test',
+  '/api/settings/workspaces',
   '/api/settings/openviking-memory',
   '/api/settings/openviking-memory/restore',
   '/api/settings/export',
@@ -84,6 +85,10 @@ const SETTINGS_PATHS: ReadonlySet<string> = new Set([
   '/api/index/rebuild/status',
   '/api/index/rebuild/history',
 ]);
+
+/** `PUT /api/settings/workspaces` 的未知顶层字段白名单。 */
+const WORKSPACES_SAVE_KEYS: ReadonlySet<string> = new Set(['workspaces', 'expectedDigest']);
+const WORKSPACE_ENTRY_KEYS: ReadonlySet<string> = new Set(['path', 'group']);
 
 function methodOf(req: IncomingMessage): string {
   return (req.method ?? 'GET').toUpperCase();
@@ -150,6 +155,71 @@ function parseRebuildOptions(raw: Record<string, unknown>): { sourceId?: string 
   }
   if (fields.length > 0) throw invalidBody('索引重建失败：请求体校验未通过。', fields);
   return { sourceId };
+}
+
+/**
+ * `PUT /api/settings/workspaces` 的路由层形状校验：只允许 `workspaces` 与 `expectedDigest`；
+ * `expectedDigest` 必填（16 位小写 hex）；条目只允许 `{path, group}` 字符串字段。
+ * 路径/组语义（空、相对、重复、组不存在）由门面 `save()` 给字段级错误。
+ */
+function parseWorkspacesSaveBody(raw: Record<string, unknown>): {
+  workspaces: unknown;
+  expectedDigest: string;
+} {
+  const fields: ApiErrorField[] = [];
+  for (const key of Object.keys(raw)) {
+    if (!WORKSPACES_SAVE_KEYS.has(key)) fields.push({ path: key, message: `未知字段：${key}` });
+  }
+  const rawDigest = raw.expectedDigest;
+  if (typeof rawDigest !== 'string' || !/^[0-9a-f]{16}$/.test(rawDigest)) {
+    fields.push({ path: 'expectedDigest', message: 'expectedDigest 必填且需为 16 位小写十六进制' });
+  }
+  const rawWorkspaces = raw.workspaces;
+  if (!Array.isArray(rawWorkspaces)) {
+    fields.push({ path: 'workspaces', message: 'workspaces 需为数组' });
+  } else {
+    for (let index = 0; index < rawWorkspaces.length; index += 1) {
+      const entry: unknown = rawWorkspaces[index];
+      const label = `workspaces[${index}]`;
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        fields.push({ path: label, message: `${label} 需为对象（path/group）` });
+        continue;
+      }
+      const record = entry as Record<string, unknown>;
+      for (const key of Object.keys(record)) {
+        if (!WORKSPACE_ENTRY_KEYS.has(key)) fields.push({ path: `${label}.${key}`, message: `未知字段：${label}.${key}` });
+      }
+      if (typeof record.path !== 'string') fields.push({ path: `${label}.path`, message: 'path 需为字符串' });
+      if (typeof record.group !== 'string') fields.push({ path: `${label}.group`, message: 'group 需为字符串' });
+    }
+  }
+  if (fields.length > 0) throw invalidBody('工作区映射保存失败：请求体校验未通过。', fields);
+  return { workspaces: rawWorkspaces, expectedDigest: rawDigest as string };
+}
+
+/** 工作区映射：`GET|HEAD /api/settings/workspaces`、`PUT /api/settings/workspaces`。 */
+async function handleWorkspaces(
+  options: HttpServerOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<true> {
+  const method = methodOf(req);
+  const deps = options.console;
+  if (isReadMethod(method)) {
+    if (deps === undefined || deps.workspaces === undefined) return unavailable(res);
+    sendJson(res, 200, deps.workspaces.view());
+    return true;
+  }
+  if (method !== 'PUT') {
+    sendApiMethodNotAllowed(res, 'GET, PUT');
+    return true;
+  }
+  if (guardWriteRequest(req, res)) return true;
+  if (deps === undefined || deps.workspaces === undefined) return unavailable(res);
+  const body = await readOptionalJsonObject(req);
+  const input = parseWorkspacesSaveBody(body);
+  sendJson(res, 200, await deps.workspaces.save(input));
+  return true;
 }
 
 /** R1/R2：`GET|HEAD /api/settings/llm`、`PUT /api/settings/llm`。 */
@@ -536,6 +606,8 @@ export async function handleSettingsApi(
         return await handleSources(options, req, res);
       case '/api/settings/sources/test':
         return await handleSourcesTest(options, req, res);
+      case '/api/settings/workspaces':
+        return await handleWorkspaces(options, req, res);
       case '/api/settings/openviking-memory':
         return await handleMemory(options, req, res);
       case '/api/settings/openviking-memory/restore':

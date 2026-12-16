@@ -1,34 +1,122 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import type { AnswerRunner, GatewayRunner, SearchContext, SectionStore } from './types.js';
+import type {
+  AnswerRunner,
+  GatewayRunner,
+  SearchContext,
+  SearchHit,
+  SearchResponse,
+  SectionStore,
+  WorkspaceAnswerInput,
+  WorkspaceAnswerResult,
+  WorkspaceAnswerRunner,
+} from './types.js';
+import { WorkspaceInputError, validateWorkspaceInput } from './workspace/store.js';
 
 export interface McpServerOptions {
   gateway: GatewayRunner;
-  sections: SectionStore;
+  /** 旧构造参数（MCP 工具面已只保留 synaptex_answer；保留可选以兼容既有调用点）。 */
+  sections?: SectionStore;
   answer?: AnswerRunner;
+  /** workspace 分支 runner（AnswerService 或独立无 DSH 回退实例）。 */
+  workspaceAnswer?: WorkspaceAnswerRunner;
 }
 
-/** 与 HTTP 层同口径的 project/scopes/federation → SearchContext；都未提供时返回 undefined。 */
-function toSearchContext(
+interface FallbackShape {
+  query: string;
+  degraded: boolean;
+  results: Array<Record<string, unknown>>;
+  error?: string;
+  partial?: boolean;
+  sources?: string[];
+}
+
+/** 与 HTTP 层同口径的 search context + 强制 federation:false（MCP 不启用记忆工具联邦）。 */
+function mcpSearchContext(
   project?: string,
   scopes?: readonly ('project' | 'global')[],
-  federation?: boolean,
-): SearchContext | undefined {
+): SearchContext {
   const normalizedProject = typeof project === 'string' ? project.trim() : '';
-  if (!normalizedProject && (!scopes || scopes.length === 0) && federation === undefined) return undefined;
+  const context: SearchContext = { federation: false };
+  if (normalizedProject !== '') context.project = normalizedProject;
+  if (scopes && scopes.length > 0) context.scopes = [...new Set(scopes)];
+  return context;
+}
+
+function mapResult(result: SearchHit): Record<string, unknown> {
   return {
-    ...(normalizedProject ? { project: normalizedProject } : {}),
-    ...(scopes && scopes.length > 0 ? { scopes: [...new Set(scopes)] } : {}),
-    ...(federation === undefined ? {} : { federation }),
+    uri: result.uri,
+    heading: result.heading,
+    rank: result.rank,
+    score: result.score,
+    snippet: result.snippet,
+    ...(result.source === undefined ? {} : { source: result.source }),
+    ...(result.project === undefined ? {} : { project: result.project }),
+    ...(result.scope === undefined ? {} : { scope: result.scope }),
+  };
+}
+
+/** 回退 JSON 固定形状（plan §4.3/§13）：query/degraded/results + 按需 error/partial/sources。 */
+function fallbackFrom(
+  query: string,
+  source: {
+    results?: readonly SearchHit[];
+    degraded?: boolean;
+    error?: string;
+    partial?: boolean;
+    sources?: string[];
+  },
+): FallbackShape {
+  const results = Array.isArray(source.results) ? source.results : [];
+  return {
+    query,
+    degraded: source.degraded === true,
+    results: results.map(mapResult),
+    ...(source.error ? { error: source.error } : {}),
+    ...(source.partial === true ? { partial: true } : {}),
+    ...(source.sources === undefined ? {} : { sources: source.sources }),
   };
 }
 
 /**
- * 最小 MCP 工具面：
- * - synaptex_search：章节指针；
- * - synaptex_answer：最小关键点 + 指针；
- * - synaptex_expand：按 uri+heading 读正文。
+ * 非 workspace 回退 JSON 只保留 KB 侧错误（冻结 §4.3/§9：不返回 DSH 相关字段/提示）。
+ * AnswerService 把 fast/deep（DSH/模型）失败原因拼进 `error`（`fast failed: …; deep failed: …`）；
+ * 这里按 `; ` 分段剔除 DSH 侧段，保留 KB 侧段（如 `partialError`/网关故障），结果为空则省略 error。
+ */
+const DSH_ERROR_SEGMENT = /^(?:fast failed:|deep failed:|fast answer had no supported citations|deep answer had no supported citations|DSH\b)/i;
+
+function kbSideError(error: string | undefined): string | undefined {
+  if (typeof error !== 'string' || error.trim() === '') return undefined;
+  const kept = error
+    .split('; ')
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== '' && !DSH_ERROR_SEGMENT.test(segment));
+  return kept.length === 0 ? undefined : kept.join('; ').slice(0, 300);
+}
+
+function textResult(text: string) {
+  return { content: [{ type: 'text' as const, text }] };
+}
+
+function jsonResult(payload: FallbackShape) {
+  return textResult(JSON.stringify(payload));
+}
+
+function errorMessage(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 300);
+}
+
+function isWorkspaceInputError(error: unknown): error is Error {
+  return error instanceof WorkspaceInputError
+    || (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'WorkspaceInputError');
+}
+
+/**
+ * 最小 MCP 工具面（plan §4.1）：只保留 `synaptex_answer`。
+ * - 正常成功：一个 text block 最终答案正文（纯文本，可 Markdown）；
+ * - 内嵌 DSH 不可用/未产出答案（弃权/空/degraded 抽取式兜底/无 backend）：KB 命中 JSON；
+ * - 带 workspace：非法路径 isError；成功纯文本；runner 失败/缺失 → 回退 JSON（不携带代码结果/DSH 提示）。
  *
  * 所有日志必须走 stderr；stdout 只承载 MCP JSON-RPC。
  */
@@ -36,120 +124,119 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   const server = new McpServer({ name: 'synaptex', version: '0.1.0' });
 
   server.registerTool(
-    'synaptex_search',
-    {
-      description: '检索战斗代码知识库，返回最相关的 KB 章节指针（uri + heading + snippet），不返回长文。',
-      inputSchema: {
-        query: z.string().describe('要检索的问题或关键词'),
-        topK: z.number().int().min(1).max(50).optional().describe('返回条数，默认 5'),
-        project: z.string().optional().describe('检索项目；缺省用服务端默认项目'),
-        scopes: z.array(z.enum(['project', 'global'])).optional()
-          .describe('可见范围，缺省 project+global'),
-        federation: z.boolean().optional()
-          .describe('本次是否启用记忆工具联邦；缺省跟随服务端配置（默认关闭）'),
-      },
-      annotations: { readOnlyHint: true },
-    },
-    async ({ query, topK, project, scopes, federation }) => {
-      const response = await options.gateway.search(
-        query,
-        topK,
-        toSearchContext(project, scopes, federation),
-      );
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            query,
-            degraded: response.degraded,
-            // 归属字段只在多 source 检索时存在于 SearchHit；单 source 输出保持旧形状。
-            results: response.results.map((result) => ({
-              uri: result.uri,
-              heading: result.heading,
-              rank: result.rank,
-              score: result.score,
-              snippet: result.snippet,
-              ...(result.source === undefined ? {} : { source: result.source }),
-              ...(result.project === undefined ? {} : { project: result.project }),
-              ...(result.scope === undefined ? {} : { scope: result.scope }),
-            })),
-            ...(response.error ? { error: response.error } : {}),
-            ...(response.partial ? { partial: true } : {}),
-            ...(response.sources ? { sources: response.sources } : {}),
-            // M1.3：仅联邦实际开启时 wrapper 才写这两个可选字段；关闭态键集逐字不变。
-            ...(response.toolRefs === undefined ? {} : { toolRefs: response.toolRefs }),
-            ...(response.federation === undefined ? {} : { federation: response.federation }),
-          }),
-        }],
-      };
-    },
-  );
-
-  server.registerTool(
     'synaptex_answer',
     {
-      description: '生成最少最关键点的答案（1~5 条，带 KB section citations），用于降低 Agent 上下文占用。',
+      description: '一站式解答：一次调用完成知识库与工作区代码查证，返回最终答案正文；可选 workspace（项目根绝对路径）进入工作区代码增强流程。',
       inputSchema: {
         query: z.string().describe('要回答的问题'),
-        topK: z.number().int().min(1).max(50).optional().describe('候选 section 数，默认 15'),
-        mode: z.enum(['fast', 'deep', 'auto']).optional().describe('答案模式，默认 auto'),
-        project: z.string().optional().describe('检索项目；缺省用服务端默认项目'),
+        workspace: z.string().optional()
+          .describe('项目根绝对路径；传了才进入工作区代码增强流程（统一走内嵌 DSH 带工具流程）'),
+        topK: z.number().int().min(1).max(50).optional().describe('候选 section 数，默认 15；带 workspace 时为 KB 候选上限'),
+        mode: z.enum(['fast', 'deep', 'auto']).optional().describe('答案模式（仅不传 workspace 的旧流程生效）'),
+        project: z.string().optional().describe('检索项目；缺省用服务端默认项目（仅不传 workspace 时生效）'),
         scopes: z.array(z.enum(['project', 'global'])).optional()
-          .describe('可见范围，缺省 project+global'),
+          .describe('可见范围，缺省 project+global（仅不传 workspace 时生效）'),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ query, topK, mode, project, scopes }) => {
-      if (!options.answer) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'answer backend 未配置：需要 LITLLM_API_KEY 与 DSH 依赖' }],
-        };
+    async ({ query, workspace, topK, mode, project, scopes }) => {
+      if (workspace !== undefined) {
+        return await answerWorkspaceBranch(options, query, workspace, topK);
       }
-      const result = await options.answer.answer(query, topK, mode, toSearchContext(project, scopes));
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            query: result.query,
-            answer: result.answer,
-            results: result.results.map((item) => ({
-              uri: item.uri,
-              heading: item.heading,
-              rank: item.rank,
-              ...(item.source === undefined ? {} : { source: item.source }),
-              ...(item.project === undefined ? {} : { project: item.project }),
-              ...(item.scope === undefined ? {} : { scope: item.scope }),
-            })),
-            mode: result.mode,
-            degraded: result.degraded,
-            ...(result.error ? { error: result.error } : {}),
-          }),
-        }],
-      };
-    },
-  );
-
-  server.registerTool(
-    'synaptex_expand',
-    {
-      description: '按 uri + heading 展开一个 KB 章节的完整正文（最长 6000 字）。',
-      inputSchema: {
-        uri: z.string().describe('KB section 的 viking:// uri'),
-        heading: z.string().describe('章节标题原文'),
-      },
-      annotations: { readOnlyHint: true },
-    },
-    async ({ uri, heading }) => {
-      const section = options.sections.getSections(uri)?.find((item) => item.heading === heading);
-      if (!section) {
-        return { isError: true, content: [{ type: 'text', text: `section not found: ${uri}#${heading}` }] };
-      }
-      return { content: [{ type: 'text', text: section.text.slice(0, 6000) }] };
+      return await answerNormalBranch(options, query, topK, mode, project, scopes);
     },
   );
 
   return server;
+}
+
+async function answerWorkspaceBranch(
+  options: McpServerOptions,
+  query: string,
+  workspace: string,
+  topK: number | undefined,
+): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
+  const validation = validateWorkspaceInput(workspace);
+  if (!validation.ok) {
+    return {
+      isError: true,
+      content: [{ type: 'text' as const, text: `workspace 参数无效：${validation.message}` }],
+    };
+  }
+  const runner = options.workspaceAnswer;
+  if (runner === undefined) {
+    // runner 缺失：防御性回退（不进入 KB 检索/不等价旧流程）。
+    return jsonResult({ query, degraded: true, results: [] });
+  }
+  const input: WorkspaceAnswerInput = {
+    query,
+    workspace: validation.path,
+    ...(topK === undefined ? {} : { topK }),
+  };
+  let result: WorkspaceAnswerResult;
+  try {
+    result = await runner.answerWorkspace(input);
+  } catch (error) {
+    if (isWorkspaceInputError(error)) {
+      return {
+        isError: true,
+        content: [{ type: 'text' as const, text: `workspace 参数无效：${error.message}` }],
+      };
+    }
+    return jsonResult({ query, degraded: true, results: [] });
+  }
+  if (result.answered === true && typeof result.text === 'string' && result.text.trim() !== '') {
+    return textResult(result.text);
+  }
+  return jsonResult(fallbackFrom(result.query || query, {
+    results: result.results,
+    degraded: result.degraded,
+    ...(result.error === undefined ? {} : { error: result.error }),
+    ...(result.partial === true ? { partial: true } : {}),
+    ...(result.sources === undefined ? {} : { sources: result.sources }),
+  }));
+}
+
+async function answerNormalBranch(
+  options: McpServerOptions,
+  query: string,
+  topK: number | undefined,
+  mode: 'fast' | 'deep' | 'auto' | undefined,
+  project: string | undefined,
+  scopes: readonly ('project' | 'global')[] | undefined,
+): Promise<{ content: Array<{ type: 'text'; text: string }> }> {
+  const context = mcpSearchContext(project, scopes);
+  if (typeof options.answer?.answer === 'function') {
+    try {
+      const result = await options.answer.answer(query, topK, mode, context);
+      const points = Array.isArray(result.answer?.points) ? result.answer.points : [];
+      const text = points
+        .map((point) => (typeof point?.text === 'string' ? point.text : ''))
+        .join('\n');
+      // D1：只有非空、非 degraded、未弃权且文本非空才算“产出答案”；否则回退 KB JSON。
+      const usable = points.length > 0
+        && result.degraded !== true
+        && result.abstain === undefined
+        && text.trim() !== '';
+      if (usable) return textResult(text);
+      const error = kbSideError(result.error);
+      return jsonResult(fallbackFrom(result.query || query, {
+        results: result.results,
+        degraded: result.degraded,
+        ...(error === undefined ? {} : { error }),
+        ...(result.partial === true ? { partial: true } : {}),
+        ...(result.sources === undefined ? {} : { sources: result.sources }),
+      }));
+    } catch {
+      // answer backend 调用失败：按 DSH 不可用处理，回退 KB 命中。
+    }
+  }
+  try {
+    const response = await options.gateway.search(query, topK, context);
+    return jsonResult(fallbackFrom(query, response));
+  } catch (error) {
+    return jsonResult({ query, degraded: true, results: [], error: errorMessage(error) });
+  }
 }
 
 export async function runMcpStdio(options: McpServerOptions): Promise<McpServer> {

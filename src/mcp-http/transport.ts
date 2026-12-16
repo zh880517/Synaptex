@@ -22,8 +22,8 @@ export const MCP_PATH = '/mcp';
 export const MCP_ALLOWED_METHOD = 'POST';
 
 /**
- * 缺 `index` 时的空章节源：`synaptex_expand` 走 `src/mcp.ts` 既有分支，
- * 返回与 stdio 同款 `section not found: uri#heading`（不改工具契约）。
+ * 缺 `index` 时的空章节源（兼容旧构造参数；MCP 工具面已只保留 `synaptex_answer`，
+ * 不再暴露 expand 工具）。
  */
 export const NO_INDEX_SECTIONS: SectionStore = {
   getSections: () => null,

@@ -302,49 +302,38 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
     });
   });
 
-  it('tools/list：恰好三个工具，且三份 inputSchema 是具体契约（非「是 object」）', async () => {
+  it('tools/list：只有 synaptex_answer，且 inputSchema 是具体契约（含可选 workspace）', async () => {
     await withClient(port, async (client) => {
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-        'synaptex_answer',
-        'synaptex_expand',
-        'synaptex_search',
-      ]);
+      assert.deepEqual(tools.map((tool) => tool.name), ['synaptex_answer']);
       // R-53：原来只断言 `typeof description === 'string'` / `typeof inputSchema === 'object'`，
       // 近乎恒真（任何注册过的工具都满足）。这里锁真实的 schema 形状（与 stdio 侧 mcp.test.ts 同源）。
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
-      const search = byName.get('synaptex_search');
-      assert.ok(search);
-      assert.match(String(search.description), /章节指针/);
-      const searchProps = search.inputSchema.properties as Record<string, any>;
-      assert.deepEqual(Object.keys(searchProps).sort(), ['federation', 'project', 'query', 'scopes', 'topK']);
-      assert.deepEqual(search.inputSchema.required, ['query'], '唯一必填参数是 query');
-      assert.equal(searchProps.federation?.type, 'boolean');
-      assert.deepEqual(searchProps.scopes?.items?.enum, ['project', 'global']);
-      assert.equal(searchProps.topK?.maximum, 50);
-
-      const expand = byName.get('synaptex_expand');
-      assert.ok(expand);
-      assert.deepEqual(Object.keys(expand.inputSchema.properties as object).sort(), ['heading', 'uri']);
-      assert.deepEqual([...(expand.inputSchema.required ?? [])].sort(), ['heading', 'uri']);
-
       const answerTool = byName.get('synaptex_answer');
       assert.ok(answerTool);
       const answerProps = answerTool.inputSchema.properties as Record<string, any>;
+      assert.deepEqual(
+        Object.keys(answerProps).sort(),
+        ['mode', 'project', 'query', 'scopes', 'topK', 'workspace'],
+      );
+      assert.equal(answerProps.workspace?.type, 'string');
+      assert.equal(answerProps.federation, undefined);
+      assert.deepEqual(answerProps.scopes?.items?.enum, ['project', 'global']);
+      assert.equal(answerProps.topK?.maximum, 50);
       assert.deepEqual(answerProps.mode?.enum, ['fast', 'deep', 'auto'], 'mode 三档必须是显式枚举');
       assert.deepEqual(answerTool.inputSchema.required, ['query']);
     });
   });
 
-  it('tools/call synaptex_search：走注入网关一次并回既有 JSON 文本', async () => {
-    await withClient(port, async (client) => {
+  it('tools/call synaptex_answer（无 answer 后端）：走注入网关一次并回 KB 命中 JSON 文本', async () => {
+    await withClient(noIndexPort, async (client) => {
       const result = await client.callTool({
-        name: 'synaptex_search',
+        name: 'synaptex_answer',
         arguments: { query: '施法', topK: 2, project: ' mltrunk ' },
       });
       assert.notEqual(result.isError, true);
       // 只调一次；project 前后空格被工具归一（与 stdio 同一实现）。
-      assert.deepEqual(searchCalls, [{ query: '施法', topK: 2, context: { project: 'mltrunk' } }]);
+      assert.deepEqual(searchCalls, [{ query: '施法', topK: 2, context: { project: 'mltrunk', federation: false } }]);
 
       const text = firstText(result);
       assert.notEqual(text, '');
@@ -369,48 +358,45 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
       assert.equal(answerCalls[0]?.mode, 'fast');
 
       // 返回体必须由注入的进程内 fake 产生（标记文案），即没有额外 spawn/boot 出一条独立 CLI/DSH 路径。
-      const payload = JSON.parse(firstText(result)) as {
-        answer: { points: Array<{ text: string }> };
-        mode?: string;
-      };
-      assert.equal(payload.answer.points[0]?.text, ANSWER_MARKER);
-      assert.equal(payload.mode, 'fast');
+      assert.equal(firstText(result), ANSWER_MARKER);
       // 调用结束后也没有第二次 answer 调用（异步派生路径会在这里留下第二笔记录）。
       assert.equal(answerCalls.length, 1);
     });
   });
 
-  it('tools/call synaptex_expand：命中返回该 section 正文（与 stdio 逐字一致）', async () => {
+  it('synaptex_expand 已从 MCP 工具面移除：调用返回工具不存在错误', async () => {
     await withClient(port, async (client) => {
       const result = await client.callTool({
         name: 'synaptex_expand',
         arguments: { uri: SECTION.uri, heading: SECTION.heading },
       });
-      assert.notEqual(result.isError, true);
-      assert.equal(firstText(result), SECTION.text);
+      assert.equal(result.isError, true);
+      assert.match(firstText(result), /synaptex_expand/);
     });
   });
 
-  it('tools/call synaptex_expand：heading 不存在 → isError + 逐字 `section not found: uri#heading`', async () => {
+  it('synaptex_search 已从 MCP 工具面移除：调用返回工具不存在错误且不触达网关', async () => {
     await withClient(port, async (client) => {
       const result = await client.callTool({
-        name: 'synaptex_expand',
-        arguments: { uri: SECTION.uri, heading: '不存在的章节' },
+        name: 'synaptex_search',
+        arguments: { query: 'q' },
       });
       assert.equal(result.isError, true);
-      // R-53：前缀匹配太弱（换个人写 `section not found (x):` 也能过）；锁逐字文案，含 uri#heading。
-      assert.equal(firstText(result), `section not found: ${SECTION.uri}#不存在的章节`);
+      assert.match(firstText(result), /synaptex_search/);
+      assert.deepEqual(searchCalls, []);
     });
   });
 
-  it('无 index 的 server：synaptex_expand → isError（NO_INDEX_SECTIONS 分支，同款逐字文案）', async () => {
+  it('无 index 的 server：工具清单仍只有 synaptex_answer，未知 expand 调用报错', async () => {
     await withClient(noIndexPort, async (client) => {
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((tool) => tool.name), ['synaptex_answer']);
       const result = await client.callTool({
         name: 'synaptex_expand',
         arguments: { uri: SECTION.uri, heading: SECTION.heading },
       });
       assert.equal(result.isError, true);
-      assert.equal(firstText(result), `section not found: ${SECTION.uri}#${SECTION.heading}`);
+      assert.match(firstText(result), /synaptex_expand/);
     });
   });
 
@@ -569,7 +555,7 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
     assert.equal(list.status, 200);
     assert.equal(list.headers['mcp-session-id'], undefined);
     const listBody = JSON.parse(list.body) as { result?: { tools?: Array<{ name: string }> } };
-    assert.equal(listBody.result?.tools?.length, 3);
+    assert.equal(listBody.result?.tools?.length, 1);
   });
 
   it('通知 notifications/initialized：202 空体（无 JSON-RPC 响应）', async () => {
@@ -583,7 +569,7 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
     assert.equal(res.body, '');
   });
 
-  it('POST /mcp?probe=1：query 被忽略，tools/list 仍 200 + 3 工具', async () => {
+  it('POST /mcp?probe=1：query 被忽略，tools/list 仍 200 + 1 工具', async () => {
     const res = await send(port, {
       method: 'POST',
       path: '/mcp?probe=1',
@@ -594,7 +580,7 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
     const body = JSON.parse(res.body) as { result?: { tools?: Array<{ name: string }> } };
     assert.deepEqual(
       body.result?.tools?.map((tool) => tool.name).sort(),
-      ['synaptex_answer', 'synaptex_expand', 'synaptex_search'],
+      ['synaptex_answer'],
     );
   });
 
@@ -640,10 +626,10 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
   });
 
   it('并发两笔 tools/call：各回自己的文本、完成顺序 10ms 先于 60ms（无串扰）', async () => {
-    await withClient(port, async (client) => {
+    await withClient(noIndexPort, async (client) => {
       const [slow, fast] = await Promise.all([
-        client.callTool({ name: 'synaptex_search', arguments: { query: 'slow-query' } }),
-        client.callTool({ name: 'synaptex_search', arguments: { query: 'fast-query' } }),
+        client.callTool({ name: 'synaptex_answer', arguments: { query: 'slow-query' } }),
+        client.callTool({ name: 'synaptex_answer', arguments: { query: 'fast-query' } }),
       ]);
       const slowPayload = JSON.parse(firstText(slow)) as { query: string };
       const fastPayload = JSON.parse(firstText(fast)) as { query: string };
@@ -715,20 +701,14 @@ describe('`/mcp` Streamable HTTP 契约（T6）', () => {
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-        'synaptex_answer',
-        'synaptex_expand',
-        'synaptex_search',
-      ]);
+      assert.deepEqual(tools.map((tool) => tool.name), ['synaptex_answer']);
       const result = await client.callTool({
-        name: 'synaptex_search',
+        name: 'synaptex_answer',
         arguments: { query: 'v2 互通' },
       });
       assert.notEqual(result.isError, true);
       const text = result.content?.[0]?.text ?? '';
-      assert.notEqual(text, '');
-      const payload = JSON.parse(text) as { query: string };
-      assert.equal(payload.query, 'v2 互通');
+      assert.equal(text, ANSWER_MARKER);
     } finally {
       await client.close();
     }

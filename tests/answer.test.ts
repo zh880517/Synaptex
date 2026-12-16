@@ -808,8 +808,9 @@ test('AnswerService：partial+error 且空结果（answerability=off）仍带出
   assert.equal(result.results.length, 0);
   assert.equal(result.error, 'source b down', 'partial+error 时必须透传 gateway error');
   assert.equal(result.degraded, false, 'partial 不等于 degraded');
-  // 不新增 partial 字段（设计范围外，docs §10.6 记为已知边界）。
-  assert.equal(Object.hasOwn(result, 'partial'), false);
+  // Q2：AnswerResult 携带 partial/sources 供 MCP 回退复用（HTTP /api/answer 白名单不输出）。
+  assert.equal(result.partial, true);
+  assert.deepEqual(result.sources, ['a', 'b']);
   assert.equal(calls, 0);
 });
 
@@ -848,7 +849,8 @@ test('AnswerService：partial+error 且 answerability 弃权时 error 与 abstai
   assert.equal(result.abstain, 'low-score', '弃权语义不变');
   assert.equal(result.error, 'source b timeout', '弃权时不得丢失 partial 故障信息');
   assert.equal(result.degraded, false);
-  assert.equal(Object.hasOwn(result, 'partial'), false);
+  assert.equal(result.partial, true);
+  assert.deepEqual(result.sources, ['a', 'b']);
   assert.equal(calls, 0);
   assert.ok(logs.some((line) => line.includes('abstained reason=low-score')));
 });
@@ -885,7 +887,8 @@ test('AnswerService：partial+error 且 fast 正常返回结果时同样带出 e
   assert.equal(result.mode, 'fast');
   assert.equal(result.degraded, false);
   assert.equal(result.error, 'source b down', '正常结果路径也必须透传 partial error');
-  assert.equal(Object.hasOwn(result, 'partial'), false);
+  assert.equal(result.partial, true);
+  assert.deepEqual(result.sources, ['a', 'b']);
 });
 
 test('AnswerService：answerability 阈值可由构造参数覆盖', async () => {

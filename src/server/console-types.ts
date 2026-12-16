@@ -18,6 +18,7 @@ import type {
   LogsBufferView,
   LogsFileView,
 } from '../service/diagnostics.js';
+import type { WorkspacesSettings } from '../workspace/settings.js';
 
 /**
  * P3：重建进度/历史的**只读窄接口**（路由只需要 status/history；`begin` 留在服务层）。
@@ -94,4 +95,9 @@ export interface HttpConsoleDeps {
   readonly agentIntegration?: {
     view(input: { mcpUrl: string }): McpIntegrationView;
   };
+  /**
+   * 工作区 → 知识库组映射门面（`GET/HEAD/PUT /api/settings/workspaces`）。
+   * **可选**：缺省时该路由一律 503 `EUNAVAILABLE`（避免破坏既有假 deps 测试）。
+   */
+  readonly workspaces?: WorkspacesSettings;
 }

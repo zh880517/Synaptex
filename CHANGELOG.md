@@ -245,6 +245,38 @@ P4 · 日志与备份导出（Phase 2，2026-12-09）：
 
 * P4：旁路日志（HTTP 访问日志、请求级 500、快照降级、MCP 内部、DSH boot）不进缓冲；`level` 是写入通道不是严重度；托盘日志每次启动截断；备份下载为原样字节（可能含连接凭据，页面提示勿外发）；无浏览器自动化；日志/备份文件读取存在极小 `lstat→open/read` 竞态窗口（日志侧已根锚定收窄）；**不做**配置导入与 `<dataDir>` 整包备份/回滚（backlog）。详见 `docs/architecture.md` §23.6。
 
+### Added
+
+工作区代码增强与 `synaptex_answer` 一站解答（2026-12-16，未 bump 版本号）：
+
+* 工作区 → 知识库组映射：`<dataDir>/workspaces.json`（`{version:1, workspaces:[{path,group}]}`，独立文件，不写入 `config.json`、不参与配置导出/备份）；`src/workspace/store.ts`/`settings.ts` 提供读取、校验（绝对路径/规范化/去重/组须为当前 source id/未知字段拒绝）、最长路径段前缀匹配（`mlbb` 不匹配 `mlbb2`）、同目录临时文件 + rename 原子写。
+* 接口：`GET/HEAD/PUT /api/settings/workspaces`（PUT 需 CSRF 三条件 + `expectedDigest` 16 位小写 hex 乐观锁；400 字段级 / 409 `ECONFLICT` / 403 / 405 `allow: GET, PUT` / 503 `EUNAVAILABLE`）；`HttpConsoleDeps.workspaces` 为可选门面。
+* 设置页：新增第 3 个设置分区「工作区」（位于 OpenViking 源之后；设置弹框共 7 个分区），路径/组表格、组下拉来自当前 source 列表、增删改/刷新/保存、字段级错误、409 自动刷新；只用安全 DOM API、不预渲染映射内容；MCP 分区工具表仅剩 `synaptex_answer`。
+* CodeGraph：CLI 定位（`SYNAPTEX_CODEGRAPH_PATH` 优先；Windows 平台包 `node.exe + lib/dist/bin/codegraph.js`，不经 `cmd.exe`）、`status --json`（5s）与过期 `sync`（20s）、过期判定（`pendingChanges` 任一 >0 / `index.reindexRecommended===true` / `index.state` 存在且 !== `complete`，含空串）、仅内存正向缓存、并发单飞、`ensureFresh` 按请求剩余预算、失败清缓存回退 grep、永不 `init`。
+* 内嵌 DSH 代码工具（不暴露为 MCP 工具）：`codegraph_search`、`codegraph_read`（>8000 字符截断）、`code_grep`（后端顺序 `rg` → `git grep` → 内置 Node 扫描，跳过 `.git`/`node_modules`/`.codegraph`/`dist`/`build`、符号链接、二进制、>1MiB）；参数校验失败与 CLI 失败区分（前者不清缓存）；工具失败返回 `CODE_TOOL_ERROR` 不抛异常；请求级 workspace 闭包、无 `workspace` 参数；单工具 8s + `ToolState` 额外限额。
+* 带 `workspace` 的统一内嵌 DSH 流程：按组映射限定 KB 范围（组 source + 启用 global，内部 `SearchContext.workspaceScope`）；KB 空/低分/degraded/partial 不提前弃权，KB 种子交 DSH；未命中组不查 KB、不注册 KB 工具；六条规则 prompt 要求读取相关代码并在正文内用 workspace 相对路径 + 行范围引用；固定预算（总 12、search 4、expand 2、codegraph_search 4、codegraph_read 4、code_grep 3）与**单一 55s deadline**（从入口起算，覆盖 KB 检索 + CodeGraph status/sync + DSH boot/create/followup/whenIdle）；正文按 `answer.maxAnswerChars`（默认 900）截断；不读 `answer.budget`。
+* 装配：`startService` 构造一次 `WorkspaceRuntime`（store + detector + codeGraph + grep）并跨热应用复用（CodeGraph 正向缓存保留）；`createWorkspacesSettings` 复用同一 store；CLI `commandMcp` 与 HTTP `/mcp` 共用同一 `createMcpServer` 契约。
+* 测试：新增 12 个测试文件（store/设置 API/导出备份、CodeGraph 检测、代码工具、workspace answer 流程/并发隔离/运行期复用、MCP 工具面、设置页行为、gateway source scope 等）；全量 `npm test` **1587 tests / 1586 pass / 0 fail / 1 skipped**（109 个测试文件，较基线 1566 +21）。真实 CodeGraph 手工冒烟已执行并留证（不纳入自动门禁，见 `docs/architecture.md` §24.9/§24.10）。
+
+### Changed
+
+* **破坏性变更（MCP 工具面 3 → 1）**：`tools/list` 只保留 `synaptex_answer`；`synaptex_search`/`synaptex_expand` 从 MCP 撤下（HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具保留，契约不变）；`/api/integration/agents` 的 `server.tools` 与手动接入提示词同步为仅 `synaptex_answer`。
+* `synaptex_answer` 新增非必填 `workspace`（项目根绝对路径；非绝对/不存在/不是目录 → `isError`，不进入回答流程；带 `workspace` 时忽略 `mode`/`project`/`scopes`）。
+* `synaptex_answer` 正常成功输出由 JSON 结构变为**纯文本答案正文**（单 text block；不传 `workspace` 时把 `answer.points[].text` 以 `\n` 连接，仅非空 points、非 degraded、未弃权且文本非空算产出；带 `workspace` 为 DSH 最终正文，代码引用内联）。
+* 内嵌 DSH 不可用/未产出答案（无 LLM key、启动/调用失败、超时、空答案/弃权）是唯一回退：返回 KB 命中 JSON `{query,degraded,results:[...], error?/partial?/sources?}`（沿用原 `synaptex_search` 形状，不含 DSH 提示/代码结果/`toolRefs`/`federation`）；带 `workspace` 未命中组映射 → `results: []` 且不查 KB；非 workspace 回退的 `error` 仅保留 KB 侧错误段（剔除 `fast failed:`/`deep failed:`/`DSH` 段）。
+* HTTP `/api/answer` JSON 响应契约保持不变（`src/server/router.ts` 显式白名单序列化，`AnswerResult` 新增的内部 `partial`/`sources` 元数据不外露）。
+
+### Fixed
+
+* F1（2026-12-16 真机冒烟发现）：`code_grep` 的 `git grep` 参数误带 rg 风格 `-s`（git 2.56.1 报 `unknown switch 's'`、exit 129，导致无 `rg` 时恒回退内置扫描）；已删除 `-s`，参数固定为 `git -C <workspace> grep --no-color -n -F -I -C <n> -e <pattern> -- <path>`，`tests/workspace-code-tools.test.ts` 增加完整参数序列严格断言并断言不含 `-s`；真机复验（无 `rg` 的 git 仓库）确认走 `git grep` 且已跟踪文件命中。语义：`git grep` 只覆盖已跟踪文件（无 `rg` 时未跟踪文件不命中）。
+
+### Known limits
+
+* `git grep` 仅覆盖已跟踪文件：无 `rg` 时未跟踪文件不会被 `code_grep` 命中（后端顺序 `rg` →（git 仓库）`git grep` → 内置扫描；非 git 或 `git grep` 失败才用内置扫描，会包含未跟踪文件并跳过排除目录/符号链接/二进制/>1MiB）。
+* 真实内嵌 DSH/LLM 带 `workspace` 的完整模型调用、浏览器点击流、CLI stdio 端到端未在自动门禁/无 key 环境执行（待人工/有 key 验收）；无 key 的 MCP 带 `workspace` KB 回退已真实端到端验证。
+* CodeGraph CLI 会从工作区路径向上解析到已索引的祖先项目；位于已索引仓库内的临时/子目录工作区可能命中祖先索引（2026-12-16 冒烟观察）。
+* `docs/workspace-code-answer-plan.md`（设计依据）当前仍在工作区未入库，是否随本次提交入库由提交阶段裁决；未新建正式验收记录文档。
+
 
 ## 0.1.0 (2026-12-05)
 

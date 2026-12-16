@@ -13,6 +13,7 @@ import type {
   KbSection,
   SearchContext,
   SourceScope,
+  WorkspaceAnswerRunner,
 } from '../types.js';
 import type { HttpConsoleDeps } from './console-types.js';
 
@@ -107,4 +108,9 @@ export interface HttpServerOptions {
    * 页面与静态资源不受影响（页面本身就是静态文件）。
    */
   console?: HttpConsoleDeps;
+  /**
+   * workspace 分支 runner（MCP 带 workspace 的调用入口）；缺省时 MCP 返回防御性空回退。
+   * 可选字段，缺省不破坏既有构造/测试。
+   */
+  workspaceAnswer?: WorkspaceAnswerRunner;
 }

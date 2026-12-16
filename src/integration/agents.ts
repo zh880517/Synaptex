@@ -46,7 +46,7 @@ export interface BuildMcpIntegrationOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-const TOOL_NAMES = ['synaptex_search', 'synaptex_answer', 'synaptex_expand'] as const;
+const TOOL_NAMES = ['synaptex_answer'] as const;
 
 function displayPath(target: string, home: string): string {
   const relative = path.relative(home, target);
@@ -76,11 +76,11 @@ function manualPrompt(url: string): string {
     '  transport: streamable-http',
     `  url: ${url}`,
     '',
-    '接入后调用 tools/list，确认存在以下三个工具：',
-    '  - synaptex_search：按章节检索知识库',
-    '  - synaptex_answer：生成 1~5 条关键点 + citations（需要 Synaptex 侧 LLM key）',
-    '  - synaptex_expand：展开单个 section 正文',
-    '然后用 synaptex_search 查询“技能”做一次端到端验证。',
+    '接入后调用 tools/list，确认存在以下工具：',
+    '  - synaptex_answer：一站式解答，一次调用返回最终答案正文；可传 workspace（项目根绝对路径）',
+    '    进入工作区代码增强流程（由 Synaptex 一侧读取知识库与代码，调用方无需再搜索）',
+    '然后用 synaptex_answer 提问（例如“技能释放主链路”）做一次端到端验证；',
+    '若在项目内使用，可同时传 workspace 参数验证代码引用。',
     '',
     '注意：只修改你自己的 MCP 配置；已有同名 server 先检查并复用/更新，不要重复添加；',
     '不要修改 Synaptex 的配置。服务只监听 127.0.0.1，不要尝试公网访问。',

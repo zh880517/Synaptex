@@ -81,8 +81,8 @@ describe('P3 S5：重建进度/历史区块（静态锁）', () => {
     const html = readWeb('settings.html');
     assert.ok(html.indexOf('id="rebuild-status"') < html.indexOf('id="memory"'), '进度区块必须在记忆区块之前');
     assert.ok(html.indexOf('id="rebuild-history"') < html.indexOf('id="memory"'), '历史区块必须在记忆区块之前');
-    // 原 5 个 panel + 追加的 MCP 接入 panel。
-    assert.equal((html.match(/<section id="/g) ?? []).length, 6, '应有 6 个 panel（status/llm/sources/memory/logs/mcp）');
+    // 原 5 个 panel + 追加的 MCP 接入 panel + 工作区 panel。
+    assert.equal((html.match(/<section id="/g) ?? []).length, 7, '应有 7 个 panel（status/llm/sources/workspaces/memory/logs/mcp）');
   });
 
   it('W2 历史表头 6 列（含「范围」），且源码里 tbody 不含假数据行', () => {

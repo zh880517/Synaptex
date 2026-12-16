@@ -1,0 +1,240 @@
+/**
+ * workspace 分支编排（plan §7.1 / §9 / plan.md §3.6）：独立于 `AnswerService` 的可用性。
+ *
+ * 校验 workspace → 查映射（组 source +启用 global）→ 有组时 KB 检索一次（空/低分/degraded/
+ * partial 都不弃权，seeds 交给 DSH）→ CodeGraph 状态检查（仅当 DSH 可用）→ 内嵌 DSH workspace
+ * 流程 → 纯文本答案或 KB 回退信号（不携带代码结果/DSH 提示）。
+ */
+import type {
+  GatewayRunner,
+  KbSourceConfig,
+  SearchContext,
+  SearchHit,
+  SectionStore,
+  WorkspaceAnswerInput,
+  WorkspaceAnswerResult,
+  WorkspaceAnswerRunner,
+} from '../types.js';
+import type { AnswerSection } from './distill.js';
+import { WORKSPACE_ANSWER_TIMEOUT_MS, type WorkspaceDshRunner } from './types.js';
+import type { CodeGraphBackend } from '../workspace/codegraph.js';
+import type { CodeGraphDetector } from '../workspace/detect.js';
+import type { GrepBackend } from '../workspace/grep.js';
+import {
+  WorkspaceInputError,
+  validateWorkspaceInput,
+  type WorkspaceEntry,
+  type WorkspacesStore,
+} from '../workspace/store.js';
+
+export interface WorkspaceAnswerServiceDeps {
+  gateway: GatewayRunner;
+  sections: SectionStore | undefined;
+  workspaces: WorkspacesStore;
+  /** 当前 source 列表（`resolveSources(config)`；只判存在性，不判 enabled）。 */
+  sources: () => readonly KbSourceConfig[];
+  codeGraph: CodeGraphDetector;
+  codeGraphBackend?: CodeGraphBackend;
+  grepBackend?: GrepBackend;
+  /** 内嵌 DSH workspace runner；缺省/不可用仅回退 KB（不触发 CodeGraph 检测）。 */
+  dsh?: WorkspaceDshRunner;
+  maxAnswerChars?: number;
+  topKDefault?: number;
+  log?: (line: string) => void;
+  now?: () => number;
+  /** 整体答案超时（毫秒）；缺省 55000（测试可注入小值）。 */
+  timeoutMs?: number;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
+  private readonly deps: WorkspaceAnswerServiceDeps;
+  private readonly log: (line: string) => void;
+  private readonly now: () => number;
+  private readonly timeoutMs: number;
+
+  constructor(deps: WorkspaceAnswerServiceDeps) {
+    this.deps = deps;
+    this.log = deps.log ?? (() => undefined);
+    this.now = deps.now ?? (() => Date.now());
+    const requested = deps.timeoutMs;
+    this.timeoutMs = typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+      ? Math.floor(requested)
+      : WORKSPACE_ANSWER_TIMEOUT_MS;
+  }
+
+  async answerWorkspace(input: WorkspaceAnswerInput): Promise<WorkspaceAnswerResult> {
+    const started = this.now();
+    // 单一 deadline：从 workspace 请求入口起算，覆盖 KB 检索 + CodeGraph 检测/status/sync + DSH 全流程。
+    const deadline = started + this.timeoutMs;
+    const remaining = (): number => Math.max(0, deadline - this.now());
+    const query = typeof input?.query === 'string' ? input.query : '';
+    const validated = validateWorkspaceInput(input?.workspace);
+    if (!validated.ok) throw new WorkspaceInputError(validated.message);
+    const workspace = validated.path;
+    const elapsed = (): number => Math.max(0, this.now() - started);
+
+    // 1) 组映射（路径最长前缀；源已删除/未知 → 未映射 + 日志警告）。
+    let entry: WorkspaceEntry | undefined;
+    try {
+      const sources = this.deps.sources();
+      entry = this.deps.workspaces.resolve(workspace, sources);
+    } catch (error) {
+      this.log(`[workspace] resolve mapping failed for ${workspace}: ${errorMessage(error)}`);
+      entry = undefined;
+    }
+    const kbEntry = entry;
+    const kbEnabled = kbEntry !== undefined;
+    const kbContext: SearchContext | undefined = kbEnabled
+      ? { workspaceScope: { sourceIds: [kbEntry.group], includeGlobal: true }, federation: false }
+      : undefined;
+
+    // 2) 有组时 KB 检索一次；空/低分/degraded/partial 都不提前弃权。
+    let results: SearchHit[] = [];
+    let degraded = false;
+    let partial = false;
+    let sourcesField: string[] | undefined;
+    let kbError: string | undefined;
+    let seeds: AnswerSection[] = [];
+    if (kbEnabled) {
+      try {
+        const topK = typeof input.topK === 'number' && Number.isFinite(input.topK) && input.topK >= 1
+          ? Math.min(50, Math.floor(input.topK))
+          : (this.deps.topKDefault ?? 15);
+        const response = await withWorkspaceTimeout(
+          this.deps.gateway.search(query, topK, kbContext),
+          remaining(),
+          'workspace kb search timeout',
+        );
+        results = Array.isArray(response.results) ? response.results : [];
+        degraded = response.degraded === true;
+        partial = response.partial === true;
+        sourcesField = response.sources;
+        kbError = response.error;
+        seeds = this.collectSeeds(results);
+      } catch (error) {
+        degraded = true;
+        kbError = errorMessage(error).slice(0, 300);
+      }
+    }
+
+    const fallback = (): WorkspaceAnswerResult => ({
+      query,
+      text: '',
+      answered: false,
+      results,
+      degraded,
+      ...(partial ? { partial: true } : {}),
+      ...(sourcesField === undefined ? {} : { sources: sourcesField }),
+      ...(kbError === undefined ? {} : { error: kbError }),
+      latencyMs: elapsed(),
+    });
+
+    // 3) 无 DSH（无 key/未注入）：仅回退 KB，不触发 CodeGraph 检测/代码读取。
+    const dsh = this.deps.dsh;
+    if (dsh === undefined) return fallback();
+    if (remaining() <= 0) {
+      this.log(`[workspace] deadline exceeded before CodeGraph check for ${workspace}; fallback KB results=${results.length}`);
+      return fallback();
+    }
+
+    // 4) CodeGraph 状态/新鲜度检查（每次请求一次；必要时 sync；失败清缓存）。
+    let available = false;
+    try {
+      const budget = Math.max(1, remaining());
+      const status = typeof this.deps.codeGraph.ensureFresh === 'function'
+        ? await withWorkspaceTimeout(
+          this.deps.codeGraph.ensureFresh(workspace, budget),
+          budget,
+          'codegraph check timeout',
+        )
+        : await withWorkspaceTimeout(
+          this.deps.codeGraph.detect(workspace),
+          budget,
+          'codegraph detect timeout',
+        );
+      available = status.available === true;
+    } catch (error) {
+      this.log(`[workspace] codegraph check failed for ${workspace}: ${errorMessage(error)}`);
+      available = false;
+    }
+    if (remaining() <= 0) {
+      this.log(`[workspace] deadline exceeded after CodeGraph check for ${workspace}; fallback KB results=${results.length}`);
+      return fallback();
+    }
+
+    // 5) 统一内嵌 DSH 带工具流程；失败/超时/空答案 → KB 回退信号（不带 DSH 错误）。
+    try {
+      const budget = Math.max(1, remaining());
+      const text = await withWorkspaceTimeout(
+        dsh.answerWorkspace({
+          query,
+          workspace,
+          kbEnabled,
+          seeds,
+          ...(kbContext === undefined ? {} : { kbContext }),
+          detector: this.deps.codeGraph,
+          codeGraphAvailable: available,
+          ...(this.deps.codeGraphBackend === undefined ? {} : { codeGraphBackend: this.deps.codeGraphBackend }),
+          ...(this.deps.grepBackend === undefined ? {} : { grepBackend: this.deps.grepBackend }),
+          ...(this.deps.maxAnswerChars === undefined ? {} : { maxAnswerChars: this.deps.maxAnswerChars }),
+          timeoutMs: budget,
+        }),
+        budget,
+        'workspace answer timeout',
+      );
+      const trimmed = typeof text === 'string' ? text.trim() : '';
+      if (trimmed !== '') {
+        const max = this.deps.maxAnswerChars ?? 900;
+        return {
+          query,
+          text: trimmed.length > max ? trimmed.slice(0, max) : trimmed,
+          answered: true,
+          results: [],
+          degraded: false,
+          latencyMs: elapsed(),
+        };
+      }
+      this.log(`[workspace] DSH returned empty answer for ${workspace}; fallback KB results=${results.length}`);
+    } catch (error) {
+      this.log(`[workspace] DSH answer failed for ${workspace} (${errorMessage(error)}); fallback KB results=${results.length}`);
+    }
+    return fallback();
+  }
+
+  private collectSeeds(results: readonly SearchHit[]): AnswerSection[] {
+    const store = this.deps.sections;
+    const seeds: AnswerSection[] = [];
+    for (const result of results) {
+      const section = store?.getSections(result.uri)?.find((item) => item.heading === result.heading);
+      if (section) {
+        seeds.push({ uri: result.uri, heading: result.heading, text: section.text });
+      } else if (typeof result.snippet === 'string' && result.snippet !== '') {
+        seeds.push({ uri: result.uri, heading: result.heading, text: result.snippet });
+      }
+    }
+    return seeds;
+  }
+}
+
+/** 给某个 await 施加剩余预算；到点 reject（调用方统一转 KB 回退，不泄漏 DSH 文案）。 */
+async function withWorkspaceTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), Math.max(1, timeoutMs));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** 兼容旧命名。 */
+export type WorkspaceAnswerDeps = WorkspaceAnswerServiceDeps;

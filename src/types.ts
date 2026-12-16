@@ -33,12 +33,20 @@ export interface KbSource {
   enabled?: boolean;
 }
 
+/** 内部工作区检索范围：按 source id 集合 + 可选启用 global 选源，忽略 project/scopes。 */
+export interface WorkspaceScope {
+  sourceIds: readonly string[];
+  includeGlobal: boolean;
+}
+
 /** 检索上下文：项目与可见范围；HTTP/MCP/CLI/Answer/Gateway 共用。 */
 export interface SearchContext {
   project?: string;
   scopes?: readonly SourceScope[];
   /** 请求级记忆联邦开关；缺省跟随 config.federation.enabled。false 时零记忆工具调用。 */
   federation?: boolean;
+  /** 仅内部 workspace 分支使用：存在时按 source id + 可选 global 选源，忽略 project/scopes。 */
+  workspaceScope?: WorkspaceScope;
 }
 
 export interface KbFileRef {
@@ -162,10 +170,48 @@ export interface AnswerResult {
   error?: string;
   /** 弃权原因（如 low-score）；有值表示 answerability 门禁主动返回空答案。 */
   abstain?: string;
+  /** 部分 source 失败但有结果（Q2；MCP 回退复用；HTTP /api/answer 白名单不输出）。 */
+  partial?: boolean;
+  /** 实际参与检索的 source（仅多 source 时；MCP 回退复用；HTTP /api/answer 不输出）。 */
+  sources?: string[];
 }
 
 export interface AnswerRunner {
   answer(query: string, topK?: number, mode?: AnswerMode, context?: SearchContext): Promise<AnswerResult>;
+  /** workspace 分支入口（仅 `AnswerService` 实现；旧/假 AnswerRunner 可省略）。 */
+  answerWorkspace?(request: WorkspaceAnswerInput): Promise<WorkspaceAnswerResult>;
+}
+
+/** `synaptex_answer` 带 workspace 的请求（工作区绝对路径；topK 作为 KB 候选上限）。 */
+export interface WorkspaceAnswerInput {
+  query: string;
+  workspace: string;
+  topK?: number;
+}
+export type WorkspaceAnswerRequest = WorkspaceAnswerInput;
+
+/** workspace 分支 runner（MCP 通过独立字段注入，不依赖 AnswerRunner 是否存在）。 */
+export interface WorkspaceAnswerRunner {
+  answerWorkspace(input: WorkspaceAnswerInput): Promise<WorkspaceAnswerResult>;
+}
+
+/**
+ * workspace 分支结果：
+ * - `answered=true` 时 `text` 为 DSH 最终纯文本答案，`results` 为空（不泄漏 KB 命中）；
+ * - `answered=false` 时 `results` 为（有组映射时的）KB 命中，供 MCP 回退 JSON；
+ *   未命中组映射/无组范围时 `results=[]`、`degraded=false`。
+ */
+export interface WorkspaceAnswerResult {
+  query: string;
+  /** DSH 最终纯文本答案正文；answered=false 时为 ''。 */
+  text: string;
+  answered: boolean;
+  results: SearchHit[];
+  degraded: boolean;
+  partial?: boolean;
+  sources?: string[];
+  error?: string;
+  latencyMs: number;
 }
 
 export interface SearchResponse {

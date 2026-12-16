@@ -11,6 +11,7 @@
  */
 import { resolveDefaultProject, resolveSources } from '../config.js';
 import { AnswerService } from '../answer/service.js';
+import { WorkspaceAnswerService } from '../answer/workspace.js';
 import { CitationVerifier } from '../answer/citation-verifier.js';
 import { DshAnswerer } from '../answer/dsh-answerer.js';
 import type { FederationTool } from '../federation.js';
@@ -26,6 +27,8 @@ import type {
   KbSource,
   SectionStore,
 } from '../types.js';
+import type { WorkspaceAnswerRunner } from '../types.js';
+import type { WorkspaceRuntime } from '../workspace/runtime.js';
 
 export interface GatewayScope {
   sources: KbSource[];
@@ -107,6 +110,8 @@ export function buildAnswerService(
   dshHome?: string,
   /** T3：DSH 调用配置（不含 dshHome；profile 由 settings 渲染）。缺省 = 旧行为（包内 profile）。 */
   llmRuntime?: DshLlmRuntime,
+  /** T6/T7：workspace 运行期装配（由 startService 构造一次并跨热应用复用）。 */
+  workspace?: WorkspaceRuntime,
 ): AnswerService | undefined {
   if (!sections || !config.llm) return undefined;
   const llm = config.llm;
@@ -169,6 +174,21 @@ export function buildAnswerService(
       ...(llmRuntime?.reasoningEffort === undefined ? {} : { reasoningEffort: llmRuntime.reasoningEffort }),
     })
     : undefined;
+  const workspaceAnswer: WorkspaceAnswerRunner | undefined = workspace === undefined
+    ? undefined
+    : new WorkspaceAnswerService({
+      gateway,
+      sections,
+      workspaces: workspace.store,
+      sources: () => resolveSources(config),
+      codeGraph: workspace.detector,
+      codeGraphBackend: workspace.codeGraph,
+      grepBackend: workspace.grep,
+      dsh: deepAnswerer,
+      maxAnswerChars: answerConfig.maxAnswerChars,
+      topKDefault: answerConfig.candidateTopK,
+      log: (message: string) => log(`[workspace] ${message}`),
+    });
   return new AnswerService({
     gateway,
     sections,
@@ -183,6 +203,7 @@ export function buildAnswerService(
     answerability: answerConfig.answerability,
     answerabilityMinLexical: answerConfig.answerabilityMinLexical,
     answerabilityMinScore: answerConfig.answerabilityMinScore,
+    ...(workspaceAnswer === undefined ? {} : { workspaceAnswer }),
     log,
   });
 }
@@ -197,6 +218,8 @@ export interface ServiceHandles extends ServiceComponents<DisposableAnswer> {
   };
   memoryTools: readonly FederationTool[];
   defaultProject?: string;
+  /** workspace 分支 runner（AnswerService 实现或独立无 DSH 回退实例）。 */
+  workspaceAnswer?: WorkspaceAnswerRunner;
   /**
    * 本次构建时是否拿到了 `SectionStore`（决定「重建新建了 index.db 后章节富化是否已生效」）。
    * 诚实字段：`false` 时 answer 关闭、`Gateway.fillMissingContent` 不补读（行为与 M1.1 一致）。
@@ -217,6 +240,8 @@ export interface AssembleComponentsDeps {
   createAnswer?: (input: AssembleInput & { gateway: GatewayRunner }) => DisposableAnswer | undefined;
   /** 测试注入：缺省 `createMemoryTools(config)`。 */
   createMemoryTools?: (config: AppConfig) => FederationTool[];
+  /** T6/T7：跨热应用复用的 workspace 装配依赖。 */
+  workspace?: WorkspaceRuntime;
 }
 
 /**
@@ -251,13 +276,33 @@ export function assembleComponents(
       deps.error,
       llmRuntime.dshHome,
       llmRuntime,
+      deps.workspace,
     );
+  const workspaceAnswer: WorkspaceAnswerRunner | undefined = (() => {
+    if (answer !== undefined && typeof (answer as { answerWorkspace?: unknown }).answerWorkspace === 'function') {
+      return answer as unknown as WorkspaceAnswerRunner;
+    }
+    if (deps.workspace === undefined) return undefined;
+    return new WorkspaceAnswerService({
+      gateway,
+      sections: deps.sections,
+      workspaces: deps.workspace.store,
+      sources: () => resolveSources(config),
+      codeGraph: deps.workspace.detector,
+      codeGraphBackend: deps.workspace.codeGraph,
+      grepBackend: deps.workspace.grep,
+      maxAnswerChars: config.answer?.maxAnswerChars,
+      topKDefault: config.answer?.candidateTopK ?? 15,
+      log: deps.error,
+    });
+  })();
   return {
     config,
     gateway,
     ...(answer === undefined ? {} : { answer }),
     memoryTools,
     ...(scope.defaultProject === undefined ? {} : { defaultProject: scope.defaultProject }),
+    ...(workspaceAnswer === undefined ? {} : { workspaceAnswer }),
     sectionsBound: deps.sections !== undefined,
   };
 }

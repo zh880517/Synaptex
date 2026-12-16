@@ -208,7 +208,17 @@ export async function handleRequest(
         citations: result.answer.citations.length,
         abstain: result.abstain ?? null,
       });
-      sendJson(res, 200, result);
+      // HTTP /api/answer 契约保持不变：显式白名单序列化（MCP 回退用的 partial/sources 不外露）。
+      sendJson(res, 200, {
+        query: result.query,
+        answer: result.answer,
+        results: result.results,
+        latencyMs: result.latencyMs,
+        degraded: result.degraded,
+        ...(result.mode === undefined ? {} : { mode: result.mode }),
+        ...(result.error === undefined ? {} : { error: result.error }),
+        ...(result.abstain === undefined ? {} : { abstain: result.abstain }),
+      });
       return;
     }
 

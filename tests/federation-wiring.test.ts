@@ -34,6 +34,7 @@ import {
 import { HttpMemorySource } from '../src/sources/http-memory.js';
 import { McpMemorySource } from '../src/sources/mcp-memory.js';
 import type { FederationTool } from '../src/federation.js';
+import { FederatedGateway } from '../src/federation.js';
 import type {
   AnswerMode,
   AnswerRunner,
@@ -620,71 +621,68 @@ async function withMcp(options: McpOptions, run: (client: Client) => Promise<voi
 }
 
 describe('MCP 联邦接线', () => {
-  it('synaptex_search schema 增加可选 federation 布尔，required 不变；answer/expand schema 不变', async () => {
+  it('MCP 工具面只有 synaptex_answer：schema 无 federation，含可选 workspace；search/expand 已移除', async () => {
     await withMcp({ gateway: makeKb().gateway }, async (client) => {
       const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((tool) => tool.name), ['synaptex_answer']);
       const search = tools.find((tool) => tool.name === 'synaptex_search');
-      assert.ok(search);
-      const searchProps = search.inputSchema.properties as Record<string, any>;
-      assert.equal(searchProps.federation?.type, 'boolean');
-      assert.deepEqual(search.inputSchema.required, ['query']);
+      assert.equal(search, undefined);
 
       const answer = tools.find((tool) => tool.name === 'synaptex_answer');
       assert.ok(answer);
-      assert.equal((answer.inputSchema.properties as Record<string, any>).federation, undefined);
+      const answerProps = answer.inputSchema.properties as Record<string, any>;
+      assert.equal(answerProps.federation, undefined);
+      assert.equal(answerProps.workspace?.type, 'string');
+      assert.deepEqual(answer.inputSchema.required, ['query']);
       const expand = tools.find((tool) => tool.name === 'synaptex_expand');
-      assert.ok(expand);
-      assert.deepEqual(Object.keys(expand.inputSchema.properties as object).sort(), ['heading', 'uri']);
+      assert.equal(expand, undefined);
     });
   });
 
-  it('关闭态：不传 federation 参数 → 输出键集/取值与旧形状逐字相同、零调用', async () => {
-    const config = memoryConfig({ enabled: false });
+  it('MCP 回退不启用记忆工具联邦：配置开启也零记忆工具调用、输出无 toolRefs/federation', async () => {
+    const config = memoryConfig({ enabled: true });
     const source = makeFakeSource();
     const gateway = makeWiredGateway(config, makeKb().gateway, source);
     await withMcp({ gateway }, async (client) => {
-      const result = await client.callTool({ name: 'synaptex_search', arguments: { query: 'q' } });
+      const result = await client.callTool({ name: 'synaptex_answer', arguments: { query: 'q' } });
       assert.equal(result.isError, undefined);
       assert.deepEqual(JSON.parse(firstText(result)), expectedMcpSearchOutput('q'));
       assert.equal(source.calls.length, 0);
     });
   });
 
-  it('配置关闭 + 参数 federation=true 也能开启：追加 toolRefs/federation，KB results 不变', async () => {
-    const config = memoryConfig({ enabled: false });
-    const source = makeFakeSource();
-    const gateway = makeWiredGateway(config, makeKb().gateway, source);
-    await withMcp({ gateway }, async (client) => {
-      const result = await client.callTool({
-        name: 'synaptex_search',
-        arguments: { query: 'q', federation: true },
-      });
-      assert.equal(result.isError, undefined);
-      const body = JSON.parse(firstText(result)) as Record<string, any>;
-      assert.deepEqual(body.results, expectedMcpSearchOutput('q').results);
-      assert.deepEqual(Object.keys(body), ['query', 'degraded', 'results', 'toolRefs', 'federation']);
-      assert.equal(body.toolRefs.length, 1);
-      assert.equal(body.toolRefs[0].toolId, 'ovmem');
-      assert.deepEqual(body.federation, { tried: ['ovmem'], degraded: false });
-      assert.equal(source.calls.length, 1);
-    });
-  });
-
-  it('配置开启 + 参数 federation=false → 输出回到旧形状且零调用', async () => {
+  it('MCP 回退 JSON 形状固定：只有 query/degraded/results，KB results 不变', async () => {
     const config = memoryConfig({ enabled: true });
     const source = makeFakeSource();
     const gateway = makeWiredGateway(config, makeKb().gateway, source);
     await withMcp({ gateway }, async (client) => {
       const result = await client.callTool({
-        name: 'synaptex_search',
-        arguments: { query: 'q', federation: false },
+        name: 'synaptex_answer',
+        arguments: { query: 'q' },
+      });
+      assert.equal(result.isError, undefined);
+      const body = JSON.parse(firstText(result)) as Record<string, any>;
+      assert.deepEqual(body.results, expectedMcpSearchOutput('q').results);
+      assert.deepEqual(Object.keys(body), ['query', 'degraded', 'results']);
+      assert.equal(source.calls.length, 0);
+    });
+  });
+
+  it('MCP 未暴露 federation 参数：即使配置开启也无 toolRefs/federation 且零调用', async () => {
+    const config = memoryConfig({ enabled: true });
+    const source = makeFakeSource();
+    const gateway = makeWiredGateway(config, makeKb().gateway, source);
+    await withMcp({ gateway }, async (client) => {
+      const result = await client.callTool({
+        name: 'synaptex_answer',
+        arguments: { query: 'q' },
       });
       assert.deepEqual(JSON.parse(firstText(result)), expectedMcpSearchOutput('q'));
       assert.equal(source.calls.length, 0);
     });
   });
 
-  it('synaptex_answer / synaptex_expand 不调用记忆工具、输出无 toolRefs/federation', async () => {
+  it('synaptex_answer 回退不调用记忆工具、输出无 toolRefs/federation；expand 已移除', async () => {
     const config = memoryConfig({ enabled: true });
     const source = makeFakeSource();
     const answer: AnswerRunner = {
@@ -707,39 +705,33 @@ describe('MCP 联邦接线', () => {
       });
       assert.equal(answered.isError, undefined);
       const answerBody = JSON.parse(firstText(answered)) as Record<string, unknown>;
-      assert.deepEqual(
-        Object.keys(answerBody).sort(),
-        ['answer', 'degraded', 'mode', 'query', 'results'],
-      );
+      assert.deepEqual(Object.keys(answerBody).sort(), ['degraded', 'query', 'results']);
 
       const expanded = await client.callTool({
         name: 'synaptex_expand',
         arguments: { uri: SECTION.uri, heading: SECTION.heading },
       });
-      assert.equal(firstText(expanded), SECTION.text);
+      assert.equal(expanded.isError, true);
       assert.equal(source.calls.length, 0, 'answer/expand 路径不得调用记忆工具');
     });
   });
 
-  it('记忆源失败只进 federation.degraded/errors（MCP 调用不返 isError、toolRefs 省略）', async () => {
+  it('MCP 不触发记忆源调用：失败源不影响 synaptex_answer 回退（不返 isError、无 federation 字段）', async () => {
     const config = memoryConfig({ enabled: true });
     const source = makeFakeSource();
     source.failWith = new Error('mem boom');
     const gateway = makeWiredGateway(config, makeKb().gateway, source);
     await withMcp({ gateway }, async (client) => {
       const result = await client.callTool({
-        name: 'synaptex_search',
-        arguments: { query: 'q', federation: true },
+        name: 'synaptex_answer',
+        arguments: { query: 'q' },
       });
       assert.equal(result.isError, undefined);
       const body = JSON.parse(firstText(result)) as Record<string, any>;
       assert.deepEqual(body.results, expectedMcpSearchOutput('q').results);
       assert.equal(body.toolRefs, undefined);
-      assert.deepEqual(body.federation, {
-        tried: ['ovmem'],
-        degraded: true,
-        errors: ['ovmem: mem boom'],
-      });
+      assert.equal(body.federation, undefined);
+      assert.equal(source.calls.length, 0, 'MCP 回退不启用记忆工具联邦');
     });
   });
 });
@@ -1002,5 +994,38 @@ describe('CLI search：联邦端到端（S-3：spawn + mock 记忆/KB HTTP serve
       await openviking.close();
       cleanupTempDir(synaptexHome);
     }
+  });
+});
+
+describe('R6 FederatedGateway workspaceScope 透传', () => {
+  it('带 workspaceScope 的 context 原样到达下游 gateway（不被重建/丢弃）', async () => {
+    const seen: Array<SearchContext | undefined> = [];
+    const inner: GatewayRunner = {
+      async search(query, _topK, context): Promise<SearchResponse> {
+        seen.push(context);
+        return { query, results: KB_RESULTS.map((hit) => ({ ...hit })), latencyMs: 1, degraded: false };
+      },
+    };
+    const wrapped = new FederatedGateway({
+      gateway: inner,
+      enabled: true,
+      federation: {
+        async search() {
+          return { refs: [], status: { tried: [], degraded: false } };
+        },
+      },
+    });
+    const context: SearchContext = {
+      workspaceScope: { sourceIds: ['g1'], includeGlobal: true },
+      federation: false,
+    };
+    const response = await wrapped.search('q', 5, context);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0], {
+      workspaceScope: { sourceIds: ['g1'], includeGlobal: true },
+      federation: false,
+    });
+    assert.equal(seen[0], context, 'context 应原样透传（不重建）');
+    assert.ok(response.results.length > 0);
   });
 });

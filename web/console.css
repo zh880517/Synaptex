@@ -1115,3 +1115,7 @@ body[data-page="settings"] .syn-agent-card h3 {
   flex: 1 1 auto;
   white-space: pre-wrap;
 }
+
+.syn-workspace-path {
+  min-width: 280px;
+}

@@ -1,17 +1,29 @@
 import type { AnswerBudget } from '../types.js';
 
+/** workspace 分支额外工具限额（plan §3.5 ToolStateExtras）。 */
+export interface ToolStateExtras {
+  codegraphSearch?: number;
+  codegraphRead?: number;
+  codeGrep?: number;
+}
+
 /** 单次 answer 请求内的工具预算、section 缓存与 search 结果缓存。 */
 export class ToolState {
   private readonly budget: AnswerBudget;
+  private readonly extras: ToolStateExtras | undefined;
   private toolCalls = 0;
   private searchCalls = 0;
   private expandCalls = 0;
+  private codegraphSearchCalls = 0;
+  private codegraphReadCalls = 0;
+  private codeGrepCalls = 0;
   private searchCacheHits = 0;
   private readonly sectionCache = new Map<string, string>();
   private readonly searchCache = new Map<string, string>();
 
-  constructor(budget: AnswerBudget) {
+  constructor(budget: AnswerBudget, extras?: ToolStateExtras) {
     this.budget = budget;
+    this.extras = extras;
   }
 
   allowToolCall(): { ok: true } | { ok: false; reason: string } {
@@ -42,6 +54,39 @@ export class ToolState {
     return { ok: true };
   }
 
+  allowCodegraphSearch(): { ok: true } | { ok: false; reason: string } {
+    const gate = this.allowToolCall();
+    if (!gate.ok) return gate;
+    const max = this.extras?.codegraphSearch;
+    if (max !== undefined && this.codegraphSearchCalls >= max) {
+      return { ok: false, reason: `codegraph_search budget exceeded (${max})` };
+    }
+    this.codegraphSearchCalls += 1;
+    return { ok: true };
+  }
+
+  allowCodegraphRead(): { ok: true } | { ok: false; reason: string } {
+    const gate = this.allowToolCall();
+    if (!gate.ok) return gate;
+    const max = this.extras?.codegraphRead;
+    if (max !== undefined && this.codegraphReadCalls >= max) {
+      return { ok: false, reason: `codegraph_read budget exceeded (${max})` };
+    }
+    this.codegraphReadCalls += 1;
+    return { ok: true };
+  }
+
+  allowCodeGrep(): { ok: true } | { ok: false; reason: string } {
+    const gate = this.allowToolCall();
+    if (!gate.ok) return gate;
+    const max = this.extras?.codeGrep;
+    if (max !== undefined && this.codeGrepCalls >= max) {
+      return { ok: false, reason: `code_grep budget exceeded (${max})` };
+    }
+    this.codeGrepCalls += 1;
+    return { ok: true };
+  }
+
   cachedSection(uri: string, heading: string): string | undefined {
     return this.sectionCache.get(cacheKey(uri, heading));
   }
@@ -63,12 +108,27 @@ export class ToolState {
     this.searchCache.set(searchCacheKey(query), result);
   }
 
-  snapshot(): { toolCalls: number; searchCalls: number; expandCalls: number; searchCacheHits: number } {
-    return {
+  snapshot(): {
+    toolCalls: number;
+    searchCalls: number;
+    expandCalls: number;
+    searchCacheHits: number;
+    codegraphSearchCalls?: number;
+    codegraphReadCalls?: number;
+    codeGrepCalls?: number;
+  } {
+    const base = {
       toolCalls: this.toolCalls,
       searchCalls: this.searchCalls,
       expandCalls: this.expandCalls,
       searchCacheHits: this.searchCacheHits,
+    };
+    if (this.extras === undefined) return base;
+    return {
+      ...base,
+      codegraphSearchCalls: this.codegraphSearchCalls,
+      codegraphReadCalls: this.codegraphReadCalls,
+      codeGrepCalls: this.codeGrepCalls,
     };
   }
 }

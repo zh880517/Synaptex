@@ -10,12 +10,17 @@ import type {
   KbSection,
   SearchContext,
   SearchHit,
+  SearchResponse,
   SectionStore,
+  WorkspaceAnswerInput,
+  WorkspaceAnswerResult,
+  WorkspaceAnswerRunner,
 } from '../types.js';
 import { distillAnswer, type AnswerSection } from './distill.js';
 import type { Answerer } from './types.js';
 import type { CitationVerifier } from './citation-verifier.js';
 import { drainWithTimeout } from '../settings/drain.js';
+import { WorkspaceInputError } from '../workspace/store.js';
 import {
   DEFAULT_ANSWERABILITY_MIN_LEXICAL,
   DEFAULT_ANSWERABILITY_MIN_SCORE,
@@ -51,6 +56,8 @@ export interface AnswerServiceOptions {
   answerabilityMinScore?: number;
   /** 日志 sink（不含 `[answer]` 前缀）；缺省写入 stderr。 */
   log?: (message: string) => void;
+  /** workspace 分支 runner（独立于旧 fast/deep 逻辑）；缺省时 `answerWorkspace` 抛错。 */
+  workspaceAnswer?: WorkspaceAnswerRunner;
 }
 
 /**
@@ -77,6 +84,7 @@ export class AnswerService implements AnswerRunner {
   private readonly answerabilityMinLexical: number;
   private readonly answerabilityMinScore: number;
   private readonly logSink: (message: string) => void;
+  private readonly workspaceAnswer: WorkspaceAnswerRunner | undefined;
   /** 在途答案计数（`waitIdle` 用；热应用 dispose 前等在途请求）。 */
   private inFlight = 0;
   /** 每个在途请求的"完成信号"（永不 reject，避免 unhandledRejection）。 */
@@ -97,6 +105,7 @@ export class AnswerService implements AnswerRunner {
     this.answerabilityMinLexical = options.answerabilityMinLexical ?? DEFAULT_ANSWERABILITY_MIN_LEXICAL;
     this.answerabilityMinScore = options.answerabilityMinScore ?? DEFAULT_ANSWERABILITY_MIN_SCORE;
     this.logSink = options.log ?? ((message) => { process.stderr.write(`[answer] ${message}\n`); });
+    this.workspaceAnswer = options.workspaceAnswer;
   }
 
   /**
@@ -109,6 +118,10 @@ export class AnswerService implements AnswerRunner {
     modeOverride?: AnswerMode,
     context?: SearchContext,
   ): Promise<AnswerResult> {
+    return await this.trackInFlight(() => this.run(query, topK, modeOverride, context));
+  }
+
+  private async trackInFlight<T>(task: () => Promise<T>): Promise<T> {
     let release = (): void => undefined;
     const signal = new Promise<void>((resolve) => {
       release = resolve;
@@ -116,12 +129,25 @@ export class AnswerService implements AnswerRunner {
     this.inFlight += 1;
     this.pending.add(signal);
     try {
-      return await this.run(query, topK, modeOverride, context);
+      return await task();
     } finally {
       this.inFlight -= 1;
       this.pending.delete(signal);
       release();
     }
+  }
+
+  /**
+   * workspace 分支入口（plan §7.1）：校验 workspace → 组映射 → KB 检索（有组时，绕过 answerability）
+   * → CodeGraph 检测/新鲜度检查 → 统一带工具 DSH 流程 → 纯文本答案或 KB 回退信号。
+   * 同样登记在途计数（`waitIdle` 覆盖）。
+   */
+  async answerWorkspace(request: WorkspaceAnswerInput): Promise<WorkspaceAnswerResult> {
+    return await this.trackInFlight(() => {
+      const runner = this.workspaceAnswer;
+      if (runner === undefined) throw new WorkspaceInputError('workspace 流程未装配');
+      return runner.answerWorkspace(request);
+    });
   }
 
   /**
@@ -149,6 +175,7 @@ export class AnswerService implements AnswerRunner {
   ): Promise<AnswerResult> {
     const started = performance.now();
     const response = await this.gateway.search(query, topK ?? this.candidateTopK, context);
+    const meta = responseMeta(response);
     // 检索故障保持 degraded 语义，不能被“弃权”掩盖。
     if (response.degraded) {
       return {
@@ -158,6 +185,7 @@ export class AnswerService implements AnswerRunner {
         latencyMs: response.latencyMs,
         degraded: true,
         ...(response.error ? { error: response.error } : {}),
+        ...meta,
       };
     }
     // 部分 source 失败（partial + error）不改变 degraded/abstain 语义，但故障信息必须带出去：
@@ -182,6 +210,7 @@ export class AnswerService implements AnswerRunner {
           mode: 'fast',
           abstain: assessment.reason,
           ...(partialError ? { error: partialError } : {}),
+          ...meta,
         };
       }
     }
@@ -193,6 +222,7 @@ export class AnswerService implements AnswerRunner {
         latencyMs: response.latencyMs,
         degraded: false,
         ...(partialError ? { error: partialError } : {}),
+        ...meta,
       };
     }
     const candidates = this.collectSections(response.results);
@@ -207,10 +237,10 @@ export class AnswerService implements AnswerRunner {
         const checked = await this.applyCitationCheck(this.validate(raw));
         if (checked.points.length > 0) fastAnswer = checked;
         if (requested === 'fast') {
-          if (fastAnswer) return this.result(query, fastAnswer, response.results, started, 'fast', partialError);
+          if (fastAnswer) return this.result(query, fastAnswer, response.results, started, 'fast', partialError, meta);
           errors.push('fast answer had no supported citations');
         } else if (fastAnswer && isConfident(fastAnswer, response.results)) {
-          return this.result(query, fastAnswer, response.results, started, 'fast', partialError);
+          return this.result(query, fastAnswer, response.results, started, 'fast', partialError, meta);
         }
       } catch (error) {
         errors.push(`fast failed: ${errorMessage(error)}`);
@@ -222,7 +252,7 @@ export class AnswerService implements AnswerRunner {
         const raw = await this.deepAnswerer.answer(query, [], context);
         const checked = await this.applyCitationCheck(this.validate(raw));
         if (checked.points.length > 0) {
-          return this.result(query, checked, response.results, started, 'deep', partialError);
+          return this.result(query, checked, response.results, started, 'deep', partialError, meta);
         }
         errors.push('deep answer had no supported citations');
       } catch (error) {
@@ -231,7 +261,7 @@ export class AnswerService implements AnswerRunner {
     }
 
     if (fastAnswer) {
-      return this.result(query, fastAnswer, response.results, started, 'fast', partialError);
+      return this.result(query, fastAnswer, response.results, started, 'fast', partialError, meta);
     }
 
     // 最后降级：从已取 section 做抽取式答案，至少给 Agent 可用内容。
@@ -244,18 +274,12 @@ export class AnswerService implements AnswerRunner {
     // 兜底结构校验：仍按 store 过滤并重算 digest，全部被过滤时返回空答案（保持 degraded）。
     const extracted = this.validate(distillAnswer(query, extractable));
     return {
-      ...this.result(query, extracted, response.results, started, 'fast'),
+      ...this.result(query, extracted, response.results, started, 'fast', undefined, meta),
       degraded: true,
       error: errors.join('; ').slice(0, 300),
     };
   }
 
-  /**
-   * citation 校验：
-   * - heuristic：丢弃启发式不支持的点；
-   * - strict：启发式三档分流——低分丢、高分直接留、中间区间交 verifier；
-   *   verifier 未注入/失败时回退启发式结果（不误删）。
-   */
   private async applyCitationCheck(answer: AnswerDigest): Promise<AnswerDigest> {
     const checked = answer.points.length;
     if (this.citationCheck === 'off' || checked === 0) return answer;
@@ -408,6 +432,7 @@ export class AnswerService implements AnswerRunner {
     started: number,
     mode: AnswerMode,
     error?: string,
+    meta?: { partial?: boolean; sources?: string[] },
   ): AnswerResult {
     return {
       query,
@@ -417,8 +442,17 @@ export class AnswerService implements AnswerRunner {
       degraded: false,
       mode,
       ...(error ? { error } : {}),
+      ...(meta?.partial === true ? { partial: true } : {}),
+      ...(meta?.sources === undefined ? {} : { sources: meta.sources }),
     };
   }
+}
+
+function responseMeta(response: SearchResponse): { partial?: boolean; sources?: string[] } {
+  return {
+    ...(response.partial === true ? { partial: true } : {}),
+    ...(response.sources === undefined ? {} : { sources: response.sources }),
+  };
 }
 
 function normalizeSupport(value: number | undefined, fallback: number): number {

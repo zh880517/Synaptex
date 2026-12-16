@@ -793,8 +793,8 @@ describe('P4 独立测试：页面 DOM 与静态安全', () => {
     for (const required of ['logs-lines', 'logs-file-tail', 'logs-export', 'logs-backup-rows', 'logs-error', 'logs-backups-error']) {
       assert.ok(htmlIds.has(required), `缺少必需 id #${required}`);
     }
-    // 原 5 个 panel 后追加 MCP 接入；#logs 仍在 #memory 之后。
-    assert.equal((html.match(/<section id="/g) ?? []).length, 6, '应有 6 个 panel');
+    // 原 5 个 panel 后追加 MCP 接入与工作区；#logs 仍在 #memory 之后。
+    assert.equal((html.match(/<section id="/g) ?? []).length, 7, '应有 7 个 panel');
     assert.ok(html.indexOf('id="logs"') > html.indexOf('id="memory"'), '#logs 应在 #memory 之后');
     // #status 的入口链接。
     const statusBlock = html.slice(html.indexOf('<section id="status"'), html.indexOf('<section id="llm"'));

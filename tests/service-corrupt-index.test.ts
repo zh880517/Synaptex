@@ -35,7 +35,7 @@ const KEY_ENV = 'SYNAPTEX_T9_CORRUPT_INDEX_KEY';
 const CORRUPT_DB = 'this is not a sqlite database file';
 /** 启动日志里「索引库不可读」的唯一一条（一次性；多打一条即视为失败）。 */
 const UNREADABLE_MARK = '索引库不可读';
-const TOOL_NAMES = ['synaptex_answer', 'synaptex_expand', 'synaptex_search'];
+const TOOL_NAMES = ['synaptex_answer'];
 
 interface Started {
   service: ServiceHandle;
@@ -223,7 +223,7 @@ describe('R-48 损坏 index.db：降级不崩（真实 startService）', () => {
     assert.match(String(overview.body.openviking.warnings), /索引状态不可读/);
   });
 
-  it('C5 POST /api/search 200（实时检索照常）+ /mcp tools/list 三工具 + expand isError', async () => {
+  it('C5 POST /api/search 200（实时检索照常）+ /mcp tools/list 仅 synaptex_answer + expand 已移除', async () => {
     const search = await postJson(started.url, '/api/search', { query: '损坏索引下的检索' });
     assert.equal(search.status, 200, search.text);
     assert.equal(search.body.query, '损坏索引下的检索');
@@ -233,13 +233,13 @@ describe('R-48 损坏 index.db：降级不崩（真实 startService）', () => {
 
     await withClient(started.url, async (client) => {
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), TOOL_NAMES);
+      assert.deepEqual(tools.map((tool) => tool.name), TOOL_NAMES);
       const expanded = await client.callTool({
         name: 'synaptex_expand',
         arguments: { uri: 'viking://resources/t9-corrupt', heading: '章节' },
       });
-      assert.equal(expanded.isError, true, '无索引时 expand 只能报错，不能凭空造正文');
-      assert.equal(firstText(expanded), 'section not found: viking://resources/t9-corrupt#章节');
+      assert.equal(expanded.isError, true, 'expand 已从 MCP 撤下，调用只能报错');
+      assert.match(firstText(expanded), /synaptex_expand/);
     });
   });
 
@@ -335,4 +335,3 @@ describe('R-48 http.ts 防御分支：快照抛错不得冒泡出请求回调', 
     assert.equal(server.listening, false);
   });
 });
-

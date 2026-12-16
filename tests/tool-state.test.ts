@@ -50,3 +50,28 @@ test('ToolState：search 缓存命中计数、命中不消耗 search 预算', ()
     searchCacheHits: 2,
   });
 });
+
+test('ToolState：不传 extras 时 snapshot 形状逐字不变（无 codegraph/codeGrep 字段）', () => {
+  const state = new ToolState({ maxToolCalls: 2, maxSearchCalls: 1, maxExpandCalls: 1 });
+  assert.deepEqual(Object.keys(state.snapshot()).sort(), ['expandCalls', 'searchCacheHits', 'searchCalls', 'toolCalls']);
+});
+
+test('ToolState extras：codegraphSearch/codegraphRead/codeGrep 计数与单项上限（总数仍受 maxToolCalls）', () => {
+  const state = new ToolState(
+    { maxToolCalls: 3, maxSearchCalls: 1, maxExpandCalls: 1 },
+    { codegraphSearch: 1, codegraphRead: 1, codeGrep: 1 },
+  );
+  assert.deepEqual(state.allowCodegraphSearch(), { ok: true });
+  assert.equal(state.allowCodegraphSearch().ok, false, 'codegraph_search 单项上限 1');
+  assert.deepEqual(state.allowCodeGrep(), { ok: true });
+  assert.equal(state.allowCodegraphRead().ok, false, '总调用上限 3 已耗尽');
+  assert.deepEqual(state.snapshot(), {
+    toolCalls: 3,
+    searchCalls: 0,
+    expandCalls: 0,
+    searchCacheHits: 0,
+    codegraphSearchCalls: 1,
+    codegraphReadCalls: 0,
+    codeGrepCalls: 1,
+  });
+});

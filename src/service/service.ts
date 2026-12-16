@@ -43,6 +43,8 @@ import type { DiagnosticsFs } from './diagnostics.js';
 import { createLogBuffer, teeLog } from './log-buffer.js';
 import type { LogBuffer } from './log-buffer.js';
 import type { AppConfig, GatewayRunner } from '../types.js';
+import { createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '../workspace/runtime.js';
+import { createWorkspacesSettings, type WorkspacesSettings } from '../workspace/settings.js';
 import {
   assembleComponents,
   type AssembleComponentsDeps,
@@ -104,6 +106,11 @@ export interface StartServiceOptions {
    * 缺省：500 条 256KB + node fs + 64KB；构造期零 IO。
    */
   diagnostics?: DiagnosticsInjection;
+  /**
+   * T6/T7：workspace 运行期装配注入项（测试用 fake detector/commandRunner/store 等）。
+   * 缺省在 startService 构造一次并跨热应用复用（CodeGraph 正缓存不丢）。
+   */
+  workspaceRuntime?: Partial<WorkspaceRuntimeOptions>;
 }
 
 /** `StartServiceOptions.diagnostics` 的形状（`dataDir` 由服务提供，这里只给可选覆盖）。 */
@@ -150,6 +157,10 @@ export interface ServiceHandle {
   readonly llm: LlmSettings;
   /** OpenViking 源设置门面（T5 的 `/api/settings/sources*` + `/api/index/rebuild` 直接用）。 */
   readonly sources: SourcesSettings;
+  /** 工作区 → 知识库组映射门面（`/api/settings/workspaces` 直接用）。 */
+  readonly workspaces: WorkspacesSettings;
+  /** 跨热应用复用的 workspace runtime（store + detector + 代码工具后端）。 */
+  readonly workspaceRuntime: WorkspaceRuntime;
   /** P2 记忆查询开关门面（`/api/settings/openviking-memory*` 直接用；GET/apply/restore）。 */
   readonly openvikingMemory: OpenVikingMemory;
   /** P3 重建进度/历史（`GET /api/index/rebuild/{status,history}` 直接用；宿主也可只读轮询）。 */
@@ -227,6 +238,7 @@ function toHttpOptions(
     ...(handles.defaultProject === undefined ? {} : { defaultProject: handles.defaultProject }),
     ...(log === undefined ? {} : { log }),
     ...(consoleDeps === undefined ? {} : { console: consoleDeps }),
+    ...(handles.workspaceAnswer === undefined ? {} : { workspaceAnswer: handles.workspaceAnswer }),
   };
   return { ...base, gateway: buildHttpSearchGateway(base) };
 }
@@ -450,6 +462,17 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     const keySource = await keys.sync(config.llm);
 
     const companion = createLlmCompanion({ secret, keys, dataDir: dir, log: info, error });
+    // workspace 运行期：构造一次、跨热应用复用；门面复用同一 store（构造期零 IO）。
+    const workspaceRuntime = createWorkspaceRuntime({
+      ...(options.workspaceRuntime ?? {}),
+      dataDir: dir,
+      log: options.workspaceRuntime?.log ?? info,
+    });
+    const workspaceSettings = createWorkspacesSettings({
+      settings: { config: () => settings?.config() ?? config },
+      store: workspaceRuntime.store,
+      log: info,
+    });
     const deps: AssembleComponentsDeps = {
       dataDir: dir,
       // getter：每次装配按「当前已打开的库」求值（重建新建库后下一次热应用即可看到章节）。
@@ -463,6 +486,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       ...(options.createGateway === undefined ? {} : { createGateway: options.createGateway }),
       ...(options.createAnswer === undefined ? {} : { createAnswer: options.createAnswer }),
       ...(options.createMemoryTools === undefined ? {} : { createMemoryTools: options.createMemoryTools }),
+      workspace: workspaceRuntime,
     };
     /**
      * 启动与热应用共用同一条构造路径（E9：不存在第二套装配）。
@@ -519,6 +543,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       settings,
       llm: llmSettings,
       sources: sourcesSettings,
+      workspaces: workspaceSettings,
       openvikingMemory,
       rebuildMonitor,
       logs: diagnostics,
@@ -580,6 +605,8 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       settings,
       llm: llmSettings,
       sources: sourcesSettings,
+      workspaces: workspaceSettings,
+      workspaceRuntime,
       openvikingMemory,
       rebuildMonitor,
       logs: logBuffer,

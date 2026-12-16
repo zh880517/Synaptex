@@ -84,7 +84,7 @@
 
 检索页保留旧顶部导航（`检索` / `管理` / `会话`，会话入口指向 `/settings#sessions`）；服务台使用顶部栏 + 左侧服务导航；管理页为托盘单击默认页。
 
-> **管理页布局（2026-12-14）**：`/settings` 是服务台壳——**顶部栏**左侧为品牌标题 + 折叠按钮，右侧为“搜索功能 / 状态 / 设置”按钮；左侧是可收起的**服务入口**（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）；搜索按钮是命令面板（跳转服务视图与设置分区）。**状态与设置打开非全屏弹框**，弹框内部左侧是设置分区（服务状态 / LLM 设置 / OpenViking 源 / 记忆查询 / 日志与诊断 / MCP 接入）。URL hash（`#status`/`#llm`/`#sources`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框；主区用 `#overview`/`#search`/`#sessions` 切换，不再有每个视图重复的全局页头。旧 `/sessions` 只做 302 兼容跳转。
+> **管理页布局（2026-12-14；分区于 2026-12-16 扩充）**：`/settings` 是服务台壳——**顶部栏**左侧为品牌标题 + 折叠按钮，右侧为“搜索功能 / 状态 / 设置”按钮；左侧是可收起的**服务入口**（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）；搜索按钮是命令面板（跳转服务视图与设置分区）。**状态与设置打开非全屏弹框**，弹框内部左侧是 **7 个设置分区**（服务状态 / LLM 设置 / OpenViking 源 / **工作区** / 记忆查询 / 日志与诊断 / MCP 接入；`#workspaces` 于 2026-12-16 插在 `#sources` 后，见 §4.7）。URL hash（`#status`/`#llm`/`#sources`/`#workspaces`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框；主区用 `#overview`/`#search`/`#sessions` 切换，不再有每个视图重复的全局页头。旧 `/sessions` 只做 302 兼容跳转。
 
 ## 4. 管理页设计
 
@@ -214,6 +214,16 @@
 * **配置导入 / 整包数据目录备份回滚**：**仍为 backlog**（原文标「（后续）」）；P4 不做。
 * **诊断**（OpenViking 连通性 / 索引完整性 / DSH 运行时 / `/mcp` 自检）：已由既有能力覆盖，P4 只做入口汇总。
 
+### 4.7 工作区 → 知识库组映射——**2026-12-16 已实现**
+
+* **分区与位置**：设置弹框左侧第 3 个分区 `#workspaces`（排在 OpenViking 源 `#sources` 之后；弹框现为 7 个分区：服务状态 / LLM 设置 / OpenViking 源 / 工作区 / 记忆查询 / 日志与诊断 / MCP 接入）；URL `#workspaces` 可直达。命令面板/顶部搜索同步加入「工作区」入口。
+* **页面内容**：表格展示 `路径` / `组`；组下拉来自 `GET /api/settings/sources` 返回的当前 source 列表（不新增组列表接口），缺失组显示 `xxx（源不存在）` 供修正；支持新增行、删除行、编辑路径/组、刷新、保存；行字段 `data-field="workspaces[i].path|group"` 用于定位服务端 400 的 `fields[].path`；无映射时显示空态提示。
+* **接口**：`GET/HEAD /api/settings/workspaces` → `{version:1, workspaces:[{path,group}], digest}`（不写盘、无需 CSRF）；`PUT /api/settings/workspaces` body `{workspaces, expectedDigest}`（顶层只允许这两个键，条目只允许 `path`/`group`；`expectedDigest` 必填 16 位小写 hex），成功返回同 GET 最新视图；写接口沿用 CSRF 三条件；字段错 400 `EINVALID`+fields、digest 冲突 409 `ECONFLICT`、方法不符 405 `allow: GET, PUT`、缺门面/读失败 503 `EUNAVAILABLE`（详见 `docs/architecture.md` §24.2/§24.3）。
+* **持久化与校验**：`<dataDir>/workspaces.json`（`{version:1, workspaces:[{path,group}]}`，同目录临时文件 + rename 原子写）；**不写入 `config.json`，不参与配置导出/备份**（导出与 `backups` 列表均不含它）；路径必须为非空绝对路径，规范化后不得重复（Windows 不区分大小写比较），最长路径段前缀匹配（`mlbb` 不匹配 `mlbb2`），保存不要求目录存在；组必须是当前 `resolveSources(config)` 的 source id（之后被删除则运行期未映射 + 日志警告，视图仍展示待修正）；**保存不做 CodeGraph 检测**（首次使用该工作区请求时检测）。
+* **交互**：保存成功更新 digest/rows 并提示；409 提示冲突并重新拉取最新映射（`loadWorkspaces`）；400 通过 `showRequestError`/字段错误提示定位到字段；`refreshAll()` 以独立错误块加载映射（失败只落本区块，不影响其它分区）；`web/console.js` 函数：`workspaceError`、`workspaceSourceIds`、`workspaceRowsFromView`、`blankWorkspace`、`workspaceRow`、`renderWorkspaceRows`、`renderWorkspaces`、`onWorkspacesAdd`、`loadWorkspaces`、`workspacesSaveBody`、`onWorkspacesSave`、`onWorkspacesRefresh`。
+* **前端约束**：只用 `createElement`/`textContent` 等安全 API，无 `innerHTML`/`eval`/Storage/Blob；`web/settings.html` 为静态壳，不把路径/组内容预渲染进 HTML。
+* **测试**：`tests/web-console-tabs.test.ts`（7 分区/顺序/ARIA/`hidden`/MCP 工具表仅 `synaptex_answer`）、`tests/web-console-workspaces-page.test.ts`（`node:vm` 假 DOM/api 行为级：load、保存成功 body 含 trim 后路径与 `expectedDigest`、409 重新拉取、400 字段级错误、安全 DOM 静态锁）、`tests/workspace-settings-api.test.ts`、`tests/workspace-export-backup.test.ts`；无浏览器自动化，点击流需人工点验。
+
 ## 5. 接口草案
 
 | 方法/路径 | 用途 |
@@ -233,9 +243,11 @@
 | `GET /api/settings/openviking-memory` | 当前查询开关状态与配置路径（**已实现**，P2） |
 | `POST /api/settings/openviking-memory` | `{queryAccess:"on"|"off"}`；采集键不动；备份+原子写（**已实现**，P2） |
 | `POST /api/settings/openviking-memory/restore` | `{name}`（备份文件名）；整份文件回到该备份（**已实现**，P2/D6） |
-| `GET /api/integration/agents` | MCP 接入检测：手动提示词 + DSH / Claude Code / Codex 目录检测与配置片段（**已实现**） |
+| `GET/HEAD /api/settings/workspaces` | 工作区 → 知识库组映射视图 `{version, workspaces:[{path,group}], digest}`（**已实现，2026-12-16**） |
+| `PUT /api/settings/workspaces` | 保存映射 `{workspaces, expectedDigest}`（CSRF + 乐观锁 + 原子写 `<dataDir>/workspaces.json`；400/409/403/405/503；**已实现，2026-12-16**） |
+| `GET /api/integration/agents` | MCP 接入检测：手动提示词 + DSH / Claude Code / Codex 目录检测与配置片段（**已实现**；`server.tools` 仅 `synaptex_answer`） |
 | `GET /api/sessions` | 会话页占位数据（本期返回未实现） |
-| `POST /mcp` | MCP Streamable HTTP 查询接口（search/answer/expand） |
+| `POST /mcp` | MCP Streamable HTTP 查询接口（**工具面仅 `synaptex_answer`**；可选 `workspace`，正常纯文本、DSH 不可用/未产出回退 KB JSON；2026-12-16） |
 | `POST /api/shutdown` | 托盘/页面请求优雅退出（本地回环 + 同源保护） |
 
 所有写接口要求：仅回环地址、同源/自定义头校验（防 CSRF）、JSON 校验失败原样拒绝、错误不泄漏密钥。
@@ -246,10 +258,10 @@
 
 ## 6. MCP 接口与 Agent 接入
 
-* `/mcp` 使用 MCP Streamable HTTP，复用 `src/mcp.ts` 的 `createMcpServer()` 工具定义（`synaptex_search / synaptex_answer / synaptex_expand`），与 stdio 共用同一份契约；工具调用直接走**本进程内**的 Gateway/AnswerService，`synaptex_answer` 经内嵌 DSH 接口执行，不 spawn 独立 DSH 进程。
+* `/mcp` 使用 MCP Streamable HTTP，复用 `src/mcp.ts` 的 `createMcpServer()` 工具定义（**2026-12-16 起工具面仅 `synaptex_answer`**，可选 `workspace`；`synaptex_search` / `synaptex_expand` 已从 MCP 撤下，对应检索/展开能力保留在 HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具），与 stdio 共用同一份契约；工具调用直接走**本进程内**的 Gateway/AnswerService，`synaptex_answer` 经内嵌 DSH 接口执行，不 spawn 独立 DSH 进程。正常成功返回纯文本最终答案正文；内嵌 DSH 不可用/未产出答案时回退 KB 命中 JSON（不含 DSH 提示/代码结果）；带 `workspace` 时走工作区代码增强流程（`docs/architecture.md` §24）。
 * DSH 接入用 `@deepseek-ai/dsh-mcp-client`：`transport: streamable-http`、`url: http://127.0.0.1:4318/mcp`、`serverName: synaptex`。
 * 过渡期 stdio 入口保留为内部兼容，但**不再作为产品文档入口**；M2 实施完成后评估移除。
-* 若同时使用 OpenViking 插件：建议在管理页把“查询”关掉（§4.5），保留其采集；Agent 只看到 Synaptex 的 3 个工具，避免上下文膨胀。
+* 若同时使用 OpenViking 插件：建议在管理页把“查询”关掉（§4.5），保留其采集；Agent 只看到 Synaptex 的 1 个工具（`synaptex_answer`），避免上下文膨胀。
 
 **Agent 接入（2026-12-14）**：设置弹框的 MCP 分区提供两种方式——① 手动接入：给一段提示词，用户复制到任意可对话 Agent，由 Agent 自己写 MCP 配置；② 常用工具：只读检测本机 `~/.dsh`、`~/.claude(.json)`、`~/.codex`，检测到目录后才显示“接入”按钮，点击打开配置向导（DSH YAML / Claude JSON / Codex TOML 片段 + 复制），**不自动改写外部工具配置**。目录检测与片段由 `GET/HEAD /api/integration/agents` 提供。
 
@@ -296,7 +308,7 @@
 2. 关闭页面服务仍运行；右键退出后进程与端口释放；
 3. 管理页可配置 LLM 的 **HTTP 接口（baseUrl/api）**、**模型**、**默认思考强度（reasoningEffort）**与 answer 参数，并测试连接/模型能力；保存后**热生效（无需重启）**、重启后仍在；key 不回显、不落 `config.json` 明文；不支持的思考强度被拒绝并给出可选档位；
 4. 管理页可新增/编辑/启停 OpenViking 源、测试连接并热应用；旧单源配置兼容；重复/非法配置（重复 id、重复 baseUrl+kbUri、无 project 等）被拒绝；新增/修改源后可触发按 source 重建索引；
-5. `/mcp` 可被 DSH 以 streamable-http 接入并调用 `synaptex_search`；
+5. `/mcp` 可被 DSH 以 streamable-http 接入并调用 `synaptex_answer`（2026-12-16 起 MCP 工具面仅此一个，见 §4.7/§6）；
 6. 全程无需终端命令。
 
 **Phase 2**：索引重建高级操作（进度/历史，**P3 已实现**）、记忆查询开关（**P2 已实现**）、日志与备份导出（**P4 已实现**）。
@@ -348,7 +360,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 
 > 至此设计无阻塞待拍板项；实现细节（如托盘宿主选用 .NET 还是 PowerShell、热应用的重建边界）在实现计划中确定，不改变上述产品决策。
 
-## 12. 实现状态（M2 Phase 1 · T1–T8，2026-12-08；Phase 2 · P2–P4，2026-12-09）
+## 12. 实现状态（M2 Phase 1 · T1–T8，2026-12-08；Phase 2 · P2–P4，2026-12-09；2026-12-16 工作区代码增强）
 
 > 落地基线：T1-T4 已完成；T5 交付「页面 + 静态服务 + 设置/索引 HTTP 路由 + CSRF」；**`/mcp` 由 T6 落地**（§12.1/§12.3）；**T7 完成无用户 CLI 迁移**（8 → 5 条内部维护命令）；**T8 落地 Windows 原生托盘宿主**（§12.5）；T9 收口完成。**Phase 2 P2「记忆查询开关」**（§4.5/§12.6，`docs/architecture.md` §21）、**P3「重建进度/历史」**（§4.4/§12.7，§22）、**P4「日志与备份导出」**（§4.6/§12.8，§23）均已实现。
 > 代码指针均相对 `src/`（行号以本文落盘时为准；测试见 `tests/web-console-*.test.ts`、`tests/http-csrf.test.ts`、`tests/mcp-http*.test.ts`、`tests/tray-host*.test.ts`、`tests/openviking-memory*.test.ts`、`tests/rebuild-monitor*.test.ts`、`tests/logs-*.test.ts`、`tests/settings-export-api.test.ts`）。
@@ -358,7 +370,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | 路由 | 状态 | 实现位置 |
 | :--- | :--- | :--- |
 | `/` | **已实现（保留检索页 + 统一导航/样式链接）** | `web/index.html`；`server/static.ts` 的 `PAGE_ROUTES` |
-| `/settings` | **已实现（服务台壳：左侧可收起服务入口 + 左上角“状态与设置”非全屏弹框；弹框内部左侧为 6 个设置分区，含 MCP 接入）** | `web/settings.html`、`web/console.js`、`web/console.css` |
+| `/settings` | **已实现（服务台壳：左侧可收起服务入口 + 左上角“状态与设置”非全屏弹框；弹框内部左侧为 7 个设置分区，`#workspaces` 位于 `#sources` 后，含 MCP 接入）** | `web/settings.html`、`web/console.js`、`web/console.css` |
 | `/sessions` | **旧入口兼容**：302 → `/settings#sessions`；会话占位已并入服务台视图（不取数、不造假数据） | `src/server/routes-console.ts`、`web/settings.html` |
 | `/mcp` | **已实现（T6）**：`POST` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404 | `src/mcp-http/`；`server/router.ts` 挂载（详见 `docs/architecture.md` §18） |
 
@@ -382,6 +394,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | §4.5 记忆后端查询开关 | **已实现（P2，2026-12-09）** | `web/settings.html` 的 `#memory`；`GET/POST /api/settings/openviking-memory`、`POST …/restore`（`src/settings/openviking-memory.ts`，见 `docs/architecture.md` §21） |
 | §4.6 日志在线查看 / 配置导出 / 备份可见下载 | **已实现（P4，2026-12-09）** | `#logs` 面板 + `GET/HEAD /api/logs`、`/api/settings/export?what=config`、`/api/settings/backups`、`/api/settings/backups/download`（`src/service/{log-buffer,diagnostics}.ts`，见 `docs/architecture.md` §23） |
 | §4.6 配置导入 / 数据目录整包备份回滚 | **backlog**（原文标「（后续）」） | P4 不做；不伪造入口 |
+| §4.7 工作区 → 知识库组映射编辑页 | **已实现（2026-12-16）** | `#workspaces` 分区 + `GET/HEAD/PUT /api/settings/workspaces`（`src/workspace/{store,settings}.ts`、`src/server/routes-settings.ts`；见 `docs/architecture.md` §24.2/§24.3 与 §12.9） |
 
 ### 12.3 §5 接口草案
 
@@ -403,7 +416,8 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | `GET/HEAD /api/settings/export?what=config` | **已实现（P4）** | 200 脱敏 `config.json` 裸文本 + `attachment`；不落盘；`what` 非法/重复 → 400；>1MiB → 400；缺依赖/坏 JSON → 503 |
 | `GET/HEAD /api/settings/backups` | **已实现（P4）** | 200 **裸数组** `[{name,createdAt,size}]`（倒序、≤200、无 path/内容）；503（缺 `listBackups`） |
 | `GET/HEAD /api/settings/backups/download?name=` | **已实现（P4）** | 200 原样字节 + `attachment; filename="<name>"`；名单成员/路径/≤1MiB 守卫；非法 400、读失败 503 |
-| `POST /mcp` | **已实现（T6）**：MCP Streamable HTTP，JSON-RPC 2.0、无 session、JSON 响应；协议与工具面见 `docs/architecture.md` §18 | — |
+| `GET/HEAD/PUT /api/settings/workspaces` | **已实现（2026-12-16）** | GET/HEAD 200 `{version,workspaces,digest}`；PUT 200 同视图（原子写 `<dataDir>/workspaces.json`；400/409/403/405/503）；`src/workspace/store.ts`、`routes-settings.ts`；契约见 `docs/architecture.md` §24.2/§24.3 |
+| `POST /mcp` | **已实现（T6；2026-12-16 工具面切换）**：MCP Streamable HTTP，JSON-RPC 2.0、无 session、JSON 响应；工具面仅 `synaptex_answer`（可选 `workspace`；正常纯文本/回退 KB JSON），协议与工具面见 `docs/architecture.md` §18/§24.8 | — |
 
 ### 12.4 与设计的偏差（已裁决 / 已登记）
 
@@ -413,6 +427,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 4. 页面**不提供**无接口能力的输入项。**已收口**：记忆开关（P2）、重建进度/历史（P3）、日志查看/导出/备份下载（P4）均已随各自接口上线；网关/检索参数仍无写接口、页面继续不提供。
 5. `/mcp` **不复用**控制台 CSRF：MCP 客户端非浏览器（不带 `Origin` / `X-Synaptex-Request`），套用守卫会让 DSH 全部 403；仍只 bind 回环，控制台写接口守卫不受影响（`docs/architecture.md` §18.3）。
 6. `dsh-check`（内嵌 DSH 自检）**无页面等价物**：它是内部维护命令（`node dist/src/cli.js dsh-check`），管理页只展示 DSH profile 路径与 answer 开关，不提供触发自检的接口（`docs/architecture.md` §19.1）。
+7. 2026-12-16：MCP 工具面由 3 个收窄为仅 `synaptex_answer`（破坏性变更）；正常返回纯文本、DSH 不可用/未产出回退 KB 命中 JSON；`synaptex_search`/`synaptex_expand` 保留为 HTTP 与内嵌 DSH 内部能力（`docs/architecture.md` §24.1/§24.8）。
 
 ### 12.5 T7 / T8 实现状态（2026-12-08）
 
@@ -479,3 +494,24 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 6. **竞态残余**：日志侧已用根锚定 + `O_NOFOLLOW` 收窄；备份下载 `lstat→statFile→readFile` 仍有极小窗口（P4-C F5），本机单用户信任边界。
 7. **不做**：配置导入、`<dataDir>` 整包备份/回滚（design `:202` 标「（后续）」）、日志轮转/级别配置/远程上报（backlog）。
 8. **POSIX 权限**：备份/导出未在 Windows 之外实测 `0o600`；`deepRedact` 对 `Date/Buffer/undefined` 宿主注入形态不特殊处理（生产 raw 来自 JSON）。
+
+### 12.9 工作区代码增强与 `synaptex_answer` 一站解答（2026-12-16，已实现）
+
+| 项 | 状态 | 证据 / 指针 |
+| :--- | :--- | :--- |
+| 工作区映射存储 `<dataDir>/workspaces.json` | **已实现** | `src/workspace/store.ts`（校验/规范化/最长前缀/原子写）、`src/workspace/settings.ts`（view/save 门面）；错误/字段见 `docs/architecture.md` §24.2 |
+| HTTP 三条路由 `GET/HEAD/PUT /api/settings/workspaces` | **已实现** | `src/server/routes-settings.ts`（CSRF/字段白名单/409/405/503）；`tests/workspace-settings-api.test.ts`、`tests/workspace-export-backup.test.ts` |
+| 设置页 `#workspaces` 分区 | **已实现** | `web/settings.html`（第 3 分区，位于 `#sources` 后；弹框 7 分区）、`web/console.js`（安全 DOM、字段级错误、409 刷新）；`tests/web-console-tabs.test.ts`、`tests/web-console-workspaces-page.test.ts` |
+| 工作区→组 + CodeGraph + 代码工具 + DSH workspace 流程 | **已实现** | `src/workspace/*`、`src/answer/workspace.ts`、`src/answer/dsh-answerer.ts`、`src/answer/tool-state.ts`、`src/gateway.ts`（`workspaceScope`）；契约见 `docs/architecture.md` §24 |
+| MCP 工具面切换与 KB 回退 JSON | **已实现** | `src/mcp.ts`（仅 `synaptex_answer` + 可选 `workspace`、纯文本、回退 KB JSON、DSH 错误段过滤）、`src/integration/agents.ts`；`tests/mcp-workspace.test.ts`、`tests/mcp.test.ts`、`tests/agent-integration.test.ts` |
+| 装配与热应用复用 | **已实现** | `startService` 构造一次 `WorkspaceRuntime` 并跨热应用保留（`src/service/service.ts`、`src/service/assemble.ts`）；CLI `commandMcp` 同装配（`src/cli.ts`）；`tests/workspace-runtime-reuse.test.ts`、`tests/workspace-cli-mcp.test.ts` |
+| 测试 / 门禁 | **已实现** | 全量 `npm test` 1587 项 / 109 测试文件 / 0 fail / 1 skipped（2026-12-16）；真实 CodeGraph 手工冒烟证据 `.tmp/workspace-code-answer/smoke-report.md`（不纳入自动门禁） |
+
+**已知限制（如实登记）**
+
+1. 工作区映射页无浏览器自动化：静态锁 + `node:vm` 行为级用例 + 真实 HTTP 接口；点击交互需人工点验。
+2. 带 `workspace` 的真实内嵌 DSH/LLM 端到端未在无 key 环境执行（无 key 时走 KB 回退路径已真实端到端验证）；代码工具/CodeGraph 真实 backend 与 DSH 工具注册已分别真实/离线验证，完整模型调用待人工/有 key 时验收。
+3. CodeGraph CLI 会从工作区路径向上解析已索引项目；位于已索引仓库内的临时/子目录工作区可能解析到祖先项目索引（2026-12-16 冒烟观察）；无自身索引的独立工作区按未初始化处理（离线单测覆盖）。
+4. F1（`git grep` 参数误带 `-s` 导致 git 2.56.1 exit 129）已于 2026-12-16 修复并完成真机复验：`code_grep` 在无 `rg` 的 git 仓库走 `git grep`，参数为 `-C <workspace> grep --no-color -n -F -I -C <n> -e <pattern> -- <path>`（无 `-s`）；`tests/workspace-code-tools.test.ts` 有完整参数序列严格断言。
+5. `git grep` 仅覆盖已跟踪文件：无 `rg` 时未跟踪文件不会被 `code_grep` 命中（内置扫描只在非 git 目录或 `git grep` 失败时使用，会包含未跟踪文件并跳过排除目录/符号链接/二进制/>1MiB）；提供 `rg` 时优先走 `rg`。
+6. CLI stdio 端到端未自动执行（静态装配锁 + 无索引最小退出用例）；真实 stdio 客户端会话待人工。

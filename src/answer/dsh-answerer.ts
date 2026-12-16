@@ -3,8 +3,14 @@ import { bootDsh, type DshRuntime } from '../dsh/boot.js';
 import type { AnswerBudget, AnswerDigest, GatewayRunner, SearchContext, SectionStore } from '../types.js';
 import type { AnswerSection } from './distill.js';
 import { emptyAnswer, parseAnswerContent } from './parse.js';
-import type { Answerer } from './types.js';
+import type { Answerer, WorkspaceDshInput, WorkspaceDshRunner } from './types.js';
 import { ToolState } from './tool-state.js';
+import { registerCodeTools } from '../workspace/tools.js';
+import type { CodeGraphBackend } from '../workspace/codegraph.js';
+import type { CodeGraphDetector } from '../workspace/detect.js';
+import type { GrepBackend } from '../workspace/grep.js';
+
+export type { WorkspaceDshInput, WorkspaceDshRunner };
 
 export interface DshAnswererOptions {
   provider?: string;
@@ -33,6 +39,10 @@ export interface DshAnswererOptions {
   maxAnswerChars?: number;
   /** 是否在 fast/deep system prompt 追加自条件化多跳指令；缺省 true。 */
   multiHopPrompt?: boolean;
+  /** workspace 分支整体超时（毫秒）；缺省 55000（测试可注入小值）。 */
+  workspaceTimeoutMs?: number;
+  /** workspace 分支单工具超时（毫秒）；缺省 8000。 */
+  workspaceToolTimeoutMs?: number;
 }
 
 const DEFAULT_PROVIDER = 'litllm';
@@ -50,6 +60,19 @@ export const DEFAULT_SECTION_TEXT_LIMIT = 2_400;
 export const DEFAULT_PROMPT_CHAR_LIMIT = 40_000;
 /** 答案总字符预算缺省值；M1.1b E2 实验后定为 900。 */
 export const DEFAULT_MAX_ANSWER_CHARS = 900;
+/** workspace 分支固定超时与预算（plan §7.5；不读 answer.budget）。 */
+export const WORKSPACE_ANSWER_TIMEOUT_MS = 55_000;
+export const WORKSPACE_TOOL_TIMEOUT_MS = 8_000;
+export const WORKSPACE_BUDGET: AnswerBudget = {
+  maxToolCalls: 12,
+  maxSearchCalls: 4,
+  maxExpandCalls: 2,
+};
+export const WORKSPACE_BUDGET_EXTRAS = {
+  codegraphSearch: 4,
+  codegraphRead: 4,
+  codeGrep: 3,
+} as const;
 /** 多跳指令缺省开启。 */
 const DEFAULT_MULTI_HOP_PROMPT = true;
 const DEFAULT_BUDGET: AnswerBudget = {
@@ -125,7 +148,7 @@ export interface BuildPromptOptions {
  * 用内嵌 DSH Agent 生成最小答案：DSH 负责调用模型/编排，输入仍是 top sections。
  * DSH runtime 懒启动、进程内复用；每个请求独立 session/agent，结束后 dispose。
  */
-export class DshAnswerer implements Answerer {
+export class DshAnswerer implements Answerer, WorkspaceDshRunner {
   private readonly provider: string;
   private readonly model: string;
   private readonly dshHome: string | undefined;
@@ -142,8 +165,11 @@ export class DshAnswerer implements Answerer {
   private readonly promptCharLimit: number;
   private readonly maxAnswerChars: number;
   private readonly multiHopPrompt: boolean;
+  private readonly workspaceTimeoutMs: number;
+  private readonly workspaceToolTimeoutMs: number;
   private runtime: DshRuntime | undefined;
   private booting: Promise<DshRuntime> | undefined;
+  private bootGeneration = 0;
 
   constructor(options: DshAnswererOptions = {}) {
     this.provider = options.provider ?? DEFAULT_PROVIDER;
@@ -163,6 +189,8 @@ export class DshAnswerer implements Answerer {
     this.promptCharLimit = options.promptCharLimit ?? DEFAULT_PROMPT_CHAR_LIMIT;
     this.maxAnswerChars = options.maxAnswerChars ?? DEFAULT_MAX_ANSWER_CHARS;
     this.multiHopPrompt = options.multiHopPrompt ?? DEFAULT_MULTI_HOP_PROMPT;
+    this.workspaceTimeoutMs = options.workspaceTimeoutMs ?? WORKSPACE_ANSWER_TIMEOUT_MS;
+    this.workspaceToolTimeoutMs = options.workspaceToolTimeoutMs ?? WORKSPACE_TOOL_TIMEOUT_MS;
   }
 
   async answer(query: string, sections: readonly AnswerSection[], context?: SearchContext): Promise<AnswerDigest> {
@@ -237,11 +265,269 @@ export class DshAnswerer implements Answerer {
     return parseAnswerContent(lastText, sections, { maxTotalChars: this.maxAnswerChars });
   }
 
+  /**
+   * workspace 分支（plan §7 / plan.md §3.6）：统一带工具流程；不解析 JSON、不做 citation 校验；
+   * 返回 trim 后按 maxAnswerChars 截断的纯文本；空文本/失败抛错由上层转为 KB 回退。
+   */
+  async answerWorkspace(input: WorkspaceDshInput): Promise<string> {
+    const seeds = input.seeds ?? input.sections ?? [];
+    const kbContext = input.kbContext;
+    // CR-11：kbEnabled 仅当确实带本次请求的 kbContext 才生效（无 context 时不注册/不声称 KB 可用）。
+    const kbEnabled = input.kbEnabled === true && kbContext !== undefined;
+    const state = new ToolState(WORKSPACE_BUDGET, { ...WORKSPACE_BUDGET_EXTRAS });
+    const maxAnswerChars = normalizeLimit(input.maxAnswerChars ?? this.maxAnswerChars, DEFAULT_MAX_ANSWER_CHARS);
+    const externalTimeoutMs = typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
+      ? Math.max(1, Math.floor(input.timeoutMs))
+      : undefined;
+    // 外部剩余预算与实例超时取 min：调用方单一 deadline 优先。
+    const totalTimeoutMs = externalTimeoutMs === undefined
+      ? this.workspaceTimeoutMs
+      : Math.min(this.workspaceTimeoutMs, externalTimeoutMs);
+    const startedAt = Date.now();
+    const remaining = (): number => Math.max(1, totalTimeoutMs - (Date.now() - startedAt));
+    let runtime: DshRuntime;
+    try {
+      // boot 纳入同一 deadline（CR-2）；超时后隔离悬挂的 booting promise，避免后续请求复用卡死。
+      runtime = await withBootTimeout(this.ensureRuntime(), remaining());
+    } catch (error) {
+      if (error instanceof DshBootTimeoutError) this.abandonBooting();
+      throw error;
+    }
+    const agents = runtime.ctx.get('agents');
+    if (!agents) throw new Error('DSH agents 服务不可用');
+    const sessionId = randomUUID();
+    let lastText = '';
+    const off = runtime.ctx.on('session/event', (session: any, event: any) => {
+      if (session?.id !== sessionId) return;
+      if (event?.type !== 'assistant/message') return;
+      const content = event.data?.message?.content;
+      if (!Array.isArray(content)) return;
+      let text = '';
+      for (const block of content) {
+        if (block?.type === 'text' && typeof block.text === 'string') text += block.text;
+      }
+      if (text.trim()) lastText = text;
+    });
+
+    let handle: any;
+    try {
+      handle = await withTimeout(
+        agents.create({
+          sessionId,
+          agentOptions: {
+            provider: this.provider,
+            model: this.model,
+            ...(this.reasoningEffort === undefined ? {} : { reasoningEffort: this.reasoningEffort }),
+          },
+          setup: async (agentCtx: any) => {
+            // 请求级闭包：workspace/kbContext/代码后端状态按本次请求传入，不落实例字段。
+            await this.registerWorkspaceTools(agentCtx, state, {
+              workspace: input.workspace,
+              kbEnabled,
+              ...(kbContext === undefined ? {} : { kbContext }),
+              detector: input.detector,
+              codeGraphAvailable: input.codeGraphAvailable === true,
+              ...(input.codeGraphBackend === undefined ? {} : { codeGraphBackend: input.codeGraphBackend }),
+              ...(input.grepBackend === undefined ? {} : { grepBackend: input.grepBackend }),
+              toolTimeoutMs: this.workspaceToolTimeoutMs,
+            });
+          },
+        }),
+        remaining(),
+        'DSH agent create timeout',
+      );
+      handle.agent.followup({
+        content: [{
+          type: 'text',
+          text: buildWorkspacePrompt({
+            query: input.query,
+            seeds,
+            kbEnabled,
+            ...(kbContext === undefined ? {} : { kbContext }),
+            codegraphAvailable: input.codeGraphAvailable === true,
+            maxAnswerChars,
+            sectionTextLimit: this.sectionTextLimit,
+            promptCharLimit: this.promptCharLimit,
+          }),
+        }],
+        source: { kind: 'user' },
+      });
+      await withTimeout(handle.agent.whenIdle(), remaining(), 'DSH agent answer timeout');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } finally {
+      if (typeof off === 'function') off();
+      try { await handle?.dispose?.(); } catch (error) {
+        this.log(`DSH agent dispose 失败: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (!lastText.trim()) throw new Error('DSH agent 未返回 assistant 文本');
+    this.log(`workspace tool usage ${JSON.stringify(state.snapshot())}`);
+    const text = lastText.trim();
+    return text.length > maxAnswerChars ? text.slice(0, maxAnswerChars) : text;
+  }
   async dispose(): Promise<void> {
     const runtime = this.runtime;
     this.runtime = undefined;
     this.booting = undefined;
     await runtime?.dispose();
+  }
+
+  /**
+   * workspace 请求的工具注册（KB 工具仅当 kbEnabled；codegraph_* 仅当可用；code_grep 恒注册），
+   * 并按其实际注册集合限制其它 DSH 全局工具（keep-set 不误 deny scoped 工具）。
+   */
+  private async registerWorkspaceTools(
+    agentCtx: any,
+    state: ToolState,
+    registration: WorkspaceRegistration,
+  ): Promise<void> {
+    if (!agentCtx?.tools) return;
+    const { defineTool } = await import('@deepseek-ai/dsh-tools');
+    const log = this.log;
+    const toolTimeoutMs = registration.toolTimeoutMs ?? WORKSPACE_TOOL_TIMEOUT_MS;
+    const budgetResult = (reason: string): string => JSON.stringify({
+      error: 'BUDGET_EXCEEDED',
+      reason,
+      instruction: '不要再调用工具；立刻用已获得内容输出最终答案正文。',
+    });
+    const keep = new Set<string>();
+    if (registration.kbEnabled && registration.kbContext !== undefined && this.gateway !== undefined) {
+      const gateway = this.gateway;
+      const context = registration.kbContext;
+      agentCtx.tools.register(defineTool({
+        name: 'knowledge_search',
+        description: '搜索知识库章节，返回 uri、heading 与短片段；需要更多内容时再用 knowledge_expand。',
+        parameters: {
+          query: { type: 'string', required: true, description: '搜索问题' },
+          topK: { type: 'number', description: `返回条数，1~${SEARCH_TOPK_CAP}，缺省 8` },
+        },
+        output: {
+          schema: { type: 'string' },
+          render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
+        },
+        async execute(args: { query: string; topK?: number }): Promise<string> {
+          const cachedResult = state.cachedSearch(args.query);
+          if (cachedResult !== undefined) {
+            log(`knowledge_search(${args.query}) -> cache hit`);
+            return cachedSearchPayload(cachedResult);
+          }
+          const gate = state.allowSearch();
+          if (!gate.ok) {
+            log(`knowledge_search blocked: ${gate.reason}`);
+            return budgetResult(gate.reason);
+          }
+          const topK = clampSearchTopK(args.topK);
+          const response = await withToolTimeout(
+            // 闭包捕获本次请求的 kbContext（组 source + global），不泄漏到其它组。
+            gateway.search(args.query, topK, context),
+            toolTimeoutMs,
+            'knowledge_search',
+          ).catch((error) => {
+            if (error instanceof ToolTimeoutError) return undefined;
+            throw error;
+          });
+          if (!response) {
+            log(`knowledge_search(${args.query}, topK=${topK}) -> TOOL_TIMEOUT`);
+            return toolTimeoutResult();
+          }
+          log(`knowledge_search(${args.query}, topK=${topK}) -> ${response.results.length} results`);
+          const payload = JSON.stringify({
+            degraded: response.degraded,
+            results: response.results.map((result) => ({
+              uri: result.uri,
+              heading: result.heading,
+              snippet: result.snippet,
+              score: result.score,
+            })),
+          });
+          if (shouldCacheSearch(response)) state.cacheSearch(args.query, payload);
+          return payload;
+        },
+      }));
+      keep.add('knowledge_search');
+    }
+    if (registration.kbEnabled && registration.kbContext !== undefined && this.sections !== undefined) {
+      const sections = this.sections;
+      agentCtx.tools.register(defineTool({
+        name: 'knowledge_expand',
+        description: '按 uri + heading 展开一个 KB 章节的完整正文（最长 6000 字）。同一 section 已展开过会返回 ALREADY_EXPANDED。',
+        parameters: {
+          uri: { type: 'string', required: true, description: 'section 的 viking:// uri' },
+          heading: { type: 'string', required: true, description: '章节标题原文' },
+        },
+        output: {
+          schema: { type: 'string' },
+          render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
+        },
+        async execute(args: { uri: string; heading: string }): Promise<string> {
+          const cached = state.cachedSection(args.uri, args.heading);
+          if (cached) {
+            log(`knowledge_expand(${args.uri}#${args.heading}) -> cache hit`);
+            return JSON.stringify({
+              cached: true,
+              instruction: '该 section 已在上文展开，直接使用已读内容，不要重复请求。',
+            });
+          }
+          const gate = state.allowExpand();
+          if (!gate.ok) {
+            log(`knowledge_expand blocked: ${gate.reason}`);
+            return budgetResult(gate.reason);
+          }
+          let timedOut = false;
+          const section = await withToolTimeout(
+            Promise.resolve().then(() => sections.getSections(args.uri)?.find((item) => item.heading === args.heading)),
+            toolTimeoutMs,
+            'knowledge_expand',
+          ).catch((error) => {
+            if (error instanceof ToolTimeoutError) {
+              timedOut = true;
+              return undefined;
+            }
+            throw error;
+          });
+          if (timedOut) {
+            log(`knowledge_expand(${args.uri}#${args.heading}) -> TOOL_TIMEOUT`);
+            return toolTimeoutResult();
+          }
+          log(`knowledge_expand(${args.uri}#${args.heading}) -> ${section ? 'ok' : 'NOT_FOUND'}`);
+          if (!section) return 'NOT_FOUND';
+          const text = section.text.slice(0, 6000);
+          state.cacheSection(args.uri, args.heading, text);
+          return text;
+        },
+      }));
+      keep.add('knowledge_expand');
+    }
+    if (registration.codeGraphAvailable && registration.codeGraphBackend !== undefined) {
+      keep.add('codegraph_search');
+      keep.add('codegraph_read');
+    }
+    keep.add('code_grep');
+    await registerCodeTools(
+      agentCtx,
+      {
+        workspace: registration.workspace,
+        state,
+        detector: registration.detector,
+        codeGraphAvailable: registration.codeGraphAvailable,
+        ...(registration.codeGraphBackend === undefined ? {} : { codeGraph: registration.codeGraphBackend }),
+        ...(registration.grepBackend === undefined ? {} : { grep: registration.grepBackend }),
+        toolTimeoutMs,
+        log,
+      },
+      defineTool as unknown as (spec: unknown) => unknown,
+    );
+    try {
+      const names = agentCtx.tools.schemas()
+        .map((schema: any) => String(schema?.name ?? ''))
+        .filter((name: string) => name && !keep.has(name));
+      if (names.length > 0) {
+        agentCtx.tools.restrict({ deny: names });
+        log(`restricted ${names.length} global tools (workspace mode)`);
+      }
+    } catch (error) {
+      log(`tool restriction failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** 注册 KB 工具并屏蔽 DSH base 的全局工具；fast 模式则全部屏蔽。 */
@@ -250,8 +536,17 @@ export class DshAnswerer implements Answerer {
     state: ToolState | undefined,
     useTools: boolean,
     context?: SearchContext,
+    workspaceRegistration?: WorkspaceRegistration,
   ): Promise<void> {
     if (!agentCtx?.tools) return;
+    if (workspaceRegistration !== undefined) {
+      await this.registerWorkspaceTools(
+        agentCtx,
+        state ?? new ToolState(WORKSPACE_BUDGET, { ...WORKSPACE_BUDGET_EXTRAS }),
+        workspaceRegistration,
+      );
+      return;
+    }
     if (useTools && state) {
       const { defineTool } = await import('@deepseek-ai/dsh-tools');
       const gateway = this.gateway;
@@ -389,6 +684,7 @@ export class DshAnswerer implements Answerer {
   private async ensureRuntime(): Promise<DshRuntime> {
     if (this.runtime) return this.runtime;
     if (!this.booting) {
+      const generation = ++this.bootGeneration;
       this.booting = bootDsh({
         ...(this.dshHome === undefined ? {} : { dshHome: this.dshHome }),
         // 运行期 profile（`<dataDir>/dsh-profile`）：provider 配置由 settings 渲染，不再写死在包内。
@@ -396,17 +692,116 @@ export class DshAnswerer implements Answerer {
         log: this.log,
       })
         .then((runtime) => {
+          if (this.bootGeneration !== generation) {
+            // 该次 boot 已被超时放弃：不挂到实例上，异步释放避免泄漏。
+            void Promise.resolve()
+              .then(() => runtime.dispose?.())
+              .catch((error) => this.log(`DSH 启动丢弃后的 dispose 失败: ${error instanceof Error ? error.message : String(error)}`));
+            throw new Error('DSH runtime boot discarded');
+          }
           this.runtime = runtime;
           this.booting = undefined;
           return runtime;
         })
         .catch((error) => {
-          this.booting = undefined;
+          if (this.bootGeneration === generation) this.booting = undefined;
           throw error;
         });
     }
     return this.booting;
   }
+
+  /** 放弃悬挂的 boot 单飞（仅超时路径调用）：后续请求会重新 boot，旧 boot 完成则丢弃并释放。 */
+  private abandonBooting(): void {
+    if (this.booting === undefined) return;
+    this.bootGeneration += 1;
+    this.booting = undefined;
+  }
+}
+
+export interface WorkspaceRegistration {
+  workspace: string;
+  kbEnabled: boolean;
+  kbContext?: SearchContext;
+  detector: Pick<CodeGraphDetector, 'invalidate'>;
+  codeGraphAvailable: boolean;
+  codeGraphBackend?: CodeGraphBackend;
+  grepBackend?: GrepBackend;
+  toolTimeoutMs?: number;
+}
+
+export interface WorkspacePromptOptions {
+  query: string;
+  /** KB 初始候选（plan.md 命名 seeds；兼容旧字段 sections）。 */
+  seeds?: readonly AnswerSection[];
+  sections?: readonly AnswerSection[];
+  kbEnabled: boolean;
+  kbContext?: SearchContext;
+  codegraphAvailable?: boolean;
+  maxAnswerChars?: number;
+  sectionTextLimit?: number;
+  promptCharLimit?: number;
+  budget?: AnswerBudget;
+}
+
+export function buildWorkspaceSystemPrompt(options: {
+  maxAnswerChars?: number;
+  kbEnabled?: boolean;
+  codegraphAvailable?: boolean;
+} = {}): string {
+  const maxAnswerChars = options.maxAnswerChars ?? DEFAULT_MAX_ANSWER_CHARS;
+  const kbEnabled = options.kbEnabled !== false;
+  const codegraphAvailable = options.codegraphAvailable === true;
+  const toolLines: string[] = [];
+  if (kbEnabled) {
+    toolLines.push('- knowledge_search(query, topK?)：搜索 KB 章节，返回 uri/heading/snippet');
+    toolLines.push('- knowledge_expand(uri, heading)：展开某个 KB 章节正文');
+  }
+  if (codegraphAvailable) {
+    toolLines.push('- codegraph_search(query, limit?)：在 CodeGraph 索引中查符号指针');
+    toolLines.push('- codegraph_read(symbol?, file?, offset?, limit?)：读取符号源码或文件行范围');
+  }
+  toolLines.push('- code_grep(pattern, path?, limit?, contextLines?)：字面量、大小写敏感的文本检索');
+  const kbRule = kbEnabled
+    ? '1. 若提供 KB，先用 knowledge_search 查 KB 作为背景；KB 命中可能为空、低分或不充分，不要只凭记忆回答，也不要在 KB 不足时提前结束。'
+    : '1. 本请求未提供知识库（未命中工作区→组映射）：不要调用 knowledge_* 工具，直接用代码工具查证。';
+  return `你是 Synaptex 的一站解答 Agent。请在单次请求内完成知识库与代码的查证并直接给用户最终答案。
+可用工具：
+${toolLines.join('\n')}
+规则：
+${kbRule}
+2. 在最终回答前，必须读取与问题相关的代码（有 CodeGraph 时优先 codegraph_search/codegraph_read；符号或文本不足时用 code_grep），即使 KB 已足够，也要给出代码依据。
+3. KB 不足以提供信息或不足以证明时，自行构造代码查询参数继续用 CodeGraph/grep 查证；不要向调用方返回“需要更多信息”、不要向调用方索要更多信息或“请再搜索”。
+4. 最终只输出答案正文（可 Markdown）；代码引用内联在正文，格式用 workspace 相对路径 + 行范围，例如 （src/gateway.ts:60-80）。
+5. 不在正文中写 KB 引用或来源列表、不输出 KB 结果列表、不输出工具调用过程、不输出 DSH 相关说明。
+6. 读不到代码或代码工具不可用时，仍根据 KB 整理答案；只在有代码依据时写代码引用，没有代码依据时不写代码引用；完全没有依据时简明说明。
+答案正文总长不超过 ${maxAnswerChars} 字符（代码引用计入长度）；达到工具调用预算后立即输出最终答案正文。`;
+}
+
+/** 组装 workspace 分支 prompt（与 fast/deep JSON prompt 分开；含 §7.4 六条 + 预算 + seeds）。 */
+export function buildWorkspacePrompt(options: WorkspacePromptOptions): string {
+  const sections = options.seeds ?? options.sections ?? [];
+  const sectionTextLimit = normalizeLimit(options.sectionTextLimit, DEFAULT_SECTION_TEXT_LIMIT);
+  const promptCharLimit = normalizeLimit(options.promptCharLimit, DEFAULT_PROMPT_CHAR_LIMIT);
+  const maxAnswerChars = normalizeLimit(options.maxAnswerChars, DEFAULT_MAX_ANSWER_CHARS);
+  const budget = options.budget ?? WORKSPACE_BUDGET;
+  const codegraphAvailable = options.codegraphAvailable === true;
+  const system = buildWorkspaceSystemPrompt({
+    maxAnswerChars,
+    kbEnabled: options.kbEnabled,
+    codegraphAvailable,
+  });
+  const budgetLine = `\n工具预算：最多 ${budget.maxToolCalls} 次调用（knowledge_search ${budget.maxSearchCalls}、knowledge_expand ${budget.maxExpandCalls}、codegraph_search ${WORKSPACE_BUDGET_EXTRAS.codegraphSearch}、codegraph_read ${WORKSPACE_BUDGET_EXTRAS.codegraphRead}、code_grep ${WORKSPACE_BUDGET_EXTRAS.codeGrep}）；答案正文不超过 ${maxAnswerChars} 字符。`;
+  let kbSection: string;
+  if (options.kbEnabled) {
+    const head = '\n\nKB 初始候选（可能为空、低分或不足；可用 knowledge_search/knowledge_expand 补充）：\n';
+    const contextBudget = Math.max(0, promptCharLimit - head.length - budgetLine.length - options.query.length);
+    const rendered = renderSections(sections, sectionTextLimit, contextBudget);
+    kbSection = `${head}${rendered || '（KB 暂无命中；可用 knowledge_search 补充，或直接用代码工具查证）'}`;
+  } else {
+    kbSection = '\n\n本请求未命中工作区→组映射：没有 KB 可用，不要调用 knowledge_* 工具。请直接使用代码工具查证并回答。';
+  }
+  return `${system}\n\n问题：${options.query}${budgetLine}${kbSection}`;
 }
 
 /**
@@ -471,6 +866,24 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: s
       promise,
       new Promise<T>((_, reject) => {
         timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** boot 超时专用错误：与 boot 自身失败区分，只有超时才放弃悬挂的 booting promise。 */
+class DshBootTimeoutError extends Error {}
+
+async function withBootTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new DshBootTimeoutError('DSH runtime boot timeout')), Math.max(1, timeoutMs));
         timer.unref?.();
       }),
     ]);

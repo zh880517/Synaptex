@@ -132,7 +132,7 @@ describe('I-6：CLI / dsh-check 使用运行时 profile', () => {
     assert.doesNotMatch(cli, /buildAnswerService\(config, store, gateway\)/);
     assert.doesNotMatch(cli, /buildAnswerService\(config, store, bareGateway\)/);
     // 两处 answer 构造都必须把 prepared runtime 的两个参数传下去。
-    const wiring = [...cli.matchAll(/buildAnswerService\(config, store, \w+, undefined, prepared\.llm\.dshHome, prepared\.llm\)/g)];
+    const wiring = [...cli.matchAll(/buildAnswerService\(config, store, \w+, undefined, prepared\.llm\.dshHome, prepared\.llm/g)];
     assert.equal(wiring.length, 2, 'answer/mcp 构造必须显式传运行时 profile');
     assert.match(cli, /checkDsh\(\{\s*profileDir: prepared\.profile\.paths\.dir,\s*dshHome: prepared\.llm\.dshHome,\s*\}\)/);
     assert.match(cli, /运行时渲染/, 'dsh-check 输出必须如实反映使用渲染 profile');

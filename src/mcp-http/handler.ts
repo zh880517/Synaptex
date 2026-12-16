@@ -55,6 +55,7 @@ export async function handleMcpRequest(
     gateway: options.gateway,
     sections: options.index ?? NO_INDEX_SECTIONS,
     ...(options.answer === undefined ? {} : { answer: options.answer }),
+    ...(options.workspaceAnswer === undefined ? {} : { workspaceAnswer: options.workspaceAnswer }),
   });
   const transport = createStatelessTransport();
 

@@ -16,11 +16,14 @@ import {
 import { isMultiSourceRun, rebuildIndexForSources } from './index/build.js';
 import { IndexStore } from './index/store.js';
 import { closeMemoryTools, createMemoryTools } from './sources/index.js';
+import { WorkspaceAnswerService } from './answer/workspace.js';
+import { createWorkspaceRuntime } from './workspace/runtime.js';
 import type {
   AnswerMode,
   AppConfig,
   SearchContext,
   SourceScope,
+  WorkspaceAnswerRunner,
 } from './types.js';
 
 const USAGE = `用法: node dist/src/cli.js <命令> [参数...]
@@ -336,6 +339,11 @@ async function commandMcp(): Promise<number> {
   // 记忆工具：仅 search 用联邦 wrapper；answer 仍用裸 gateway（Q11：答案/citation 以 KB 为准）。
   const memoryTools = createMemoryTools(config);
   const gateway = buildFederatedSearchGateway(config, bareGateway, memoryTools, scope.defaultProject);
+  // workspace 运行期（store + detector + 代码工具后端）：stdio MCP 与 HTTP /mcp 共用同一契约。
+  const workspaceRuntime = createWorkspaceRuntime({
+    dataDir: dataDir(),
+    log: (line) => console.error(line),
+  });
   // I-6：CLI `mcp` 的 answer 也走运行时 profile；profile 生成失败只关 answer（检索仍可用，错误可见）。
   let prepared: PreparedDshRuntime | undefined;
   try {
@@ -345,12 +353,31 @@ async function commandMcp(): Promise<number> {
   }
   const answer = prepared === undefined
     ? undefined
-    : buildAnswerService(config, store, bareGateway, undefined, prepared.llm.dshHome, prepared.llm);
+    : buildAnswerService(config, store, bareGateway, undefined, prepared.llm.dshHome, prepared.llm, workspaceRuntime);
+  const workspaceAnswer: WorkspaceAnswerRunner = answer !== undefined
+    ? answer as unknown as WorkspaceAnswerRunner
+    : new WorkspaceAnswerService({
+      gateway: bareGateway,
+      sections: store,
+      workspaces: workspaceRuntime.store,
+      sources: () => resolveSources(config),
+      codeGraph: workspaceRuntime.detector,
+      codeGraphBackend: workspaceRuntime.codeGraph,
+      grepBackend: workspaceRuntime.grep,
+      maxAnswerChars: config.answer?.maxAnswerChars,
+      topKDefault: config.answer?.candidateTopK ?? 15,
+      log: (line) => console.error(line),
+    });
   let server: Awaited<ReturnType<typeof runMcpStdio>> | undefined;
   try {
-    server = await runMcpStdio({ gateway, sections: store, answer });
+    server = await runMcpStdio({
+      gateway,
+      sections: store,
+      answer,
+      workspaceAnswer,
+    });
     logFederationBanner(config, memoryTools, (message) => console.error(message));
-    console.error(`[synaptex] MCP stdio 已启动（search${answer ? ' / answer' : ''} / expand）`);
+    console.error('[synaptex] MCP stdio 已启动（synaptex_answer）');
     return await new Promise<number>((resolve) => {
       let closing = false;
       const shutdown = (): void => {
