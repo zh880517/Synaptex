@@ -25,6 +25,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { defaultConfig } from '../src/config.js';
 import { IndexStore } from '../src/index/store.js';
+import { packageVersion } from '../src/package-version.js';
 import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
 import { ServiceStartError, startService } from '../src/service/index.js';
 import type { ServiceHandle } from '../src/service/index.js';
@@ -346,7 +347,7 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
     assert.equal(body.jsonrpc, '2.0');
     assert.equal(body.result?.protocolVersion, '2025-06-18');
     assert.equal(body.result?.serverInfo?.name, 'synaptex');
-    assert.equal(body.result?.serverInfo?.version, '0.1.0');
+    assert.equal(body.result?.serverInfo?.version, packageVersion());
     assert.notEqual(body.result?.capabilities?.tools, undefined);
 
     // 同一 server 也要能被真实 SDK 客户端正常握手。
@@ -884,7 +885,7 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
     const result = await mod.probeServer({ get: () => undefined }, config);
     assert.equal(result.ok, true, `probe 失败：${JSON.stringify(result)}`);
     assert.equal(result.serverInfo?.name, 'synaptex');
-    assert.equal(result.serverInfo?.version, '0.1.0');
+    assert.equal(result.serverInfo?.version, packageVersion());
     assert.deepEqual([...(result.toolNames ?? [])].sort(), TOOL_NAMES);
     assert.equal(result.truncated, false);
     assert.equal(result.closeConfirmed, true);

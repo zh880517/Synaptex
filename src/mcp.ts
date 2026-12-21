@@ -13,6 +13,7 @@ import type {
   WorkspaceAnswerRunner,
 } from './types.js';
 import { WorkspaceInputError, validateWorkspaceInput } from './workspace/store.js';
+import { packageVersion } from './package-version.js';
 
 export interface McpServerOptions {
   gateway: GatewayRunner;
@@ -121,7 +122,7 @@ function isWorkspaceInputError(error: unknown): error is Error {
  * 所有日志必须走 stderr；stdout 只承载 MCP JSON-RPC。
  */
 export function createMcpServer(options: McpServerOptions): McpServer {
-  const server = new McpServer({ name: 'synaptex', version: '0.1.0' });
+  const server = new McpServer({ name: 'synaptex', version: packageVersion() });
 
   server.registerTool(
     'synaptex_answer',

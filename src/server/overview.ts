@@ -12,7 +12,6 @@
  *   注明「T8 必须复用同一常量/路径」。这里不 import `src/service/index-store.ts`，避免 HTTP 层
  *   把 `node:sqlite` 句柄拖进每个 server。
  */
-import { readFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import type { FeedbackCounts, RetrievalStats } from '../index/store.js';
@@ -22,6 +21,8 @@ import type { FieldError } from '../settings/types.js';
 import { CONFIG_FILE_NAME } from '../settings/config-store.js';
 import { RUNTIME_PROFILE_DIR_NAME } from '../settings/llm-profile.js';
 import { formatServiceUrl } from '../service/endpoint.js';
+import { packageVersion } from '../package-version.js';
+export { packageVersion } from '../package-version.js';
 import type { HttpConsoleDeps } from './console-types.js';
 import { requestOrigin } from './csrf.js';
 import type { HttpServerOptions } from './types.js';
@@ -103,23 +104,6 @@ export function emptyRetrievalStats(): RetrievalStats {
 
 export function emptyFeedbackCounts(): FeedbackCounts {
   return { count: 0, negative: 0, withQuery: 0 };
-}
-
-let cachedVersion: string | undefined;
-
-/** 读仓库根 `package.json` 的 version；失败 → `'unknown'`；模块级缓存。 */
-export function packageVersion(): string {
-  if (cachedVersion !== undefined) return cachedVersion;
-  let version = 'unknown';
-  try {
-    const raw = readFileSync(new URL('../../../package.json', import.meta.url), 'utf8');
-    const parsed = JSON.parse(raw) as { version?: unknown };
-    if (typeof parsed.version === 'string' && parsed.version !== '') version = parsed.version;
-  } catch {
-    version = 'unknown';
-  }
-  cachedVersion = version;
-  return version;
 }
 
 /** `stats` 段：索引读失败（如 SQLITE_BUSY）时退化为零值，不让整页 500。 */

@@ -69,6 +69,11 @@ export const DRAIN_TIMEOUT_MS = 5_000;
 export interface StartServiceOptions {
   /** 配置注入：缺省 `loadConfig(path.join(dataDir, 'config.json'))`。 */
   config?: AppConfig;
+  /**
+   * 控制台 `POST /api/shutdown` 被接受后的通知钩子（入口用来解除顶层 await、以退出码 0 收口）。
+   * 关闭动作本身已由下方 `close()` 发起；钩子异常只记 error，不反向影响关闭。
+   */
+  onShutdownRequested?: () => void;
   /** 数据目录：缺省 config 模块的 `dataDir()`；同时决定 config.json / index.db / 锁 / dsh-profile 位置。 */
   dataDir?: string;
   /** 监听覆盖：缺省 `config.server.{host,port}`；port 允许 0（测试取随机端口）。 */
@@ -550,7 +555,13 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       dataDir: dir,
       startedAt,
       shutdown: () => {
-        void close();
+        const closed = close();
+        try {
+          options.onShutdownRequested?.();
+        } catch (err) {
+          safeError(`关闭请求通知失败: ${messageOf(err)}`);
+        }
+        return closed;
       },
       agentIntegration: {
         view: (input) => buildMcpIntegrationView({ mcpUrl: input.mcpUrl }),

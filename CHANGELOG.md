@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased (M1.1 ~ M1.4 / M2 Phase 1 / Phase 2 P2 + P3, 2026-12-05 ~ 2026-12-09)
+## 0.2.0 (2026-12-21)
+
+### Added — 本地部署与更新工具（2026-12-21）
+
+* Windows 用户级部署工具随包交付：`deploy/install.ps1`（在 staging 安装 npm 运行依赖、用隔离数据目录做真实健康检查、写安装标记、创建开始菜单/可选桌面与自启快捷方式）；`deploy/update.ps1`（staging 预检 → 停托盘/服务 → 备份旧安装与数据 → 替换 → 实际数据健康检查 → 失败自动回滚）；`deploy/status.ps1`（只读状态/快捷方式归属/运行态）；`deploy/uninstall.ps1`（默认保留数据，`-PurgeData` 才删）；`deploy/README.md`（操作与安全边界）。
+* `package.json#files` 与 `scripts/release.mjs` 白名单新增 `tray-host`、`deploy`：npm 包开始携带托盘四件套与部署脚本；T9 的 R-61「`tray-host/` 不随 npm 包发布」在本版本废止（下方历史里程碑中的旧口径由本节覆盖）。
+* 新增 `tests/deploy-tools.test.ts`（9 例）：脚本 BOM / PowerShell 5.1 解析 / 安全边界静态契约，以及 Windows 下点源函数行为（路径与根目录守卫、数据目录优先级、快捷方式归属/拒绝覆盖与删除、发布包布局校验、真实健康检查退出码 0）。
+* 新增 `docs/deployment-acceptance.md`：记录 2026-12-21 本机部署/更新/回滚/卸载验收证据与仍需人工/密钥的项。
+
+### Fixed
+
+* `POST /api/shutdown` 后入口顶层 `await` 未决、进程以退出码 **13** 结束：`StartServiceOptions` 新增 `onShutdownRequested`；`main.ts` 通过 `waitForShutdownSignals(..., { register })` 把 HTTP 关闭请求与 SIGINT/SIGTERM 汇入同一关闭路径（重复触发只关闭一次）。`/api/shutdown` 现为 202 后优雅退出码 **0**（Node 24.24.0 / 26.13.1 均验证；回归见 `tests/server-entry.test.ts`、`tests/server-shutdown.test.ts`、`tests/tray-host-independent.test.ts`）。
+* `npm test` 的 `node --test dist/tests` 在目标运行时 Node 24.24.0 下被当作模块路径而失败（`Cannot find module ...dist\tests`）：`package.json#scripts.test` 改为显式 `node --test "dist/tests/**/*.test.js"`（Node 24.24.0 与 26 均通过；Docker/CI 的 Node 24.x 不再断在测试入口）。
+* workspace 单一 deadline 竞态：等待超时改用专用 `WorkspaceDeadlineError` 并置 `deadlineExceeded`；KB/CodeGraph 阶段超时后即使 `Date.now()` 整数毫秒让 `remaining()` 仍显示 >0，也不再误入下一阶段/DSH（新增确定性回归用例：`tests/answer-workspace.test.ts`「预算到点但时钟仍显示 remaining>0」）。
+* MCP `serverInfo.version` 硬编码 `0.1.0`：抽出 `src/package-version.ts` 作为 HTTP 概览与 `createMcpServer` 的唯一版本读取点，0.2.0 握手现在回 `0.2.0`；`tests/mcp-http-independent.test.ts` 改为对照 `packageVersion()`（不再写死旧版本）。
+
+### Changed
+
+* 版本 **0.2.0**：原 `Unreleased` 的 M1.1～M2 Phase 2 与工作区代码增强记录整体折入本版本，CHANGELOG 不再留 Unreleased 段。
+* 文档与发布面同步：README 安装/升级/回滚/发布改为部署/更新工具优先；架构 §13/§20 与 `tray-host/README.md` 改为「随 npm 包发布」；`AGENTS.md` 门禁命令更新为测试 glob。
 
 ### Added
 

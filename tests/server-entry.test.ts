@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -121,6 +121,59 @@ it('服务入口：输出启动 banner、/health 200、退出后端口释放', a
     child.kill();
     await waitForExit(child);
     await rebindPort(port);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await waitForExit(child);
+    cleanupTempDir(dir);
+  }
+});
+
+it('服务入口：POST /api/shutdown → 202 → 进程退出码 0（无 unsettled top-level await）', async () => {
+  const dir = makeTempDir('server-entry-api-shutdown-');
+  const reserved = await reservePort();
+  const port = reserved.port;
+  await reserved.release();
+  const { SYNAPTEX_PORT: _omittedPort, ...envWithoutPort } = process.env;
+  const child = spawn(process.execPath, [MAIN_PATH], {
+    cwd: WORKSPACE_ROOT,
+    env: { ...envWithoutPort, SYNAPTEX_HOME: dir, SYNAPTEX_PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => stdout.push(chunk));
+  child.stderr.on('data', (chunk: string) => stderr.push(chunk));
+  try {
+    await waitForCondition(
+      () => stdout.join('').includes('按 Ctrl+C 停止'),
+      20_000,
+      () => `stdout=${stdout.join('')}\nstderr=${stderr.join('')}`,
+    );
+    assert.equal(existsSync(path.join(dir, 'synaptex.lock')), true, '启动后应持有单实例锁');
+    const res = await fetch(`http://127.0.0.1:${port}/api/shutdown`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-synaptex-request': '1' },
+      body: '{}',
+    });
+    assert.equal(res.status, 202, await res.text());
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      if (child.exitCode !== null) {
+        resolve(child.exitCode);
+        return;
+      }
+      const timer = setTimeout(() => reject(new Error(`15s 内未退出：stderr=${stderr.join('')}`)), 15_000);
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.equal(exitCode, 0, `退出码应为 0；stderr=${stderr.join('')}`);
+    assert.doesNotMatch(stderr.join(''), /unsettled top-level await/i);
+    assert.ok(stdout.join('').includes('收到 HTTP /api/shutdown，正在关闭服务'), stdout.join(''));
+    await rebindPort(port);
+    assert.equal(existsSync(path.join(dir, 'synaptex.lock')), false, '关闭后应释放单实例锁');
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await waitForExit(child);

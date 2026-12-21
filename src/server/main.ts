@@ -59,12 +59,22 @@ export async function runServe(options: ServeRunOptions = {}): Promise<number> {
 
   const home = env.SYNAPTEX_HOME?.trim();
   let service: ServiceHandle;
+  // /api/shutdown 可能早于 waitForShutdownSignals 注册（启动日志期间）到达：先缓存，注册时补触发。
+  let pendingShutdownReason: string | undefined;
+  let requestShutdown: ((reason: string) => void) | undefined;
   try {
     service = await startService({
       ...(home === undefined || home === '' ? {} : { dataDir: path.resolve(home) }),
       ...(port === undefined ? {} : { port }),
       info,
       error,
+      onShutdownRequested: () => {
+        if (requestShutdown !== undefined) {
+          requestShutdown('HTTP /api/shutdown');
+        } else {
+          pendingShutdownReason = 'HTTP /api/shutdown';
+        }
+      },
     });
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
@@ -73,7 +83,13 @@ export async function runServe(options: ServeRunOptions = {}): Promise<number> {
 
   info(`数据目录: ${service.dataDir}`);
   info('按 Ctrl+C 停止');
-  return waitForShutdownSignals(service.close, { info });
+  return waitForShutdownSignals(service.close, {
+    info,
+    register: (request) => {
+      requestShutdown = request;
+      if (pendingShutdownReason !== undefined) request(pendingShutdownReason);
+    },
+  });
 }
 
 /** Windows 上盘符/路径大小写可能不同（`d:\` vs `D:\`），比较前统一小写。 */

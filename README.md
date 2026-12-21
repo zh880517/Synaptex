@@ -6,9 +6,11 @@
 >
 > **T7 已落地（2026-12-08）**：包内**无用户 bin**；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`。旧命令只剩**内部维护**形态（`node dist/src/cli.js <cmd>`，见文末「内部维护命令」），不得写进安装/升级/发布说明。
 >
-> **T8 已落地（2026-12-08）**：托盘宿主已交付——**双击 `tray-host/synaptex-tray.vbs`** 即启（**无控制台窗口**、无需终端）；单击图标打开管理页、右键五项菜单、退出先优雅停服务。功能/排障/自启见 [tray-host/README.md](tray-host/README.md)。`tray-host/` **不随 npm 包发布**（R-61 定稿：`package.json#files` 与发布检查白名单均不含，随仓库使用）。
+> **T8 已落地（2026-12-08）**：托盘宿主已交付——**双击 `tray-host/synaptex-tray.vbs`** 即启（**无控制台窗口**、无需终端）；单击图标打开管理页、右键五项菜单、退出先优雅停服务。功能/排障/自启见 [tray-host/README.md](tray-host/README.md)。`tray-host/` **0.2.0 起随 npm 包发布**（覆盖 R-61 旧决定；`package.json#files` 与发布检查白名单均包含，已装包内的托盘入口由 `deploy/install.ps1` 创建快捷方式）。
 >
 > **T9 收口（2026-12-08）**：**R-48 已修** —— `index.db` 损坏（非 SQLite）时**降级不崩**：服务照常启动、只打一条「索引库不可读」日志，检索/控制台正常、`/api/answer` 503、重建仍映射 500 `EINDEX`；并补测 R-38/R-41/R-49/R-50/R-53/R-60。门禁：`npm test` **1036 项（78 个测试文件）/ 1035 pass / 1 skip / 0 fail**。
+>
+> **0.2.0 本地部署/更新（2026-12-21）**：包内开始携带 `tray-host/` 与 `deploy/`；新增 Windows 部署/更新/卸载/状态脚本（[deploy/README.md](deploy/README.md)）。修复 `POST /api/shutdown` 的退出码（原为 Node 顶层 await 未决 13，现为 0）；`npm test` 改为显式测试文件 glob，Node 24.9+ 与 Node 26 可运行。本地部署验收记录见 [docs/deployment-acceptance.md](docs/deployment-acceptance.md)。
 
 ## 文档
 
@@ -26,9 +28,27 @@
 
 ## 安装
 
-> 当前开发阶段：**双击托盘启动器**（[tray-host/README.md](tray-host/README.md)）即启，无控制台、无需终端；开发/排障也可 `npm run serve`（= `node dist/src/server/main.js`），此时托盘会以 attach 只读模式托管。设计见 [web-console-design.md](docs/web-console-design.md)。
+### Windows 本地部署（推荐）
+
+前置：Windows 10/11、**Node 24.x**（`>=24.9.0 <25`）`node.exe` 在 `PATH` 首位、`npm.cmd` 可用。先拿到发布包 `synaptex-cli-0.2.0.tgz`（仓库根 `npm pack`，或包管理方提供）。
+
+```powershell
+$pkg = (Resolve-Path .\synaptex-cli-0.2.0.tgz).Path
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Package $pkg
+# 可选：-InstallDir "D:\Apps\Synaptex" -DesktopShortcut -Autostart
+```
+
+`install.ps1` 会安装运行依赖到安装目录（默认 `%LOCALAPPDATA%\Programs\Synaptex`）、先在隔离数据目录做真实健康检查（`/health` 200 → `/api/shutdown` 202 → 退出码 0）、写安装标记并创建开始菜单快捷方式。完整流程、安全边界见 [deploy/README.md](deploy/README.md)。
+
+1. 从开始菜单启动 **Synaptex** → 托盘图标出现（无控制台窗口），单击或右键「打开管理页」→ `http://127.0.0.1:4318/settings`。
+2. 在管理页配置 LLM 与 OpenViking 源、测试连接并保存；需要时点「重建索引」（`POST /api/index/rebuild`）。打开 `http://127.0.0.1:4318/` 即检索页。
+3. MCP 客户端（DSH 等）指向 `http://127.0.0.1:4318/mcp`（Streamable HTTP，MCP 唯一入口）；stdio `mcp` 仅为内部兼容。
+4. 安装/更新后的运行态、快捷方式归属：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\status.ps1`。卸载：`deploy\uninstall.ps1`（默认保留数据目录，`-PurgeData` 才删）。
+5. 开机自启默认**关闭**（安装时加 `-Autostart` 可在启动文件夹创建 `Synaptex 托盘.lnk`；之后也可用已安装包内 `tray-host\install.ps1 -Enable/-Disable` 开关；不写注册表）。
 
 ### 从源码（开发）
+
+> 开发/排障：`npm run serve`（= `node dist/src/server/main.js`）直接起服务，托盘会以 attach 只读模式托管（不接管/不 kill）；也可直接双击仓库内 `tray-host/synaptex-tray.vbs` 或运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\synaptex-tray.ps1`（可见控制台）。设计见 [web-console-design.md](docs/web-console-design.md)。
 
 ```powershell
 npm ci              # 按 package-lock.json 安装（开发机 Node 26 也可）
@@ -47,25 +67,15 @@ npm pack             # 生成 tgz（不安装、不发布）
 npm pack --dry-run   # 只看清单
 ```
 
-包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（当前 `npm pack` 实测 **163 项**，2026-12-14；2026-12-09 P4 收口时为 162 项 / ≈346173 B）；**没有** `synaptex` 可执行入口。服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。`tray-host/` 不在包内（随仓库使用）。
-
-### 启动与首次使用
-
-1. 前置：Node 24.x 在 `PATH`、已 `npm ci` + `npm run build`（必须存在 `dist/src/server/main.js`）。
-2. **双击 `tray-host/synaptex-tray.vbs`**：托盘图标出现（**无控制台窗口**），首次启动会拉起本机服务并等待 `/health` 就绪。单击图标（或右键「打开管理页」）→ `http://127.0.0.1:4318/settings`。
-3. 在管理页配置 LLM 与 OpenViking 源、点「重建索引」（`POST /api/index/rebuild`）建/刷新索引；打开 `http://127.0.0.1:4318/` 即检索页（`/api/search` 的浏览器形态）。
-4. MCP 客户端（DSH）指向 `http://127.0.0.1:4318/mcp`（Streamable HTTP，MCP 唯一入口）；stdio `mcp` 仅为内部兼容（非用户入口，见文末「内部维护命令」）。
-5. 开机自启（可选，**默认关闭**；仅写当前用户启动文件夹，不写注册表）：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Status    # 默认：查看状态
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Enable    # 开启自启
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Disable   # 关闭自启
-```
-
-6. 开发/排障：`npm run serve`（= `node dist/src/server/main.js`）直接起服务，托盘会以 **attach 只读模式**托管（不接管/不 kill）；需要可见控制台时直跑 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\synaptex-tray.ps1`。
+包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`tray-host/`、`deploy/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（清单项数与字节数以 `node scripts/release.mjs --check --skip-build` 实测为准）。**没有** `synaptex` 可执行入口；服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。`tray-host/` 随包发布，供 `deploy/install.ps1` 从包内安装托盘入口。
 
 托盘的单击/右键五项菜单（管理页 / 会话页 / 复制服务地址 / 重启服务 / 退出）、退出/重启/崩溃恢复、日志与排障细节见 [tray-host/README.md](tray-host/README.md)。
+
+### 第一次启动前的最小检查
+
+* 若双击后没有图标：先看安装目录的 `node_modules\@synaptex\cli\dist\src\server\main.js` 是否存在、`node.exe` 是否在 PATH；安装器已用真实 `/health` 健康检查拦截绝大多数缺文件/缺依赖问题。
+* 数据目录没有 `config.json` 是正常的：服务使用内置默认值；在 `/settings` 保存后才会写出。密钥只在保存后经 DPAPI 进入数据目录，日志/安装输出都不回显。
+* 本工具面向 Windows；Linux/macOS 可跑服务源码与测试，但没有托盘部署脚本。
 
 ### 数据目录
 
@@ -79,11 +89,23 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -D
 
 ## 升级
 
-`index.db` 跨版本向前迁移（当前 schema v2）。升级步骤：
+### 使用更新工具（Windows，推荐）
+
+```powershell
+$newPkg = (Resolve-Path .\synaptex-cli-0.2.0.tgz).Path
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\update.ps1 -Package $newPkg
+# 自定义安装/数据目录：-InstallDir "D:\Apps\Synaptex" -DataDir "D:\SynaptexData"
+```
+
+`update.ps1` 会：新版本 staging 安装 + 隔离数据目录预检 → 停托盘/服务（细节见 `deploy/README.md`）→ 把旧安装与数据目录备份到 `<InstallDir>.backups\<时间>-<旧版本>-to-<新版本>\` → 替换安装目录 → 用**实际数据目录**做健康检查（`/health` 200、`/api/shutdown` 202、退出码 0）→ 失败自动恢复旧安装与旧数据，成功保留备份。成功后不自动重启托盘，请从开始菜单重新启动。要求当前已由 `deploy/install.ps1` 安装（有 `synaptex-install.json`）；同版本包会被拒绝。完整语义/排障见 [deploy/README.md](deploy/README.md)。
+
+### 手工升级（源码/高级）
+
+`index.db` 跨版本向前迁移（当前 schema v2）。手工步骤：
 
 1. 停服务：关闭服务进程（终端 Ctrl+C / 托盘退出；SIGINT/SIGTERM 会关闭 DB/DSH）。
 2. 备份数据目录（整目录复制到仓库外备份位置；至少 `config.json` + `index.db`）。
-3. 替换发布物：按部署方式换上新版本（部署方执行；本仓库不做全局安装）。
+3. 替换发布物：优先用上面的 `deploy\update.ps1`；手工时换入新 tgz / 重新执行 `deploy\install.ps1` 前必须先卸载旧安装（或直接更新 `node_modules\@synaptex\cli` 并核对包内布局）。
 4. 首次打开旧库时**自动迁移**：迁移写入前在同目录生成 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒冲突追加 `-2`、`-3`…）；备份失败则启动失败、**不迁移**（不会写入半迁移库）；迁移失败时备份保留、错误消息含备份路径。已 v2 的库与全新空库不生成备份。
 5. 服务启动后看 `/settings` 概览 + `GET /api/stats`（检索量/延迟/degraded/反馈是否正常）；需要刷新索引时在页面点「重建索引」。
 6. 跑人工回归清单；任一失败按「回滚」处理。
@@ -100,6 +122,8 @@ node dist/src/cli.js answer 技能施法主链路 --mode fast  # 答案与 citat
 
 ## 回滚
 
+**更新工具备份**：成功的 `update.ps1` 会在 `<InstallDir 父目录>\<InstallDir 名>.backups\<时间>-<旧版本>-to-<新版本>\` 保留 `install\`（旧安装目录）与 `data\`（更新前数据目录副本）。需要手工回退时先退出托盘/停服务，再把 `install\` 移回 `<InstallDir>`、把 `data\` 复制回数据目录（或先删除现数据目录再整目录复制）；失败自动回滚的证据也在同一目录。备份不会自动删除。
+
 **数据回滚**（迁移后检索异常、计数不对时）：
 
 1. 停服务。
@@ -108,18 +132,18 @@ node dist/src/cli.js answer 技能施法主链路 --mode fast  # 答案与 citat
 4. 打开 `/settings` 概览 + 小样本 `POST /api/search` 抽检验证；需要时在页面点「重建索引」重建派生索引。
 5. 保留备份文件供复查，确认无误后再清理。迁移反复失败会累积多个备份（同秒 `-2`…），需人工清理。
 
-**版本回滚**：按部署方式回退发布物（换回旧版本或旧 tgz）。旧版本不认识新库 schema（v2 列），因此版本回滚要**同时做数据回滚**；`config.json` 新旧版本通常兼容，但改字段前请先备份。
+**版本回滚**：按部署方式回退发布物（换回旧版本或旧 tgz）。旧版本不认识新库 schema（v2 列），因此版本回滚要**同时做数据回滚**；`config.json` 新旧版本通常兼容，但改字段前请先备份。也可直接拿旧 tgz 再跑 `deploy\update.ps1`（版本号不同即可），但若新版已经迁移过 `index.db`，应同时用备份的 `data\` 恢复数据。
 
 ## 发布
 
 发布面（`private: false` + `license: UNLICENSED` + `files` 白名单 + `LICENSE`/`NOTICE`）与门禁脚本已就绪；**脚本与 CI 都不会执行 `npm publish`**，真正发布需要内网 registry 地址与凭据、人工执行：
 
-1. 发布前检查：`npm run release:check`（= `scripts/release.mjs --check --skip-build`，本地演练）；正式发布用 `node scripts/release.mjs --check`（含 build），或直接在 `npm publish` 时由 `prepublishOnly` 自动跑同一检查。12 项：package.json / version / private / license / `files` 白名单、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态（dirty 仅 WARN，`--strict` 才 FAIL）、build。exit 0 = PASS；当前基线（2026-12-07）：`node scripts/release.mjs --check` exit 0（10 PASS / 2 WARN / 0 SKIP，WARN = Unreleased 未折段、git dirty）。
-2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（**162 项**、含 `dist/src/server/main.js` 与 `dist/src/cli.js`（内部入口）、无 `.bin/`、不含 `dist/tests`/`src`/`tests`）。
+1. 发布前检查：`npm run release:check`（= `scripts/release.mjs --check --skip-build`，本地演练）；正式发布用 `node scripts/release.mjs --check`（含 build），或直接在 `npm publish` 时由 `prepublishOnly` 自动跑同一检查。12 项：package.json / version / private / license / `files` 白名单（0.2.0 起含 `tray-host`、`deploy`）、LICENSE/NOTICE、CHANGELOG 可发布性、`npm pack` 清单、git 状态（dirty 仅 WARN，`--strict` 才 FAIL）、build。exit 0 = PASS；精确清单项数/字节数以当前 `release.mjs --check` 输出为准（CHANGELOG 已折为 `0.2.0 (2026-12-21)`，不应再有 Unreleased WARN）。
+2. 打包：`npm pack` / `npm pack --pack-destination <dir>` 生成 tgz（**不发布**），核对清单（含 `dist/`、`profiles/`、`web/`、`tray-host/`、`deploy/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`；无 `.bin/`、不含 `dist/tests`/`src`/`tests`）。
 3. 内网 registry 人工 `npm publish`（需凭据；可先用 `npm publish --dry-run` 看清单）。
-4. 发布后在新机器按本 README「安装」复验：干净目录安装 tgz（维护者）→ 跑 `dist/src/server/main.js` → `/health` 200。
+4. 发布后在新机器按本 README「安装」复验：用 `deploy\install.ps1 -Package <tgz>` 做干净安装 → 隔离健康检查通过 → 从开始菜单启动托盘并打开 `/settings`；再跑一次人工回归。
 
-CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/server/main.js` 存在、无 `.bin/synaptex`、启动后 `/health` 200、SIGTERM 优雅退出 0、端口释放）。CI **不跑**需要 live OpenViking/KB 的任何命令；真实 KB 冒烟属发布前人工门禁。当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、Node 24 未本机验证（详见 [开发计划 §6.4](docs/development-plan.md)）。
+CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/server/main.js` 存在、无 `.bin/synaptex`、启动后 `/health` 200、SIGTERM 优雅退出 0、端口释放）。CI **不跑**需要 live OpenViking/KB 的任何命令，也不跑 Windows 部署脚本；真实 KB/部署验收属发布前人工门禁。**已在本地 Node 24.24.0 + Windows PowerShell 5.1 实跑** `npm test`、`release.mjs --check`、`deploy/install.ps1`、`deploy/update.ps1`（成功与失败回滚）、`uninstall.ps1`（证据见 [部署验收记录](docs/deployment-acceptance.md)）；当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、真实 LLM/OpenViking 与托盘桌面交互待人工（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 配置
 
@@ -293,6 +317,8 @@ MCP（2026-12-16 起）：工具面**只有 `synaptex_answer`**（`synaptex_sear
 
 已实现：章节索引/增量刷新、章节重排、存在性 gate、fast/deep/auto 最小答案、citation 结构校验、工具预算/缓存/降级、HTTP/MCP/Web 控制台（**无用户 CLI**）、内嵌 DSH、`npm pack` 安装验证、**OpenViking 记忆查询开关（Phase 2 P2）**、**索引重建进度/历史（Phase 2 P3）**、**日志与备份导出（Phase 2 P4，见下）**。M1.1 新增：
 
+> 历史里程碑注：以下各段保留当时口径；其中「`tray-host/` 不随 npm 包发布（R-61）」已在 **0.2.0 废止**——`tray-host/` 与 `deploy/` 随包发布，由 `deploy/install.ps1` 安装和创建托盘快捷方式（见文首与 [deploy/README.md](deploy/README.md)）。0.2.0 新增内容见 [CHANGELOG](CHANGELOG.md) 与 [部署验收记录](docs/deployment-acceptance.md)。
+
 * citation 启发式校验（默认 `heuristic`，可切 `strict` 三档分流）；
 * 通用 answerability 门禁（top1 词面/分数过低直接弃权，不算 degraded）；
 * deep 单工具 8s 超时、agent 创建/`whenIdle` 各 15s 上限、同 query 结果缓存、search 结果上限 10。
@@ -390,13 +416,13 @@ Phase 2 · P4 新增（日志与备份导出，2026-12-09）：
 * answerability 为启发式门禁（top1 词面/分数量阈值），不是模型级「无答案」检测；阈值按当前 KB 口径校准，换 KB/领域需重标。
 * 多跳答案质量仍不足（M1.1b 部分达成，目标未达）；列入可选 M1.1c（两遍生成/按子问题检索/更强模型）。
 * 存在性 gate 只覆盖“是否记录/支持/覆盖…”形式；通用拒答由 answerability 启发式补充，仍非模型级判定。
-* 发布面已就绪（`private:false`、`license:UNLICENSED`、`LICENSE`/`NOTICE`、`files` 白名单、`npm pack` 163 项、release/CI 脚本），但**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑、Node 24 未本机验证；版本仍 `0.1.0` 且 CHANGELOG Unreleased 未折段，正式发布前需 bump（详见 [开发计划 §6.4](docs/development-plan.md)）。
-* T9 收口后的残余风险与整体边界（24 条已登记残余 + 待人工项、`tray-host/` 发布边界）见 [T9 验收记录](docs/m2-phase1-acceptance.md) §4 与 `docs/architecture.md` 各节「已知限制」（§15.7/§17.6/§18.6/§19.4/§20.5）。
+* 0.2.0 本地部署/更新工具已随包提供（[deploy/README.md](deploy/README.md)）；**尚未发布到内网 registry**（缺 registry 地址与凭据，publish 人工 blocked）、CI 未在 GitHub Actions 真跑。Node 24.24.0 本机已跑通 `npm test`、真实部署/更新/回滚冒烟（[部署验收记录](docs/deployment-acceptance.md)）；真实 LLM/OpenViking 网关与托盘桌面点击等人工项仍待验收，不能由自动门禁推断。
+* T9 收口后的残余风险与整体边界（24 条已登记残余 + 待人工项）见 [T9 验收记录](docs/m2-phase1-acceptance.md) §4 与 `docs/architecture.md` 各节「已知限制」；其中 `tray-host/` 发布边界已由 0.2.0 覆盖。
 
 ## 测试
 
 ```powershell
-npm test   # tsc + node --test dist/tests
+npm test   # tsc + node --test "dist/tests/**/*.test.js"（Node 24.9+ / Node 26 均验证）
 ```
 
 `dsh-check`（内部命令 `node dist/src/cli.js dsh-check`）需要 Node 24 + DSH 依赖，作为手动冒烟，不进 `npm test`。

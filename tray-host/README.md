@@ -2,13 +2,14 @@
 
 M2 T8 交付的**用户入口**：一个常驻托盘图标，启动/守护本机的 Synaptex 服务进程，并提供打开管理页/会话页、复制地址、重启、退出的入口。
 
-> 状态：随仓库使用（`package.json#files` 暂不含 `tray-host/`，是否纳入发布物由 T9 决策）。日历版本 2026-12-08，对应 T8（S1–S6）。
+> 状态（2026-12-21，0.2.0）：`tray-host/` **已随 npm 发布包交付**（覆盖 T9 时的 R-61 旧决定），由 `deploy/install.ps1` 从包内安装并创建快捷方式；本目录仍可从源码仓库直接双击启动。安装/更新/卸载见 [deploy/README.md](../deploy/README.md)。
 
 ## 前置条件
 
 * Windows 10/11（仅 Windows；依赖 WinForms `NotifyIcon` 与 `Global\` 命名 Mutex）。
 * Node `24.x`（`package.json#engines`）在 `PATH` 中（或装在 `%ProgramFiles%\nodejs\node.exe`）。
-* 仓库已完成依赖安装与构建：
+* **用发布包安装（推荐）**：执行 `deploy\install.ps1 -Package <tgz>`；安装器会把包内 `node_modules\@synaptex\cli\tray-host\synaptex-tray.vbs` 配成开始菜单快捷方式（可选桌面/自启），不需要手工构建。
+* **直接从源码仓库启动**：仓库已完成依赖安装与构建：
 
 ```powershell
 npm ci
@@ -98,7 +99,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -D
 
 * 仅 Windows（WinForms + `Global\` Mutex）；无桌面/CI 环境不执行托盘。
 * 无自定义图标（`SystemIcons.Application` 系统图标）、无日志轮转、无多用户/多实例（单实例锁）。
-* `tray-host/` 暂不随 npm 包发布（`files` 不含），是否纳入由 T9 决策。
+* 已随 0.2.0 npm 包发布（`files` 含 `tray-host/`、`deploy/`）；真实桌面交互仍需人工验收。
 * 真实交互（点击菜单、崩溃重启、开机自启在重启后生效）属**人工验收**，自动化门禁只覆盖脚本解析与函数级行为。
 
 ## 手工验收清单（发版前）

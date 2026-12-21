@@ -99,6 +99,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     let sourcesField: string[] | undefined;
     let kbError: string | undefined;
     let seeds: AnswerSection[] = [];
+    let deadlineExceeded = false;
     if (kbEnabled) {
       try {
         const topK = typeof input.topK === 'number' && Number.isFinite(input.topK) && input.topK >= 1
@@ -118,6 +119,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       } catch (error) {
         degraded = true;
         kbError = errorMessage(error).slice(0, 300);
+        if (error instanceof WorkspaceDeadlineError) deadlineExceeded = true;
       }
     }
 
@@ -136,7 +138,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     // 3) 无 DSH（无 key/未注入）：仅回退 KB，不触发 CodeGraph 检测/代码读取。
     const dsh = this.deps.dsh;
     if (dsh === undefined) return fallback();
-    if (remaining() <= 0) {
+    if (deadlineExceeded || remaining() <= 0) {
       this.log(`[workspace] deadline exceeded before CodeGraph check for ${workspace}; fallback KB results=${results.length}`);
       return fallback();
     }
@@ -160,8 +162,9 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     } catch (error) {
       this.log(`[workspace] codegraph check failed for ${workspace}: ${errorMessage(error)}`);
       available = false;
+      if (error instanceof WorkspaceDeadlineError) deadlineExceeded = true;
     }
-    if (remaining() <= 0) {
+    if (deadlineExceeded || remaining() <= 0) {
       this.log(`[workspace] deadline exceeded after CodeGraph check for ${workspace}; fallback KB results=${results.length}`);
       return fallback();
     }
@@ -220,6 +223,13 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
   }
 }
 
+/**
+ * 本文件的等待超时。用专用类型区分「预算到点」与下游自己抛的 error：
+ * Date.now() 整数毫秒下，兼容定时器在 deadline 前不到 1ms 触发时 remaining() 可能仍为 1；
+ * 若只看 remaining，会误进入下一阶段（KB 超时后还调 CodeGraph/DSH）。调用方以类型标记 deadlineExceeded。
+ */
+class WorkspaceDeadlineError extends Error {}
+
 /** 给某个 await 施加剩余预算；到点 reject（调用方统一转 KB 回退，不泄漏 DSH 文案）。 */
 async function withWorkspaceTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -227,7 +237,7 @@ async function withWorkspaceTimeout<T>(promise: Promise<T>, timeoutMs: number, m
     return await Promise.race([
       promise,
       new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), Math.max(1, timeoutMs));
+        timer = setTimeout(() => reject(new WorkspaceDeadlineError(message)), Math.max(1, timeoutMs));
         timer.unref?.();
       }),
     ]);

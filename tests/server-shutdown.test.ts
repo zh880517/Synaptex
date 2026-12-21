@@ -52,4 +52,31 @@ describe('waitForShutdownSignals', () => {
     assert.ok(lines.join('').includes('收到 SIGTERM'), lines.join(' | '));
     assert.equal(process.listenerCount('SIGTERM'), baseline);
   });
+
+  it('register 触发（HTTP /api/shutdown）：与信号走同一关闭路径、返回 0 且只 close 一次', async () => {
+    const sigintBaseline = process.listenerCount('SIGINT');
+    const sigtermBaseline = process.listenerCount('SIGTERM');
+    let calls = 0;
+    let request: ((reason: string) => void) | undefined;
+    const lines: string[] = [];
+    const done = waitForShutdownSignals(
+      async () => {
+        calls += 1;
+      },
+      {
+        info: (message) => lines.push(message),
+        register: (trigger) => {
+          request = trigger;
+        },
+      },
+    );
+    assert.equal(typeof request, 'function');
+    request?.('HTTP /api/shutdown');
+    request?.('HTTP /api/shutdown');
+    assert.equal(await done, 0);
+    assert.equal(calls, 1);
+    assert.ok(lines.join('').includes('收到 HTTP /api/shutdown'), lines.join(' | '));
+    assert.equal(process.listenerCount('SIGINT'), sigintBaseline, 'register 触发后也应移除 SIGINT 监听');
+    assert.equal(process.listenerCount('SIGTERM'), sigtermBaseline, 'register 触发后也应移除 SIGTERM 监听');
+  });
 });

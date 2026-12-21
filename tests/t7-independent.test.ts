@@ -140,8 +140,8 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
     const files = readPackage().files ?? [];
     assert.deepEqual(
       [...files].sort(),
-      ['!dist/tests', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'README.md', 'dist', 'profiles', 'web'].sort(),
-      'files 必须精确等于既有 8 项白名单（多/少都算破坏发布面）',
+      ['!dist/tests', 'CHANGELOG.md', 'deploy', 'LICENSE', 'NOTICE', 'README.md', 'dist', 'profiles', 'tray-host', 'web'].sort(),
+      'files 必须精确等于 0.2.0 的 10 项白名单（在 T7 的 8 项上加入部署物 tray-host/deploy；多/少都算破坏发布面）',
     );
     for (const entry of files) {
       assert.doesNotMatch(entry, /^(?:src|tests|scripts|docs|\.github)(?:\/|$)/, `files 不得含 ${entry}`);

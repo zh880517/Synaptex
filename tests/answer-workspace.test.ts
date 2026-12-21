@@ -818,6 +818,38 @@ describe('T6 WorkspaceAnswerService 单一 deadline（CR-2 / D2）', () => {
       assert.equal(dshCalls, 0);
     });
   });
+
+  it('预算到点但时钟仍显示 remaining>0：不得继续 CodeGraph/DSH（定时器先于 Date.now deadline 的回归）', async () => {
+    await withDir('answer-ws-deadline-clock-', async (dir) => {
+      const workspace = dir;
+      const store = makeStoreWith(dir, [{ path: workspace, group: 'g' }]);
+      const gateway: GatewayRunner = {
+        async search(): Promise<SearchResponse> { return await new Promise<SearchResponse>(() => undefined); },
+      };
+      const det = fakeDetector({ available: true });
+      let dshCalls = 0;
+      const service = new WorkspaceAnswerService({
+        gateway,
+        sections: undefined,
+        workspaces: store,
+        sources: () => [sourceConfig('g')],
+        codeGraph: det.detector,
+        dsh: { async answerWorkspace() { dshCalls += 1; return 'should-not-run'; } },
+        // 模拟 Date.now 停在 deadline 前 1ms 的整数毫秒边界：remaining() 永远为 30。
+        now: () => 1000,
+        timeoutMs: 30,
+        log: () => undefined,
+      });
+      const started = Date.now();
+      const result = await service.answerWorkspace({ query: 'q', workspace });
+      assert.ok(Date.now() - started < 1500, '超时仍须限时返回');
+      assert.equal(result.answered, false);
+      assert.equal(result.degraded, true);
+      assert.match(String(result.error), /workspace kb search timeout/i);
+      assert.equal(dshCalls, 0, '预算到点不得再启动 DSH');
+      assert.equal(det.calls.length, 0, '预算到点不得再做 CodeGraph ensureFresh');
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

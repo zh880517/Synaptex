@@ -852,10 +852,10 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 
 ## 13. 打包与安装
 
-* 发布面：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
+* 发布面（**0.2.0 起**）：`package.json#files` 白名单 `dist` / `!dist/tests` / `profiles` / `web` / `tray-host` / `deploy` / `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`；`private: false`、`license: UNLICENSED`（内部专有，见 `LICENSE`），元数据含 `repository`/`homepage`/`bugs`。`profiles/synaptex`、`tray-host`、`deploy` 随包发布。**包内无用户 bin**（`package.json` 不声明 `bin`，安装后不产出 `synaptex` 可执行入口，T7）。
 * 包体积：`npm pack` 实测 **162 项 / ≈346173 B**（P4 收口 + 独立测试，2026-12-09；P4 新增 `dist/src/service/log-buffer.js`、`dist/src/service/diagnostics.js` 及其 sourcemap 共 4 项，页面/文档回填带来字节增长）。字节数写 `≈` 是刻意的：`size` 是 tar.gz 压缩后体积，**改文档里这个数字本身就会改变压缩字节**（实测跳 ±1 B），精确值以 `npm pack --dry-run --json` 的 `size` 为准。上一收口：P3 收口 158 项 / 321354 B（P3 新增 `dist/src/settings/rebuild-monitor.js` 及其 sourcemap 共 2 项）；P2 收口 156 项 / 303496 B；历史：T9 收口 154 项 / 278798 B、T8 收口 274330 B、T7 收口 154 项 / 274329 B；2026-12-07 为 61 项 / 约 137KB 压缩 / 约 538KB 未压缩；M1.4 收口时为 79 项。
-* 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`；发布形态由部署方按发布流程安装 tgz（本仓库不执行全局安装）。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 对应章节。
-* **`tray-host/` 不随 npm 包发布**（R-61 定稿，T9，2026-12-08）：`package.json#files`（8 项）与 `scripts/release.mjs` 的 7 项白名单均不含它，`npm pack` 162 项里 0 个 `tray-host/` 文件；托盘是「随仓库使用」形态——从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，不通过包分发。包内仍无用户 `bin`。
+* 安装形态：开发用 `npm ci` + `npm run build` + `npm run serve`。**0.2.0 起发布形态自带 Windows 用户级部署工具**：`deploy/install.ps1 -Package <tgz>` 从 npm 包安装到 `%LOCALAPPDATA%\Programs\Synaptex`（先用隔离数据目录真实健康检查，再创建快捷方式）；`deploy/update.ps1`（停服/备份/替换/实际数据健康检查/失败回滚）、`deploy/status.ps1`、`deploy/uninstall.ps1`（默认保留数据）与 `deploy/README.md` 随包提供。服务入口是 `dist/src/server/main.js`；`dist/src/cli.js` 仅为内部维护产物（`scripts/release.mjs` 的打包断言仍要求它存在）。安装/升级/回滚/发布步骤见 README 与 `deploy/README.md`。
+* **`tray-host/` 与 `deploy/` 随 npm 包发布**（2026-12-21，0.2.0 覆盖 R-61）：`package.json#files` 与 `scripts/release.mjs` 白名单包含二者，`npm pack` 内可见 `tray-host/` 四件套与 `deploy/` 五份脚本+README。托盘既可从仓库内双击 `tray-host/synaptex-tray.vbs` 使用，也可由 `deploy/install.ps1` 从已安装包创建开始菜单/桌面/自启快捷方式。包内仍无用户 `bin`。
 * 安装冒烟（T7 起，CI）：干净目录安装 tgz → 断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、**无** `node_modules/.bin/synaptex` → 启动服务入口 → 轮询 `/health` 200 → SIGTERM 后退出码 0 → 端口可重绑。本地等价验证由 `tests/server-entry.test.ts` 覆盖（真实 spawn 服务入口 + `/health` 200）。
 * **尚未发布到内网 registry**（缺 registry 地址/凭据，publish 人工 blocked）；CI 未在 GitHub Actions 真跑。发布检查脚本见 §14.4。
 
@@ -1317,7 +1317,7 @@ preflight（sources-validate）→ patch
 
 ## 20. M2 T8 原生 Windows 托盘宿主（2026-12-08）
 
-用户面最终入口：`tray-host/` 四件套在当前用户会话里常驻一个托盘图标，启动/守护**唯一**的服务进程（`node dist/src/server/main.js`）。**不随 npm 包发布**（R-61 定稿，T9：`files` 与 `release.mjs` 白名单均不含，随仓库使用；§13/§20.5）。实现约束：PowerShell **5.1**、UTF-8 with BOM（PS 5.1 对无 BOM 的中文脚本会按 ANSI 解码而解析失败）、`Set-StrictMode -Version 2.0`。
+用户面最终入口：`tray-host/` 四件套在当前用户会话里常驻一个托盘图标，启动/守护**唯一**的服务进程（`node dist/src/server/main.js`）。**0.2.0 起随 npm 包发布**（覆盖 T9 的 R-61：`files` 与 `release.mjs` 白名单包含 `tray-host`/`deploy`；已安装包由 `deploy/install.ps1` 创建托盘快捷方式；§13/§20.5）。实现约束：PowerShell **5.1**、UTF-8 with BOM（PS 5.1 对无 BOM 的中文脚本会按 ANSI 解码而解析失败）、`Set-StrictMode -Version 2.0`。
 
 ### 20.1 文件与职责
 
@@ -1369,7 +1369,7 @@ wscript.exe tray-host\synaptex-tray.vbs
 | T8-L2 | CI 不执行托盘；图标/点击/气泡/多显示器/DPI/专注助手需手工验收 | 自动化只覆盖静态契约与解析；`tray-host/README.md` 给 7 条手工清单 |
 | T8-L3 | 无自定义图标（`SystemIcons.Application`） | 零二进制；后续可换 `.ico`。**T9 裁决：不做，记残余**（换图标需引入二进制资源与打包决策，收益不抵收口风险） |
 | T8-L4 | 日志不轮转（`service.err.log` 承载访问日志，长会话可达 MB 级） | 每次启动截断。**T9 裁决：不做，记残余**（轮转策略与保留期需产品口径，D-T8-7 仍未定；当前长会话可接受） |
-| T8-L5 | `tray-host/` 不在 npm 包内 | **T9 定稿（R-61）：不随 npm 包发布**，随仓库使用；`npm pack` 162 项中 0 个 `tray-host/` 文件（§13/§20 开头） |
+| T8-L5 | `tray-host/` 不在 npm 包内 | **已由 0.2.0（2026-12-21）覆盖**：`tray-host/` 与 `deploy/` 随 npm 包发布（§13/§20 开头）；R-61 仅保留为 T9 历史决定 |
 | T8-L6 | attach 模式不重启外部服务 | 外部服务不可达只告警；用户需自行处理（不误杀） |
 | T8-L7 | 多用户/终端服务会话下 `Global\` 命名对象的可见性未验证 | 当前定位单用户桌面；D-T8-4 明确不降级 `Local\` |
 

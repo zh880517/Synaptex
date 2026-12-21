@@ -754,8 +754,10 @@ describe('T8 独立验收：服务侧退出契约（真实 main.js）', () => {
       const exited = await waitForExit(child, 15_000);
       assert.equal(exited, true, `服务未在 15s 内退出：stdout=${stdout.join('')}\nstderr=${stderr.join('')}`);
       await rebindPort(port);
-      // 仅记录退出码（本机实测为 Node 顶层 await 未完成的 13，非 T8 引入；见报告）。
       t.diagnostic(`main.js 经 /api/shutdown 退出：exitCode=${String(child.exitCode)} signal=${String(child.signalCode)}`);
+      // 2026-12-21 修复：/api/shutdown 现在会解除入口的顶层 await，必须正常退出码 0。
+      assert.equal(child.exitCode, 0, `经 /api/shutdown 应优雅退出 0；stderr=${stderr.join('')}`);
+      assert.doesNotMatch(stderr.join(''), /unsettled top-level await/i);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill();
       await waitForExit(child, 5_000);

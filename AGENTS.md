@@ -7,7 +7,7 @@ Node `>=24.9.0 <25`（开发机 Node 26 可构建/测试）。
 
 ```powershell
 npm run build        # tsc → dist/
-npm test             # build + node --test dist/tests
+npm test             # build + node --test "dist/tests/**/*.test.js"（Node 24.9+ / 26）
 node scripts/cli-probe.mjs --self-test   # 探针路径守卫自检（不创建/不删除）
 npm run serve        # 服务入口 = node dist/src/server/main.js（托盘宿主 T8 交付后直接启动宿主）
 

@@ -70,7 +70,7 @@ describe('T7 包面与用户面契约', () => {
   it('package.json：files 白名单未缩水（release.mjs 契约）', () => {
     const pkg = readPackage();
     const files = pkg.files ?? [];
-    for (const required of ['dist', '!dist/tests', 'profiles', 'web', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE']) {
+    for (const required of ['dist', '!dist/tests', 'profiles', 'web', 'tray-host', 'deploy', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE']) {
       assert.ok(files.includes(required), `files 缺少 ${required}：${JSON.stringify(files)}`);
     }
   });

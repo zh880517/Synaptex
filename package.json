@@ -1,6 +1,6 @@
 {
   "name": "@synaptex/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "license": "UNLICENSED",
   "description": "Synaptex knowledge retrieval gateway (multi-KB, project/global scope)",
@@ -18,7 +18,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/tests",
+    "test": "npm run build && node --test \"dist/tests/**/*.test.js\"",
     "serve": "node dist/src/server/main.js",
     "search": "node dist/src/cli.js search",
     "index": "node dist/src/cli.js index",
@@ -31,6 +31,8 @@
     "!dist/tests",
     "profiles",
     "web",
+    "tray-host",
+    "deploy",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
