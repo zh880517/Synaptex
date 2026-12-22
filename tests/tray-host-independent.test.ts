@@ -79,6 +79,21 @@ function parseErrors(engine: string, scriptPath: string): string {
 const PROBE_SCRIPT = String.raw`param([string]$HomeDir, [string]$RepoRoot)
 $ErrorActionPreference = 'Stop'
 $script:Result = [ordered]@{}
+trap {
+    $file = [IO.Path]::GetFileName($_.InvocationInfo.ScriptName)
+    Write-Output ('T8FAIL:' + $file + ':' + $_.InvocationInfo.ScriptLineNumber + ':' + $_.Exception.GetType().Name)
+    exit 1
+}
+
+# 无桌面的 runner 可能没有 Startup 文件夹。有桌面时也不能假定原先没有快捷方式。
+function Get-StartupSnapshot {
+    $startup = [Environment]::GetFolderPath('Startup')
+    if ([string]::IsNullOrWhiteSpace($startup)) { return 'no-folder' }
+    $link = Join-Path $startup 'Synaptex 托盘.lnk'
+    if (-not [IO.File]::Exists($link)) { return 'no-link' }
+    return [IO.File]::GetLastWriteTimeUtc($link).Ticks
+}
+$startupBefore = Get-StartupSnapshot
 
 . (Join-Path $RepoRoot 'tray-host\synaptex-tray.ps1')
 . (Join-Path $RepoRoot 'tray-host\install.ps1')
@@ -314,15 +329,11 @@ try {
 }
 $script:Result.install.refuse = (Invoke-InstallMain -Disable -StartupDir $startupDir)
 $script:Result.install.refusedKept = (Test-Path -LiteralPath $lnk -PathType Leaf)
-Remove-Item -LiteralPath $lnk -Force
+# 留下被拒绝删除的外部快捷方式，最终由 cleanupTempDir 统一清理。
 $script:Result.install.mutual = (Invoke-InstallMain -Enable -Disable -StartupDir $startupDir)
 
 # --- 真实用户 Startup：只读（不写/不删） ------------------------------------
-$realStartup = [Environment]::GetFolderPath('Startup')
-$script:Result.real_startup = [ordered]@{
-    exists = (-not [string]::IsNullOrWhiteSpace($realStartup))
-    lnk = (Test-Path -LiteralPath (Join-Path $realStartup 'Synaptex 托盘.lnk'))
-}
+$script:Result.startupUnchanged = ($startupBefore -eq (Get-StartupSnapshot))
 
 $json = $script:Result | ConvertTo-Json -Depth 8 -Compress
 Write-Output ('T8PROBE:' + $json)
@@ -339,12 +350,18 @@ function runDotSourceProbe(engine: string): ProbePayload {
     mkdirSync(path.join(home, 'startup'), { recursive: true });
     const probePath = path.join(home, 'probe.ps1');
     writeFileSync(probePath, `\uFEFF${PROBE_SCRIPT}`, 'utf8');
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'psmodulepath') delete env[key];
+    }
     const run = spawnSync(
       engine,
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', probePath, home, WORKSPACE_ROOT],
-      { encoding: 'utf8', timeout: 120_000, env: { ...process.env } },
+      { encoding: 'utf8', timeout: 120_000, env },
     );
     assert.equal(run.error, undefined, `无法执行 ${engine}: ${String(run.error)}`);
+    const failure = /^T8FAIL:([\w.-]+:\d+:\w+)\r?$/m.exec(run.stdout ?? '');
+    if (failure) throw Object.assign(new Error(`${engine} ${failure[1]}`), { code: failure[1] });
     assert.equal(run.status, 0, `${engine} 探针失败：${run.stderr}`);
     const marker = (run.stdout ?? '').split(/\r?\n/).find((line) => line.startsWith('T8PROBE:'));
     assert.ok(marker, `${engine} 探针未输出 T8PROBE：${run.stdout}\n${run.stderr}`);
@@ -580,6 +597,7 @@ describe('T8 独立验收：常量 / 状态 / 日志 / 文档（静态）', () =
 
 describe('T8 独立验收：dot-source 行为探针（不启动托盘）', () => {
   it('F1/F2/F3 + 状态机 + 日志脱敏 + install 临时目录（PS5.1 与 pwsh 结果一致）', (t) => {
+    if (process.platform !== 'win32') return t.skip('需要 Windows Forms 和 WScript.Shell COM，脚本解析另行验证');
     const engines = findEngines();
     if (engines.length === 0) {
       t.skip('未找到 PowerShell 引擎，跳过 dot-source 行为探针');
@@ -662,9 +680,7 @@ describe('T8 独立验收：dot-source 行为探针（不启动托盘）', () =>
       assert.equal(payload.install?.refusedKept, true, `${ctx} 拒绝后文件必须保留`);
       assert.equal(payload.install?.mutual, 2, `${ctx} -Enable/-Disable 互斥 exit 2`);
 
-      // 真实用户 Startup：探针只读，不得因测试被创建（当前基线为未安装）。
-      assert.equal(payload.real_startup?.exists, true, `${ctx} 应能解析真实 Startup`);
-      assert.equal(payload.real_startup?.lnk, false, `${ctx} 测试不得在真实 Startup 创建 .lnk`);
+      assert.equal(payload.startupUnchanged, true, `${ctx} 测试不得改变真实 Startup 快捷方式`);
     }
 
     // 双引擎行为一致（有多个引擎时逐字段比较）。

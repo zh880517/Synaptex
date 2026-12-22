@@ -147,3 +147,5 @@ Windows 10.0.19044、Windows PowerShell 5.1、Node 24.24.0、npm 11.20.0、SQLit
 ### 推送后跟踪
 
 [首次远端运行](https://github.com/zh880517/Synaptex/actions/runs/51055835551) 的 Linux 全量测试和 Windows 部署、托盘定向测试均退出 1，尚未进入安装冒烟。公开页面只显示退出码。现为两组测试增加失败摘要，保留原测试及失败状态，仅显示测试名、编译后文件位置、错误类型与数值或布尔比较。工作流使用 Node 24 的 checkout 和 setup-node action。
+
+[定位运行](https://github.com/zh880517/Synaptex/actions/runs/51056577168) 中 Linux 五个输出用例写死了 Windows 反斜杠，另一个用例把概览契约中的 `dataDir` 与 `paths` 也算作探测泄漏。现在按本机分隔符逐字比对，并在核对路径字段后检查其余诊断内容。托盘行为用例需要 WinForms 和 COM，保留跨平台 PowerShell 语法检查，行为在 Windows 任务中执行。该用例在 Windows 也曾退出 1，现由各引擎自行解析模块路径，实际 Startup 只比较测试前后状态，不要求机器预先存在启动文件夹或未安装快捷方式。三组专项在本机 69/69。上述跟进仅调整测试、工作流和验收记录，不改安装包。

@@ -935,8 +935,13 @@ describe('T5 独立端到端（真实 startService）', () => {
       assert.equal(connectivity.ok, false, '不可达源必须 ok:false');
       assert.equal(connectivity.kbReachable, false);
       assert.equal(typeof connectivity.error, 'string');
-      assert.equal(res.body.includes(started.dir), false, '响应不得含 dataDir 绝对路径');
-      assert.equal(res.body.includes('\n    at '), false, '响应不得含堆栈');
+      // 概览明确提供 dataDir 和 paths，其他字段（包括探测异常）不能携带这些路径。
+      const { dataDir, paths, ...diagnostics } = body;
+      assert.equal(dataDir, started.dir);
+      assert.equal(paths.config, path.join(started.dir, 'config.json'));
+      const output = JSON.stringify(diagnostics);
+      assert.equal(output.includes(JSON.stringify(started.dir).slice(1, -1)), false, '诊断信息不得含 dataDir');
+      assert.equal(output.includes('\\n    at '), false, '诊断信息不得含堆栈');
     });
   });
 

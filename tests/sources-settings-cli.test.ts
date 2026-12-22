@@ -69,7 +69,7 @@ describe('cli index：单源输出 golden（逐字）', () => {
       const run = await runCli(['index'], home);
       assert.equal(run.code, 0, run.stderr);
       assert.deepEqual(normalize(run.stdout, home).split('\n'), [
-        '索引文件: <HOME>\\index.db',
+        `索引文件: <HOME>${path.sep}index.db`,
         'KB: viking://kb/a',
         '[1/1] indexed viking://kb/a/A.md',
         '索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=2',
@@ -90,7 +90,7 @@ describe('cli index：单源输出 golden（逐字）', () => {
       const second = await runCli(['index'], home);
       assert.equal(second.code, 0, second.stderr);
       assert.deepEqual(normalize(second.stdout, home).split('\n'), [
-        '索引文件: <HOME>\\index.db',
+        `索引文件: <HOME>${path.sep}index.db`,
         'KB: viking://kb/a',
         '[1/1] skip viking://kb/a/A.md',
         '索引完成: total=1 indexed=0 skipped=1 removed=0 failed=0 documents=1 sections=2',
@@ -123,7 +123,7 @@ describe('cli index：多源输出 golden（逐字）', () => {
       assert.equal(run.code, 0, run.stderr);
       const base = mock.url;
       assert.deepEqual(normalize(run.stdout, home).split('\n'), [
-        '索引文件: <HOME>\\index.db',
+        `索引文件: <HOME>${path.sep}index.db`,
         'sources: sa(viking://kb/a, project=p1, scope=project) | sb(viking://kb/b, project=p2, scope=global)',
         `[sa] 开始: ${base} kbUri=viking://kb/a project=p1 scope=project`,
         '[sa] [1/1] indexed viking://kb/a/A.md',
@@ -162,7 +162,7 @@ describe('cli index：多源输出 golden（逐字）', () => {
       const base = mock.url;
       const lines = normalize(run.stdout, home).split('\n');
       assert.deepEqual(lines, [
-        '索引文件: <HOME>\\index.db',
+        `索引文件: <HOME>${path.sep}index.db`,
         'sources: sa(viking://kb/a, project=p1, scope=project) | sb(viking://kb/b, project=p2, scope=project)',
         `[sa] 开始: ${base} kbUri=viking://kb/a project=p1 scope=project`,
         `[sb] 开始: ${base} kbUri=viking://kb/b project=p2 scope=project`,
@@ -194,7 +194,7 @@ describe('cli index：失败与空配置 golden', () => {
       const run = await runCli(['index'], home);
       assert.equal(run.code, 1);
       assert.deepEqual(normalize(run.stdout, home).split('\n'), [
-        '索引文件: <HOME>\\index.db',
+        `索引文件: <HOME>${path.sep}index.db`,
         'KB: viking://kb/a',
       ]);
       assert.deepEqual(normalize(run.stderr, home).split('\n'), ['fatal: OpenViking HTTP 500: boom']);
