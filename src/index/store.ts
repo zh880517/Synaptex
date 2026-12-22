@@ -5,6 +5,7 @@ import type { KbSection, SearchContext, SectionStore, SourceScope } from '../typ
 
 import { sectionId } from '../kb/pointer.js';
 import { FullTextIndex } from './full-text.js';
+import { EmbeddedIndex } from './embedded.js';
 
 const SCHEMA_VERSION = 3;
 
@@ -156,6 +157,7 @@ function compareNullableKey(a: string | null, b: string | null): number {
  */
 export class IndexStore implements SectionStore {
   private readonly db: DatabaseSync;
+  readonly embedded: EmbeddedIndex;
   private readonly fullText = new Map<string, FullTextIndex>();
 
   /** 迁移前备份路径；仅在本次构造真的做过备份时非 null，构造失败提示回滚位置用。 */
@@ -164,6 +166,7 @@ export class IndexStore implements SectionStore {
   constructor(file: string, options: IndexStoreOptions = {}) {
     mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
+    this.embedded = new EmbeddedIndex(this.db);
     try {
       this.db.exec('PRAGMA busy_timeout = 5000;');
       // 旧库迁移前先做文件级备份（含 WAL checkpoint）；这一步不写 schema，备份失败就不进入任何迁移写入。
