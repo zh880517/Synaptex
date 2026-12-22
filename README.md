@@ -1,6 +1,6 @@
 # Synaptex
 
-本地知识检索网关：把知识库（当前为 OpenViking resources）转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
+本地知识检索网关。将本机 Markdown 目录或 OpenViking 知识库转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
 > **使用入口**　从 Windows 托盘打开服务台 `/settings`，也可以直接使用检索页 `/` 或 HTTP `/mcp`。服务台的「状态与设置」弹框可配置 LLM、知识源、工作区和 MCP 接入。HTTP、Web、MCP 与内嵌 DSH 共用一个 Node 进程，无用户 CLI。
 >
@@ -14,7 +14,7 @@
 
 ## 文档
 
-* [优化进展](docs/optimization-plan.md)、[问答评测](docs/quality-evaluation.md)、[检索实验](docs/retrieval-experiments.md)和[部署验收](docs/deployment-acceptance.md)。当前默认仍由 OpenViking 召回，混合检索、本地故障回退和多跳候选仅供开发对照。
+* [内嵌知识库架构和实测](docs/embedded-retrieval.md)、[优化进展](docs/optimization-plan.md)、[问答评测](docs/quality-evaluation.md)、[检索实验](docs/retrieval-experiments.md)和[部署验收](docs/deployment-acceptance.md)。本地目录支持混合检索，远端源保持原有检索策略。
 
 * [架构说明](docs/architecture.md)：组件、数据模型、索引/检索/答案流程图、接口与限制。
 * [后续开发计划](docs/development-plan.md)：M1 答案质量、多 KB/范围、记忆工具联邦、发布；M2 常驻桌面服务与 Web 控制台（设计）。
@@ -25,7 +25,7 @@
 ## 要求
 
 * Node `>=24.9.0 <25`（`package.json#engines`，发布目标是 Node 24 LTS）；开发机 Node 26 可构建/测试，但 `/api/answer` 与发布冒烟以 Node 24 为准。
-* OpenViking 可用（默认 `http://127.0.0.1:1933`），KB 默认 `viking://resources/mlbb/battle`。
+* 知识源可选本地 Markdown 目录或 OpenViking。预设源仍为 `http://127.0.0.1:1933` 上的 `viking://resources/mlbb/battle`。只用本地目录时无需启动 OpenViking。
 * `/api/answer` 需要 LLM key（默认环境变量 `LITLLM_API_KEY`）；纯检索不需要 DSH/LLM。
 
 ## 安装
@@ -43,7 +43,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 `install.ps1` 会安装运行依赖到安装目录（默认 `%LOCALAPPDATA%\Programs\Synaptex`）、先在隔离数据目录做真实健康检查（`/health` 200 → `/api/shutdown` 202 → 退出码 0）、写安装标记并创建开始菜单快捷方式。完整流程、安全边界见 [deploy/README.md](deploy/README.md)。
 
 1. 从开始菜单启动 **Synaptex** → 托盘图标出现（无控制台窗口），单击或右键「打开管理页」→ `http://127.0.0.1:4318/settings`。
-2. 在管理页配置 LLM 与 OpenViking 源、测试连接并保存；需要时点「重建索引」（`POST /api/index/rebuild`）。打开 `http://127.0.0.1:4318/` 即检索页。
+2. 在管理页配置「知识源」，测试连接并保存。本地目录首次使用要点击「重建索引」。打开 `http://127.0.0.1:4318/` 即可检索。需要生成回答时再配置 LLM。
 3. MCP 客户端（DSH 等）指向 `http://127.0.0.1:4318/mcp`（Streamable HTTP，MCP 唯一入口）；stdio `mcp` 仅为内部兼容。
 4. 安装/更新后的运行态、快捷方式归属：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\status.ps1`。卸载：`deploy\uninstall.ps1`（默认保留数据目录，`-PurgeData` 才删）。
 5. 开机自启默认**关闭**（安装时加 `-Autostart` 可在启动文件夹创建 `Synaptex 托盘.lnk`；之后也可用已安装包内 `tray-host\install.ps1 -Enable/-Disable` 开关；不写注册表）。
@@ -206,6 +206,15 @@ CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build
 ```
 
 > 内置默认配置（无 `config.json` 时使用）与管理页保存都不写 `citationCheck`；若想沿用旧开关 `verifyCitations:true` 自动映射 strict，请删除示例中的 `citationCheck` 字段（显式值优先）。
+
+### 本地 Markdown 知识库
+
+1. 在「状态与设置 → 知识源」选单源的「本地 Markdown 目录」，或在多源列表点「+ 本地 Markdown」。填写运行服务的机器上的绝对目录和项目名。多源还需填写唯一的 id。
+2. 测试连接只读扫描目录。保存后点击「重建索引」。服务只读取 UTF-8 的 `.md`，每篇最多 8 MiB，跳过点开头的文件及目录、node_modules 和符号链接。请选专用资料目录，避免把不需要检索的文件放进去。
+3. 搜索页显示实际检索模式。本机 Ollama 在 `127.0.0.1:11434` 提供 `bge-m3` 时可用全文与向量混合检索。模型不可用时仍能全文搜索，模型恢复后再次重建可补齐缺失向量。检索无需回答模型密钥。生成回答时，所选片段可能发给已配置的回答模型。
+4. 更新、删除、移动文件后再次重建。原文由目录管理，SQLite 保存当前索引，不提供版本历史。切换目录后旧索引不参与新目录的搜索。
+
+配置文件沿用单源的 `openviking` 字段或多源的 `sources[]`。本地源固定使用 `"baseUrl": "local://markdown"`，`kbUri` 填绝对目录，例如 `"D:\\Knowledge\\docs"`。搜索返回的 `markdown://` URI 和章节指针可直接用于展开。
 
 ### 多 KB 配置（可选）
 
