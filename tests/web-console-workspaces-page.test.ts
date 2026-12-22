@@ -571,7 +571,7 @@ describe('T2 工作区页面：真实页面可服务', () => {
 it('LLM and sources share a digest in both orders, connection tests preserve drafts', async () => {
   const js = readWeb('console.js');
   const names = ['onLlmSave','llmFormValue','llmSaveBody','llmTestBody','onLlmTest','renderLlmTest',
-    'clearKeyInput','onSourcesSave','sourcesSaveBody'];
+    'clearKeyInput','onSourcesSave','sourcesSaveBody','syncConfigSave'];
   const source = names.map(name => extractFunctionSource(js, name)).join('\n');
   const nodes = new Map<string, FakeNode>();
   const byId = (id: string) => {
@@ -603,4 +603,68 @@ it('LLM and sources share a digest in both orders, connection tests preserve dra
   for (const save of [fns.onLlmSave,fns.onSourcesSave,fns.onSourcesSave,fns.onLlmSave]) await save();
   assert.deepEqual(writes, ['0','1','2','3']);
   assert.equal(state.workspacesDigest, 'separate');
+});
+
+it('同页交替保存 LLM 和知识源后，备份表立即显示全部新备份，读取失败不影响保存', async () => {
+  const js = readWeb('console.js');
+  const names = [
+    'onLlmSave', 'onLlmClear', 'onSourcesSave', 'syncConfigSave', 'reloadBackups', 'renderBackupRows',
+    'setBlockError', 'mergeBlockError', 'shouldShowEmpty', 'describeError',
+  ];
+  const source = names.map(name => extractFunctionSource(js, name)).join('\n');
+  const nodes = new Map<string, FakeNode>();
+  const byId = (id: string) => {
+    if (!nodes.has(id)) nodes.set(id, fakeNode('div'));
+    return nodes.get(id)!;
+  };
+  const state = { configDigest: '0', llm: {}, backups: [] as { name: string }[] };
+  const files: { name: string }[] = [];
+  let reads = 0;
+  let failRead = false;
+  let createBackup = true;
+  const scope = {
+    state, byId, backupsError: '', confirmAction: () => true,
+    request: (fn: () => Promise<void>) => fn(),
+    clearFieldErrors() {}, clearKeyInput() {}, llmSaveBody() {}, sourcesSaveBody() {},
+    reloadLlmAndOverview() {}, renderStatus() {}, renderSources() {}, notice() {},
+    showRequestError(err: unknown) { throw err; },
+    clear: (node: FakeNode) => { node.children.length = 0; },
+    el: (tag: string) => fakeNode(tag),
+    formatLocalTime: String, formatBytes: String,
+    async api(method: string, route: string) {
+      if (method === 'PUT') {
+        if (!createBackup) return { digest: state.configDigest, noop: true };
+        const name = 'config.json.bak-' + (files.length + 1);
+        files.unshift({ name });
+        return { digest: String(files.length), backupPath: name };
+      }
+      if (route === '/api/settings/overview') return {};
+      assert.equal(route, '/api/settings/backups');
+      reads++;
+      if (failRead) throw new Error('offline');
+      return files.slice();
+    },
+  };
+  const fns = vm.runInNewContext(source + '\n({onLlmSave,onSourcesSave,onLlmClear})', scope);
+  const rows = byId('logs-backup-rows');
+  for (const save of [fns.onLlmSave, fns.onSourcesSave, fns.onSourcesSave, fns.onLlmSave]) {
+    await save();
+    assert.deepEqual(state.backups, files);
+    assert.equal(rows.children.length, files.length);
+    assert.equal(byId('logs-backups-empty').hidden, true);
+  }
+  createBackup = false;
+  await fns.onLlmClear();
+  assert.equal(reads, 4, '没有生成备份时不刷新');
+  createBackup = true;
+  failRead = true;
+  await fns.onLlmClear();
+  assert.equal(state.configDigest, '5');
+  assert.equal(rows.children.length, 0);
+  assert.equal(byId('logs-backups-empty').hidden, true);
+  assert.match(String(byId('logs-backups-error').textContent), /offline/);
+  failRead = false;
+  await fns.onSourcesSave();
+  assert.equal(rows.children.length, 6);
+  assert.equal(byId('logs-backups-error').hidden, true);
 });

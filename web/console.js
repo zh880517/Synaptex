@@ -1366,6 +1366,13 @@
     });
   }
 
+  async function syncConfigSave(result) {
+    if (!result) return;
+    if (typeof result.digest === 'string') state.configDigest = result.digest;
+    // 只在 config.json 产生备份时刷新列表，保留其他表单的草稿。
+    if (result.backupPath) await reloadBackups();
+  }
+
   async function onLlmSave(event) {
     if (event) event.preventDefault();
     clearFieldErrors();
@@ -1374,7 +1381,7 @@
       try {
         var result = await api('PUT', '/api/settings/llm', llmSaveBody());
         clearKeyInput();
-        if (result && typeof result.digest === 'string') state.configDigest = result.digest;
+        await syncConfigSave(result);
         var changed = result && Array.isArray(result.changed) ? result.changed : [];
         notice('ok', [
           result && result.noop ? '设置未变化（noop）。' : 'LLM 设置已保存并热应用。',
@@ -1406,7 +1413,7 @@
         };
         var result = await api('PUT', '/api/settings/llm', body);
         clearKeyInput();
-        if (result && typeof result.digest === 'string') state.configDigest = result.digest;
+        await syncConfigSave(result);
         notice('ok', ['API Key 已清除（密钥来源：' + String(result && result.keySource ? result.keySource : '-') + '）。']);
         await reloadLlmAndOverview();
       } catch (err) {
@@ -1630,7 +1637,7 @@
     await request(async function () {
       try {
         var result = await api('PUT', '/api/settings/sources', sourcesSaveBody());
-        if (result && typeof result.digest === 'string') state.configDigest = result.digest;
+        await syncConfigSave(result);
         if (result && result.view) state.sources = result.view;
         renderSources();
         state.overview = await api('GET', '/api/settings/overview');
