@@ -11,6 +11,7 @@ export interface WorkspaceRegistration {
   workspace: string;
   kbEnabled: boolean;
   kbContext?: SearchContext;
+  documentGateway?: GatewayRunner;
   detector: Pick<CodeGraphDetector, 'invalidate'>;
   codeGraphAvailable: boolean;
   codeGraphBackend?: CodeGraphBackend;
@@ -31,13 +32,16 @@ interface ToolBinding {
 /** deep 和已映射工作区共用同一个按请求范围解析的读取器。fast 和未映射工作区不注册 KB 工具。 */
 export async function registerDshTools(agentCtx: any, binding: ToolBinding): Promise<void> {
   if (!agentCtx?.tools) return;
-  const { state, gateway, workspace, log, toolTimeoutMs } = binding;
+  const { state, workspace, log, toolTimeoutMs } = binding;
+  const local = workspace?.documentGateway;
+  const gateway = local ?? binding.gateway;
   const keep = new Set<string>();
   if (state) {
     const { defineTool } = await import('@deepseek-ai/dsh-tools');
     const context = workspace ? workspace.kbContext : binding.context;
     const kbEnabled = !workspace || (workspace.kbEnabled && context !== undefined);
-    const sections = kbEnabled ? gateway?.sectionsFor?.(context) ?? binding.sections : undefined;
+    // 纯文档模式缺少章节读取器时不提供展开工具，不能借用全局索引。
+    const sections = kbEnabled ? gateway?.sectionsFor?.(context) ?? (local ? undefined : binding.sections) : undefined;
     const budgetResult = (reason: string): string => JSON.stringify({
       error: 'BUDGET_EXCEEDED',
       reason,
@@ -150,7 +154,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
       }));
       keep.add('knowledge_expand');
     }
-    if (workspace) {
+    if (workspace && !local) {
       if (workspace.codeGraphAvailable && workspace.codeGraphBackend) {
         keep.add('codegraph_search');
         keep.add('codegraph_read');

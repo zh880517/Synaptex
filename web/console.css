@@ -524,7 +524,7 @@ body[data-page="settings"] .syn-panel-plain h2 { font-size: 16px; margin-bottom:
   margin: 0 0 12px;
 }
 
-.syn-search-form input {
+.syn-search-form :is(input, select) {
   flex: 1 1 260px;
   min-width: 0;
   padding: 10px 12px;
@@ -535,11 +535,29 @@ body[data-page="settings"] .syn-panel-plain h2 { font-size: 16px; margin-bottom:
   font-size: 14px;
 }
 
-.syn-search-form input:focus {
+.syn-search-form :is(input, select):focus {
   outline: none;
   box-shadow: var(--focus);
   border-color: var(--accent);
 }
+
+.syn-search-scope,
+.syn-search-manual,
+.syn-document-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 14px;
+}
+
+.syn-search-scope select { flex: 1 1 0; text-overflow: ellipsis; }
+.syn-search-manual { flex-wrap: wrap; padding: 4px 0 8px; }
+.syn-search-form .syn-hint { flex-basis: 100%; }
+.syn-search-manual input { font-family: var(--mono); }
+#search { overflow-wrap: anywhere; }
+#service-workspace-info { color: var(--muted); }
 
 .syn-search-results {
   display: grid;
@@ -565,6 +583,69 @@ body[data-page="settings"] .syn-search-result h3 {
 .syn-search-result p {
   margin: 0 0 6px;
 }
+
+.syn-document-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  text-align: left;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--control-border);
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.syn-document-link:hover { text-decoration-color: currentColor; }
+.syn-document-head {
+  position: sticky;
+  top: 64px;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: var(--panel);
+  border-block: 1px solid var(--border);
+  padding-block: 12px;
+}
+.syn-document-head strong {
+  flex: 1 1 180px;
+  font: 13px/1.5 var(--mono);
+  color: var(--muted);
+  max-height: 4.5em;
+  overflow: auto;
+}
+#service-document, .syn-document-link { scroll-margin-top: 76px; }
+.syn-document-body {
+  margin: 26px auto;
+  max-width: 780px;
+  line-height: 1.8;
+  font-size: 15px;
+}
+body[data-page="settings"] .syn-document-body :is(h1,h2,h3,h4,h5,h6) {
+  display: block;
+  margin: 1.5em 0 .6em;
+  color: var(--text);
+  line-height: 1.4;
+  font-weight: 650;
+}
+#service-document-body h1 { font-size: 1.75em; }
+#service-document-body h2 { font-size: 1.4em; padding-bottom: .35em; border-bottom: 1px solid var(--border); }
+#service-document-body h3 { font-size: 1.16em; }
+.syn-document-body :is(p, ul, ol, blockquote, table, pre) { margin-block: .8em; }
+.syn-document-body :is(ul, ol) { padding-inline-start: 1.6em; }
+.syn-document-body :is(ul, ol) :is(ul, ol) { margin-block: 0; }
+.syn-document-body blockquote {
+  margin-inline: 0;
+  padding-inline-start: 1em;
+  border-inline-start: 3px solid var(--control-border);
+  color: var(--muted);
+}
+.syn-document-body hr { border: 0; border-top: 1px solid var(--border); margin-block: 2em; }
+.syn-document-body :is(pre, code) { background: var(--surface-2); font: 13px/1.65 var(--mono); }
+.syn-document-body pre { padding: 14px 16px; border-radius: 8px; overflow: auto; }
+.syn-document-body :not(pre) > code { padding: 2px 5px; border-radius: 4px; }
+.syn-document-body table { display: block; overflow: auto; border-collapse: collapse; font-size: 14px; }
+.syn-document-body :is(th, td) { padding: 6px 12px; border: 1px solid var(--border); text-align: left; }
+.syn-document-body th { background: var(--surface-2); }
 
 .syn-visually-hidden {
   position: absolute;
@@ -1179,6 +1260,9 @@ body[data-page] .syn-theme-switch svg { width: 16px; height: 16px; }
 }
 
 @media (max-width: 640px) {
+  .syn-search-scope { flex-wrap: wrap; }
+  .syn-search-scope label { flex-basis: 100%; }
+  .syn-search-scope .syn-btn { padding-inline: 10px; }
   .syn-nav { gap: 1px; padding-inline: 10px; }
   .syn-brand { gap: 6px; font-size: 16px; }
   .syn-topbar-logo { width: 28px; height: 28px; }

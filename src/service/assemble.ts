@@ -108,6 +108,7 @@ function buildWorkspaceRunner(
     gateway,
     sections,
     workspaces: workspace.store,
+    documents: root => workspace.knowledge.resolve(root, config.gateway),
     sources: () => resolveSources(config),
     codeGraph: workspace.detector,
     codeGraphBackend: workspace.codeGraph,

@@ -337,6 +337,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
 
   let server: Server | undefined;
   let index: IndexStoreHandle | undefined;
+  let documents: WorkspaceRuntime['knowledge'] | undefined;
   let slot: HotApplyComponents<ServiceHandles> | undefined;
   let settings: SettingsService<ServiceHandles> | undefined;
   let llmSettings: LlmSettings | undefined;
@@ -384,6 +385,11 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       safeError(`关闭 answer 失败: ${messageOf(err)}`);
     }
     // 3) index.db
+    try {
+      documents?.close();
+    } catch (err) {
+      safeError(`关闭工作区文档索引失败: ${messageOf(err)}`);
+    }
     try {
       index?.close();
     } catch (err) {
@@ -473,6 +479,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       dataDir: dir,
       log: options.workspaceRuntime?.log ?? info,
     });
+    documents = workspaceRuntime.knowledge;
     const workspaceSettings = createWorkspacesSettings({
       settings: { config: () => settings?.config() ?? config },
       store: workspaceRuntime.store,
@@ -552,6 +559,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       llm: llmSettings,
       sources: sourcesSettings,
       workspaces: workspaceSettings,
+      documents: workspaceRuntime.knowledge,
       openvikingMemory,
       rebuildMonitor,
       logs: diagnostics,

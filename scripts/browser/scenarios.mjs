@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -298,6 +298,72 @@ async function verifyStorageAndDirectLink({ context, url }) {
   await page.close();
 }
 
+async function verifyWorkspaceDocuments({ page, url, sandbox, shot }) {
+  const query = 'BattleRules';
+  function checkout(name, marker) {
+    const root = makeTempDir(name + '-', sandbox);
+    mkdirSync(path.join(root, '.synaptex'));
+    writeFileSync(path.join(root, '.synaptex', 'config.json'), JSON.stringify({
+      version: 1, include: ['*.md'],
+    }));
+    writeFileSync(path.join(root, '规则.md'), [
+      '# ' + query + ' ' + marker, '',
+      '当前规则为 **' + marker + '**。', '',
+      '| 属性 | 值 |', '| --- | --- |', '| 分支 | ' + marker + ' |', '',
+      '```js', 'const branch = "' + marker + '";', '```', '',
+      '<img src="must-not-load.png">', '',
+    ].join('\n'));
+    return root;
+  }
+  const main = checkout('main', 'AmberFox');
+  const release = checkout('release', 'BlueCrane');
+  // 模拟另一位使用者已经激活的工作区，随后通过服务台手动打开尚未注册的目录。
+  const response = await fetch(url + '/api/workspace-docs/search', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-synaptex-request': '1' },
+    body: JSON.stringify({ workspace: release, query }),
+  });
+  assert.equal(response.status, 200, await response.text());
+  await page.bringToFront();
+  await page.goto(url + '/settings#search');
+  await ready(page);
+  const select = page.locator('#service-search-workspace');
+  const option = select.locator('option').filter({ hasText: path.basename(release) });
+  await option.waitFor({ state: 'attached' });
+  await select.selectOption('manual');
+  await page.fill('#service-workspace-path', main);
+  const results = page.locator('#service-search-results');
+  const preview = page.locator('#service-document-body');
+  async function searchAndRead(marker, excluded) {
+    await page.fill('#service-search-query', query);
+    await page.click('#service-search-submit');
+    const hit = results.locator('li').filter({ hasText: marker });
+    await hit.waitFor();
+    assert.ok(!(await results.textContent()).includes(excluded));
+    await hit.locator('.syn-document-link').click();
+    await preview.locator('h1').filter({ hasText: marker }).waitFor();
+    assert.equal(await page.textContent('#service-document-path'), '规则.md');
+    assert.equal(await preview.locator('strong').textContent(), marker);
+    assert.deepEqual(await preview.locator('table th').allTextContents(), ['属性', '值']);
+    assert.deepEqual(await preview.locator('table td').allTextContents(), ['分支', marker]);
+    assert.equal((await preview.locator('pre code').textContent()).trim(), 'const branch = "' + marker + '";');
+    assert.equal(await preview.locator('img').count(), 0);
+    assert.ok(!(await preview.textContent()).includes(excluded));
+  }
+  await searchAndRead('AmberFox', 'BlueCrane');
+  assert.equal(await select.inputValue(), main);
+  await shot(page, 'workspace-document-main');
+  await page.click('#service-document-back');
+  await results.waitFor();
+  await select.selectOption(release);
+  assert.equal(await page.isVisible('#service-document'), false);
+  assert.equal(await results.locator('li').count(), 0);
+  await searchAndRead('BlueCrane', 'AmberFox');
+  await shot(page, 'workspace-document-release');
+  await select.selectOption(main);
+  assert.equal(await preview.textContent(), '');
+  assert.equal(await results.locator('li').count(), 0);
+}
+
 export async function exercise({ context, output, packageDir, sandbox }) {
   const dist = file => import(pathToFileURL(path.join(packageDir, 'dist/src', file)));
   const { defaultConfig } = await dist('config.js');
@@ -330,9 +396,10 @@ export async function exercise({ context, output, packageDir, sandbox }) {
       const body = execFileSync('git', ['show', '8d8dde2:web/console.js'], { cwd: WORKSPACE_ROOT });
       await page.route('**/console.js', route => route.fulfill({ contentType: 'text/javascript', body }), { times: 1 });
     }
-    const args = { page, peer, base, url, service, release, dataDir, shot, writes, context };
+    const args = { page, peer, base, url, service, release, dataDir, shot, writes, context, sandbox };
     const passed = [];
-    for (const scenario of [verifyForms, verifyRebuild, verifyThemes, verifyWorkspaceAndLogs, verifyStorageAndDirectLink]) {
+    for (const scenario of [verifyForms, verifyRebuild, verifyThemes, verifyWorkspaceAndLogs,
+      verifyStorageAndDirectLink, verifyWorkspaceDocuments]) {
       await scenario(args);
       assert.deepEqual(errors, []);
       passed.push(scenario.name);

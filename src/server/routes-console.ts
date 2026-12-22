@@ -22,6 +22,9 @@ import {
   sendApiMethodNotAllowed,
 } from './api-errors.js';
 import { guardWriteRequest, requestOrigin } from './csrf.js';
+import { readJsonObject, parseSearchRequest } from './request.js';
+import { validateWorkspaceInput } from '../workspace/store.js';
+import { markdownPreview } from '../workspace/markdown-preview.js';
 import { buildSettingsOverview, SESSIONS_REASON } from './overview.js';
 import { sendBytes, sendJson } from './respond.js';
 import { readWebAsset, resolveAsset, resolvePage } from './static.js';
@@ -126,6 +129,50 @@ export async function handleConsoleRequest(
   const method = methodOf(req);
 
   try {
+    if (pathname === '/api/workspace-docs' || pathname === '/api/workspace-docs/search'
+      || pathname === '/api/workspace-docs/preview') {
+      const list = pathname === '/api/workspace-docs';
+      if (list ? !isReadMethod(method) : method !== 'POST') {
+        sendApiMethodNotAllowed(res, list ? 'GET' : 'POST');
+        return true;
+      }
+      if (!list && guardWriteRequest(req, res)) return true;
+      const documents = options.console?.documents;
+      if (!documents) {
+        sendApiError(res, 503, 'EUNAVAILABLE', CONSOLE_UNAVAILABLE_MESSAGE);
+        return true;
+      }
+      if (list) {
+        sendJson(res, 200, { workspaces: documents.workspaces() });
+        return true;
+      }
+      const body = await readJsonObject(req);
+      const root = validateWorkspaceInput(body.workspace);
+      if (!root.ok) {
+        sendApiError(res, 400, 'EINVALID', root.message);
+        return true;
+      }
+      const search = pathname.endsWith('/search') ? parseSearchRequest(body) : undefined;
+      try {
+        if (search) {
+          const gateway = await documents.resolve(root.path, options.config.gateway);
+          if (!gateway) sendApiError(res, 400, 'EINVALID', '请先在工作区根目录添加 .synaptex/config.json。');
+          else sendJson(res, 200, await gateway.search(search.query, search.topK));
+        } else if (typeof body.uri !== 'string' || !body.uri ||
+          (body.sectionId !== undefined && (typeof body.sectionId !== 'string' || !body.sectionId))) {
+          sendApiError(res, 400, 'EINVALID', '无效的工作区文档指针。');
+        } else {
+          const doc = await documents.document(root.path, body.uri, body.sectionId);
+          if (!doc) sendApiError(res, 409, 'ECONFLICT', '文档已变更或不在当前工作区，请重新检索。');
+          else sendJson(res, 200, { path: doc.path, nodes: markdownPreview(doc.content) });
+        }
+      } catch (error) {
+        if (error instanceof RangeError) sendApiError(res, 413, 'ETOOLARGE', '文档过大或结构过于复杂，无法预览。');
+        else sendApiError(res, 503, 'EINDEX', '工作区文档索引不可用，请检查 .synaptex/config.json、文档格式和目录权限。');
+      }
+      return true;
+    }
+
     if (pathname === '/api/settings/overview') {
       if (!isReadMethod(method)) {
         sendApiMethodNotAllowed(res, 'GET');

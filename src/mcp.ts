@@ -129,11 +129,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   server.registerTool(
     'synaptex_answer',
     {
-      description: '一站式解答：一次调用完成知识库与工作区代码查证，返回最终答案正文；可选 workspace（项目根绝对路径）进入工作区代码增强流程。',
+      description: '一站式解答，返回最终答案正文。传入 workspace 时，有 .synaptex/config.json 的工作区只查该目录配置的文档，其他工作区走知识库和代码查证流程。',
       inputSchema: {
         query: z.string().describe('要回答的问题'),
         workspace: z.string().optional()
-          .describe('项目根绝对路径；传了才进入工作区代码增强流程（统一走内嵌 DSH 带工具流程）'),
+          .describe('当前检出目录的根绝对路径。配置了文档索引时，首次调用会在根目录的 .synaptex 下建库并监听变化。'),
         topK: z.number().int().min(1).max(50).optional().describe('候选 section 数，默认 15；带 workspace 时为 KB 候选上限'),
         mode: z.enum(['fast', 'deep', 'auto']).optional().describe('答案模式（仅不传 workspace 的旧流程生效）'),
         project: z.string().optional().describe('检索项目；缺省用服务端默认项目（仅不传 workspace 时生效）'),

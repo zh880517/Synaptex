@@ -1,4 +1,4 @@
-import type { AnswerDigest, SearchContext } from '../types.js';
+import type { AnswerDigest, GatewayRunner, SearchContext } from '../types.js';
 import type { AnswerSection } from './distill.js';
 import type { CodeGraphBackend } from '../workspace/codegraph.js';
 import type { CodeGraphDetector } from '../workspace/detect.js';
@@ -15,6 +15,8 @@ export interface WorkspaceDshInput {
   kbEnabled: boolean;
   seeds: readonly AnswerSection[];
   kbContext?: SearchContext;
+  /** 纯文档工作区的独立检索入口。只在当前请求使用。 */
+  documentGateway?: GatewayRunner;
   detector: CodeGraphDetector;
   codeGraphAvailable: boolean;
   codeGraphBackend?: CodeGraphBackend;

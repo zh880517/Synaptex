@@ -1,6 +1,6 @@
 import { state } from './state.js';
-import { describeError, api } from './api.js';
-import { byId, el, clear, formatMs, syncModalOpenClass, request } from './ui.js';
+import { refreshSearchWorkspaces } from './search.js';
+import { byId, el, clear, syncModalOpenClass } from './ui.js';
 import { loadIntegration } from './integration.js';
 import { loadWorkspaces } from './workspaces.js';
 
@@ -172,6 +172,7 @@ function bindSettingsDialog() {
 /** 主区功能视图：概览 / 检索 / 会话。 */
 function showAppView(name) {
   var target = APP_VIEWS.indexOf(name) >= 0 ? name : 'overview';
+  if (target === 'search') void refreshSearchWorkspaces();
   var panels = document.querySelectorAll('[data-app-view-panel]');
   for (var i = 0; i < panels.length; i += 1) {
     panels[i].hidden = panels[i].getAttribute('data-app-view-panel') !== target;
@@ -202,6 +203,7 @@ function syncAppViewFromLocation() {
     return;
   }
   if (APP_VIEWS.indexOf(raw) >= 0) {
+    if (byId('settings-dialog')?.open) closeSettingsDialog();
     showAppView(raw);
     return;
   }
@@ -346,60 +348,4 @@ function bindTopbar() {
   });
 }
 
-function renderServiceSearch(result) {
-  var list = byId('service-search-results');
-  var status = byId('service-search-status');
-  if (!list) return;
-  clear(list);
-  var hits = result && Array.isArray(result.results) ? result.results : [];
-  if (status) {
-    status.textContent = hits.length === 0
-      ? '没有命中。'
-      : '命中 ' + hits.length + ' 条（' + formatMs(result.latencyMs) + '）。';
-  }
-  for (var i = 0; i < hits.length; i += 1) {
-    var hit = hits[i] || {};
-    var li = el('li', 'syn-search-result');
-    li.append(el('h3', null, String(hit.heading || hit.uri || '未命名章节')));
-    if (hit.uri) li.append(el('p', 'syn-hint', String(hit.uri)));
-    if (hit.snippet) li.append(el('p', null, String(hit.snippet)));
-    if (hit.sectionId && hit.indexed !== false) {
-      var link = el('a', null, '查看章节原文');
-      link.href = '/api/section?' + new URLSearchParams({ uri: hit.uri, heading: hit.heading, sectionId: hit.sectionId });
-      link.target = '_blank';
-      li.append(link);
-    }
-    list.append(li);
-  }
-}
-
-async function onServiceSearch(event) {
-  if (event) event.preventDefault();
-  var input = byId('service-search-query');
-  var query = input ? String(input.value || '').trim() : '';
-  var status = byId('service-search-status');
-  var list = byId('service-search-results');
-  if (query === '') {
-    if (status) status.textContent = '请输入查询内容。';
-    return;
-  }
-  if (status) status.textContent = '检索中…';
-  clear(list);
-  await request(async function () {
-    try {
-      var result = await api('POST', '/api/search', { query: query, topK: 5 });
-      renderServiceSearch(result);
-    } catch (err) {
-      if (status) status.textContent = '检索失败：' + describeError(err);
-    }
-  });
-}
-
-function bindSearch() {
-  var searchForm = byId('service-search-form');
-  if (searchForm) {
-    searchForm.addEventListener('submit', function (event) { void onServiceSearch(event); });
-  }
-}
-
-export { bindSettingsTabs, bindSettingsDialog, bindAppShell, bindTopbar, bindSearch };
+export { bindSettingsTabs, bindSettingsDialog, bindAppShell, bindTopbar };

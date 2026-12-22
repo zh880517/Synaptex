@@ -1,7 +1,8 @@
 import { state } from './state.js';
 import { api } from './api.js';
 import { byId, request, clearNotices, clearFieldErrors, bindRefresh } from './ui.js';
-import { bindSettingsTabs, bindSettingsDialog, bindAppShell, bindTopbar, bindSearch } from './shell.js';
+import { bindSettingsTabs, bindSettingsDialog, bindAppShell, bindTopbar } from './shell.js';
+import { bindSearch } from './search.js';
 import { renderAppDetails, bindIntegration } from './integration.js';
 import { renderStatus } from './status.js';
 import { reloadLogs, reloadBackups, bindLogs } from './logs.js';

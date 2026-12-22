@@ -149,6 +149,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
     const kbContext = input.kbContext;
     // CR-11：kbEnabled 仅当确实带本次请求的 kbContext 才生效（无 context 时不注册/不声称 KB 可用）。
     const kbEnabled = input.kbEnabled === true && kbContext !== undefined;
+    if (input.documentGateway && !kbEnabled) throw new Error('文档工作区缺少检索上下文');
     const state = new ToolState(WORKSPACE_BUDGET, { ...WORKSPACE_BUDGET_EXTRAS });
     const maxAnswerChars = normalizeLimit(input.maxAnswerChars ?? this.maxAnswerChars, DEFAULT_MAX_ANSWER_CHARS);
     const externalTimeoutMs = typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
@@ -168,12 +169,14 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
         toolTimeoutMs: this.workspaceToolTimeoutMs,
         workspace: {
           workspace: input.workspace, kbEnabled, kbContext, detector: input.detector,
+          documentGateway: input.documentGateway,
           codeGraphAvailable: input.codeGraphAvailable === true, codeGraphBackend: input.codeGraphBackend,
           grepBackend: input.grepBackend, deadlineMs,
         },
       }),
       prompt: buildWorkspacePrompt({
         query: input.query, seeds, kbEnabled, kbContext,
+        documentsOnly: !!input.documentGateway,
         codegraphAvailable: input.codeGraphAvailable === true, maxAnswerChars,
         sectionTextLimit: this.sectionTextLimit, promptCharLimit: this.promptCharLimit,
       }),

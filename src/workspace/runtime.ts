@@ -4,6 +4,7 @@
  * 构造期零 IO：不读 workspaces.json、不探测 CLI。
  */
 import path from 'node:path';
+import { WorkspaceKnowledge } from './knowledge.js';
 import type { FileOps, TimerApi } from '../settings/types.js';
 import { createCodeGraphBackend, type CodeGraphBackend } from './codegraph.js';
 import {
@@ -16,6 +17,7 @@ import { createGrepBackend, type GrepBackend } from './grep.js';
 import { WORKSPACES_FILE_NAME, WorkspacesStore } from './store.js';
 
 export interface WorkspaceRuntime {
+  knowledge: WorkspaceKnowledge;
   store: WorkspacesStore;
   detector: CodeGraphDetector;
   codeGraph: CodeGraphBackend;
@@ -23,6 +25,7 @@ export interface WorkspaceRuntime {
 }
 
 export interface WorkspaceRuntimeOptions {
+  knowledge?: WorkspaceKnowledge;
   dataDir: string;
   log?: (line: string) => void;
   env?: Readonly<Record<string, string | undefined>>;
@@ -77,5 +80,6 @@ export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): Worksp
     ...(options.log === undefined ? {} : { log: options.log }),
   });
 
-  return { store, detector, codeGraph, grep };
+  const knowledge = options.knowledge ?? new WorkspaceKnowledge({ log: options.log });
+  return { store, detector, codeGraph, grep, knowledge };
 }

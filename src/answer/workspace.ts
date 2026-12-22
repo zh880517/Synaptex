@@ -33,6 +33,7 @@ export interface WorkspaceAnswerServiceDeps {
   gateway: GatewayRunner;
   sections: SectionStore | undefined;
   workspaces: WorkspacesStore;
+  documents?: (root: string) => Promise<GatewayRunner | undefined>;
   /** 当前 source 列表（`resolveSources(config)`；只判存在性，不判 enabled）。 */
   sources: () => readonly KbSourceConfig[];
   codeGraph: CodeGraphDetector;
@@ -79,20 +80,29 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     const workspace = validated.path;
     const elapsed = (): number => Math.max(0, this.now() - started);
 
-    // 1) 组映射（路径最长前缀；源已删除/未知 → 未映射 + 日志警告）。
+    // 配置存在时只用该工作区的独立库。失败不能悄悄退回全局或其它分支。
+    let documentGateway: GatewayRunner | undefined;
+    if (this.deps.documents) {
+      try {
+        documentGateway = await withWorkspaceTimeout(
+          this.deps.documents(workspace), remaining(), '工作区正在建立索引，请稍后重试',
+        );
+      } catch (error) {
+        throw new WorkspaceInputError('工作区文档索引不可用：' + errorMessage(error));
+      }
+    }
+    const gateway = documentGateway ?? this.deps.gateway;
     let entry: WorkspaceEntry | undefined;
     try {
-      const sources = this.deps.sources();
-      entry = this.deps.workspaces.resolve(workspace, sources);
+      if (!documentGateway) entry = this.deps.workspaces.resolve(workspace, this.deps.sources());
     } catch (error) {
       this.log(`[workspace] resolve mapping failed for ${workspace}: ${errorMessage(error)}`);
       entry = undefined;
     }
-    const kbEntry = entry;
-    const kbEnabled = kbEntry !== undefined;
-    const kbContext: SearchContext | undefined = kbEnabled
-      ? requestContext({ workspaceScope: { sourceIds: [kbEntry.group], includeGlobal: true }, federation: false })
-      : undefined;
+    const kbContext = documentGateway ? requestContext({ federation: false })
+      : entry ? requestContext({ workspaceScope: { sourceIds: [entry.group], includeGlobal: true }, federation: false })
+        : undefined;
+    const kbEnabled = kbContext !== undefined;
 
     // 2) 有组时 KB 检索一次；空/低分/degraded/partial 都不提前弃权。
     let results: SearchHit[] = [];
@@ -108,7 +118,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
           ? Math.min(50, Math.floor(input.topK))
           : (this.deps.topKDefault ?? DEFAULT_ANSWER.candidateTopK);
         const response = await withWorkspaceTimeout(
-          this.deps.gateway.search(query, topK, kbContext),
+          gateway.search(query, topK, kbContext),
           remaining(),
           'workspace kb search timeout',
         );
@@ -117,7 +127,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
         partial = response.partial === true;
         sourcesField = response.sources;
         kbError = response.error;
-        seeds = this.collectSeeds(results, kbContext);
+        seeds = this.collectSeeds(results, kbContext, documentGateway);
       } catch (error) {
         degraded = true;
         kbError = errorMessage(error).slice(0, 300);
@@ -147,24 +157,26 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
 
     // 4) CodeGraph 状态/新鲜度检查（每次请求一次；必要时 sync；失败清缓存）。
     let available = false;
-    try {
-      const budget = Math.max(1, remaining());
-      const status = typeof this.deps.codeGraph.ensureFresh === 'function'
-        ? await withWorkspaceTimeout(
-          this.deps.codeGraph.ensureFresh(workspace, budget),
-          budget,
-          'codegraph check timeout',
-        )
-        : await withWorkspaceTimeout(
-          this.deps.codeGraph.detect(workspace),
-          budget,
-          'codegraph detect timeout',
-        );
-      available = status.available === true;
-    } catch (error) {
-      this.log(`[workspace] codegraph check failed for ${workspace}: ${errorMessage(error)}`);
-      available = false;
-      if (error instanceof WorkspaceDeadlineError) deadlineExceeded = true;
+    if (!documentGateway) {
+      try {
+        const budget = Math.max(1, remaining());
+        const status = typeof this.deps.codeGraph.ensureFresh === 'function'
+          ? await withWorkspaceTimeout(
+            this.deps.codeGraph.ensureFresh(workspace, budget),
+            budget,
+            'codegraph check timeout',
+          )
+          : await withWorkspaceTimeout(
+            this.deps.codeGraph.detect(workspace),
+            budget,
+            'codegraph detect timeout',
+          );
+        available = status.available === true;
+      } catch (error) {
+        this.log(`[workspace] codegraph check failed for ${workspace}: ${errorMessage(error)}`);
+        available = false;
+        if (error instanceof WorkspaceDeadlineError) deadlineExceeded = true;
+      }
     }
     if (deadlineExceeded || remaining() <= 0) {
       this.log(`[workspace] deadline exceeded after CodeGraph check for ${workspace}; fallback KB results=${results.length}`);
@@ -179,6 +191,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
           query,
           workspace,
           kbEnabled,
+          ...(documentGateway ? { documentGateway } : {}),
           seeds,
           ...(kbContext === undefined ? {} : { kbContext }),
           detector: this.deps.codeGraph,
@@ -210,8 +223,8 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     return fallback();
   }
 
-  private collectSeeds(results: readonly SearchHit[], context?: SearchContext): AnswerSection[] {
-    const store = this.deps.gateway.sectionsFor?.(context) ?? this.deps.sections;
+  private collectSeeds(results: readonly SearchHit[], context?: SearchContext, local?: GatewayRunner): AnswerSection[] {
+    const store = local ? local.sectionsFor?.(context) : this.deps.gateway.sectionsFor?.(context) ?? this.deps.sections;
     const seeds: AnswerSection[] = [];
     for (const result of results) {
       const section = store && lookup(store, result.uri, pointer(result));

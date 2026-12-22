@@ -54,6 +54,7 @@
     "@deepseek-ai/dsh-mcp-client": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "markdown-it": "^15.2.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

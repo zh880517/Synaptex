@@ -86,15 +86,35 @@
     <div id="search" class="syn-view" data-app-view-panel="search" role="region" aria-labelledby="search-title" hidden>
       <div class="syn-panel">
         <h2 id="search-title">检索</h2>
-        <p class="syn-hint">快速检索当前知识库；需要完整结果与展开操作时，打开独立检索页。</p>
         <form id="service-search-form" class="syn-search-form">
+          <div class="syn-search-scope">
+            <label for="service-search-workspace">工作区</label>
+            <select id="service-search-workspace">
+              <option value="">全局知识库</option>
+              <option value="manual">输入其他工作区路径…</option>
+            </select>
+            <button type="button" class="syn-btn syn-btn-ghost" id="service-workspace-refresh">刷新列表</button>
+          </div>
+          <p class="syn-hint" id="service-workspace-info" role="status" hidden></p>
+          <div class="syn-search-manual" id="service-workspace-manual" hidden>
+            <label for="service-workspace-path">工作区根目录</label>
+            <input id="service-workspace-path" type="text" autocomplete="off" spellcheck="false" placeholder="请输入本机绝对路径" aria-describedby="service-workspace-help" disabled />
+            <p class="syn-hint" id="service-workspace-help">仅检索已配置 .synaptex/config.json 的工作区。首次检索会建立索引并启动监听。</p>
+          </div>
           <label class="syn-visually-hidden" for="service-search-query">查询</label>
           <input id="service-search-query" type="search" placeholder="输入问题或关键词" required />
           <button type="submit" id="service-search-submit" class="syn-btn">检索</button>
-          <a class="syn-btn syn-btn-ghost" href="/">打开完整检索页</a>
+          <a class="syn-btn syn-btn-ghost" id="service-search-global" href="/">打开完整检索页</a>
         </form>
-        <p id="service-search-status" class="syn-hint">输入关键词开始检索。</p>
+        <p id="service-search-status" class="syn-hint" role="status">输入关键词开始检索。</p>
         <ul id="service-search-results" class="syn-search-results"></ul>
+        <div id="service-document" hidden>
+          <div class="syn-document-head">
+            <button type="button" id="service-document-back" class="syn-btn syn-btn-ghost">← 返回结果</button>
+            <strong id="service-document-path"></strong>
+          </div>
+          <article id="service-document-body" class="syn-document-body" aria-labelledby="service-document-path"></article>
+        </div>
       </div>
     </div>
 
@@ -312,6 +332,7 @@
   <!-- 区块 4：工作区 → 知识库组映射 -->
   <section id="workspaces" class="syn-panel" role="tabpanel" aria-labelledby="tab-workspaces" data-tabpanel="workspaces" hidden>
     <h2>工作区</h2>
+    <p class="syn-hint">根目录有 <code>.synaptex/config.json</code> 时，首次传入该工作区就会建立独立索引并监听文档变化。此时只查配置选中的文档，下面的映射不生效。</p>
     <p class="syn-hint">
       把工作区项目根绝对路径映射到一个知识库组（source id）。组命中时 KB 范围 = 该 source + 启用的 global source；未命中不查 KB。
       按路径段最长前缀匹配（前缀重叠取最长）。
@@ -465,7 +486,7 @@
     <table class="syn-table">
       <thead><tr><th>工具</th><th>用途</th></tr></thead>
       <tbody>
-        <tr><td><code>synaptex_answer</code></td><td>一站式解答：一次调用返回最终答案正文；可选 <code>workspace</code>（项目根绝对路径）进入工作区代码增强流程</td></tr>
+        <tr><td><code>synaptex_answer</code></td><td>一站式解答。可传 <code>workspace</code>（项目根绝对路径）使用独立文档索引或工作区代码增强流程。</td></tr>
       </tbody>
     </table>
 

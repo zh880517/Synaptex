@@ -360,6 +360,7 @@ async function commandMcp(): Promise<number> {
       gateway: bareGateway,
       sections: store,
       workspaces: workspaceRuntime.store,
+      documents: root => workspaceRuntime.knowledge.resolve(root, config.gateway),
       sources: () => resolveSources(config),
       codeGraph: workspaceRuntime.detector,
       codeGraphBackend: workspaceRuntime.codeGraph,
@@ -385,6 +386,7 @@ async function commandMcp(): Promise<number> {
         closing = true;
         void (async () => {
           try { await server?.close(); } catch { /* ignore */ }
+          try { workspaceRuntime.knowledge.close(); } catch { /* ignore */ }
           try { store.close(); } catch { /* ignore */ }
           await closeMemoryTools(memoryTools);
           try { await answer?.dispose(); } catch { /* ignore */ }
@@ -396,6 +398,7 @@ async function commandMcp(): Promise<number> {
     });
   } catch (error) {
     console.error(`MCP 启动失败: ${errorMessage(error)}`);
+    workspaceRuntime.knowledge.close();
     store.close();
     await closeMemoryTools(memoryTools);
     if (answer) await answer.dispose();

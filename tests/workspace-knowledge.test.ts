@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { defaultConfig } from '../src/config.js';
+import { embedLocal } from '../src/kb/embedded-retrieval.js';
+import { startService } from '../src/service/index.js';
+import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
+import { WorkspaceKnowledge } from '../src/workspace/knowledge.js';
+import { WorkspaceAnswerService } from '../src/answer/workspace.js';
+import { createWorkspaceRuntime } from '../src/workspace/runtime.js';
+import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+
+const gateway = defaultConfig().gateway;
+const offline = async () => { throw new Error('offline'); };
+
+function fixture(t: TestContext, options: ConstructorParameters<typeof WorkspaceKnowledge>[0] = {}) {
+  const dir = makeTempDir('workspace-docs-');
+  const knowledge = new WorkspaceKnowledge({ embed: offline, ...options });
+  t.after(() => {
+    knowledge.close();
+    cleanupTempDir(dir);
+  });
+  function checkout(name: string) {
+    const root = path.join(dir, name);
+    const docs = path.join(root, 'docs');
+    const config = path.join(root, '.synaptex', 'config.json');
+    const db = path.join(root, '.synaptex', 'index.db');
+    const file = path.join(docs, 'battle.md');
+    mkdirSync(docs, { recursive: true });
+    const enable = (include = ['docs/**/*.md']) => {
+      mkdirSync(path.dirname(config), { recursive: true });
+      writeFileSync(config, JSON.stringify({ version: 1, include }));
+    };
+    const write = (text: string) => writeFileSync(file, '# DamageFormula\n' + text);
+    const read = (sql = 'SELECT uri,content FROM documents ORDER BY uri') => {
+      const connection = new DatabaseSync(db, { readOnly: true });
+      try { return JSON.stringify(connection.prepare(sql).all()); }
+      finally { connection.close(); }
+    };
+    return { root, docs, config, db, file, write, read, enable };
+  }
+  return { dir, knowledge, checkout };
+}
+
+async function until(check: () => boolean, reason: string, timeoutMs = 8000) {
+  const end = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= end) assert.fail(reason);
+    await delay(35);
+  }
+}
+
+if (process.env.SYNAPTEX_TEST_OLLAMA === '1') {
+  test('本机 BGE-M3 实测：首次建库、热更新一个章节、混合检索', async t => {
+    const batches: number[] = [];
+    const { checkout, knowledge } = fixture(t, { embed: (inputs, signal) => {
+      batches.push(inputs.length);
+      return embedLocal(inputs, signal);
+    } });
+    const w = checkout('ollama');
+    w.enable();
+    w.write('## 伤害\n暴击倍率是两倍。\n## 护盾\n护盾在生命值之前消耗。');
+    const start = performance.now();
+    const kb = await knowledge.resolve(w.root, gateway);
+    const fulltext = performance.now();
+    const ready = () => w.read('SELECT count(*) AS n FROM embedded_parts WHERE vector IS NULL') === '[{"n":0}]';
+    await until(ready, '首次嵌入超时', 45_000);
+    const initial = performance.now();
+    assert.ok(kb);
+    assert.equal(batches.length, 1);
+    const before = performance.now();
+    w.write('## 伤害\n暴击倍率是三倍。\n## 护盾\n护盾在生命值之前消耗。');
+    await until(() => w.read().includes('三倍'), '全文未更新');
+    const updated = performance.now();
+    await until(ready, '未补齐向量', 35_000);
+    const embedded = performance.now();
+    const result = await kb.search('暴击伤害倍率是多少');
+    assert.equal(result.embeddedRetrieval?.[0]?.mode, 'hybrid');
+    assert.match(JSON.stringify(result.results[0]), /三倍/);
+    assert.deepEqual(batches.slice(1), [1]);
+    t.diagnostic(JSON.stringify({ batches, initialFtsMs: fulltext - start, initialHybridMs: initial - start,
+      updateFtsMs: updated - before, updateHybridMs: embedded - before, searchMs: result.latencyMs }));
+  });
+}
+
+test('真实 HTTP MCP：并发激活两份检出，同路径同标题互不串库；无配置无副作用，配置错误不回退', async t => {
+  let batches = 0;
+  const { dir, checkout, knowledge } = fixture(t, { embed: async () => { batches++; return offline(); } });
+  const a = checkout('main'), b = checkout('release'), c = checkout('legacy');
+  a.enable(); b.enable();
+  a.write('mainAlpha'); b.write('releaseBeta'); c.write('legacyGamma');
+  const config = defaultConfig();
+  const service = await startService({
+    dataDir: path.join(dir, 'service'), config, port: 0, lockFile: null,
+    secretStore: createMemorySecretStore(), createAnswer: () => undefined,
+    workspaceRuntime: { knowledge }, info: () => {}, error: () => {},
+  });
+  const client = new Client({ name: 'workspace-e2e', version: '1' });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + service.port + '/mcp')));
+    const ask = async (workspace: string) => client.callTool({
+      name: 'synaptex_answer', arguments: { query: 'DamageFormula', workspace },
+    });
+    const results = await Promise.all([ask(a.root), ask(b.root), ask(a.root), ask(c.root)]);
+    for (const i of [0, 2]) {
+      assert.match(JSON.stringify(results[i]), /mainAlpha/);
+      assert.doesNotMatch(JSON.stringify(results[i]), /releaseBeta/);
+    }
+    assert.match(JSON.stringify(results[1]), /releaseBeta/);
+    assert.doesNotMatch(JSON.stringify(results[1]), /mainAlpha/);
+    assert.doesNotMatch(JSON.stringify(results[3]), /legacyGamma|mainAlpha|releaseBeta/);
+    assert.equal(existsSync(path.dirname(c.db)), false);
+    assert.equal(batches, 2);
+    assert.match(a.read(), /mainAlpha/);
+    assert.match(b.read(), /releaseBeta/);
+    assert.equal(existsSync(path.join(service.dataDir, 'index.db')), false);
+    writeFileSync(a.config, '{');
+    const invalid = await ask(a.root);
+    assert.equal(invalid.isError, true);
+    assert.match(JSON.stringify(invalid), /config.json/);
+  } finally {
+    await client.close();
+    await service.close();
+  }
+  await assert.rejects(knowledge.resolve(b.root, gateway), /已关闭/);
+});
+
+test('服务台工作区搜索与预览：拒绝跨库和过期指针，预览只返回结构和文本', async t => {
+  const { dir, checkout, knowledge } = fixture(t);
+  const a = checkout('main'), b = checkout('release'), c = checkout('unconfigured');
+  a.enable(); b.enable();
+  a.write('**mainAlpha**\n\n## Other\n完整内容');
+  b.write('releaseBeta');
+  const service = await startService({
+    dataDir: path.join(dir, 'service'), config: defaultConfig(), port: 0, lockFile: null,
+    secretStore: createMemorySecretStore(), createAnswer: () => undefined,
+    workspaceRuntime: { knowledge }, info: () => {}, error: () => {},
+  });
+  const api = 'http://127.0.0.1:' + service.port + '/api/workspace-docs';
+  const post = (endpoint: string, workspace: string, body: object) => fetch(api + '/' + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-synaptex-request': '1' },
+    body: JSON.stringify({ workspace, ...body }),
+  });
+  try {
+    const query = { query: 'DamageFormula' };
+    assert.deepEqual(await (await fetch(api)).json(), { workspaces: [] });
+    assert.equal((await fetch(api + '/search', { method: 'POST' })).status, 403);
+    assert.equal((await post('search', c.root, query)).status, 400);
+    assert.equal(existsSync(path.dirname(c.db)), false);
+    const result = await (await post('search', a.root, query)).json() as { results: { uri: string; sectionId: string }[] };
+    const hit = result.results[0]!;
+    assert.ok(hit.sectionId);
+    assert.deepEqual(await (await fetch(api)).json(), { workspaces: [a.root] });
+    const preview = await (await post('preview', a.root, hit)).json() as { path: string; nodes: unknown[] };
+    assert.deepEqual(Object.keys(preview).sort(), ['nodes', 'path']);
+    assert.equal(preview.path, 'docs/battle.md');
+    assert.match(JSON.stringify(preview.nodes), /strong.*mainAlpha.*完整内容/);
+    assert.equal((await post('preview', b.root, hit)).status, 409);
+    assert.equal((await post('preview', a.root, { uri: 'markdown://workspace/../README.md' })).status, 409);
+    a.write('changed');
+    await until(() => a.read().includes('changed'), '文档未更新');
+    assert.equal((await post('preview', a.root, hit)).status, 409);
+    renameSync(a.config, a.config + '.disabled');
+    assert.deepEqual(await (await fetch(api)).json(), { workspaces: [b.root] });
+    assert.equal((await post('preview', a.root, hit)).status, 409);
+  } finally { await service.close(); }
+});
+
+test('真实监听：保存、目录变动、移除、配置切换都无需新请求', async t => {
+  const { checkout, knowledge } = fixture(t);
+  const w = checkout('live');
+  w.enable();
+  w.write('original');
+  await knowledge.resolve(w.root, gateway);
+  w.write('revision');
+  await until(() => w.read().includes('revision'), '编辑未同步');
+  const extra = path.join(w.docs, 'new');
+  mkdirSync(extra);
+  writeFileSync(path.join(extra, 'feature.md'), '# Feature\nextraChapter');
+  await until(() => w.read().includes('extraChapter'), '新增目录未同步');
+  renameSync(w.file, path.join(w.root, 'old.txt'));
+  await until(() => !w.read().includes('revision'), '移出未同步');
+  renameSync(extra, path.join(w.root, 'archive'));
+  await until(() => w.read() === '[]', '目录移动未同步');
+  w.enable(['archive/**/*.md']);
+  await until(() => w.read().includes('extraChapter'), '配置范围变更未同步');
+  renameSync(w.config, w.config + '.disabled');
+  await delay(450);
+  writeFileSync(path.join(w.root, 'archive', 'feature.md'), '# AfterDisable');
+  await delay(400);
+  assert.doesNotMatch(w.read(), /AfterDisable/);
+  assert.equal(await knowledge.resolve(w.root, gateway), undefined);
+});
+
+test('同一目录替换分支和离线等长等时间戳变更可恢复；空闲后停止监听', async t => {
+  const { checkout, knowledge } = fixture(t, { idleMs: 800 });
+  const w = checkout('switch');
+  w.enable();
+  const stamp = new Date(1_700_000_000_000);
+  w.write('branchOne');
+  utimesSync(w.file, stamp, stamp);
+  await knowledge.resolve(w.root, gateway);
+  renameSync(w.docs, path.join(w.root, 'previous'));
+  mkdirSync(w.docs);
+  w.write('branchTwo');
+  utimesSync(w.file, stamp, stamp);
+  await until(() => w.read().includes('branchTwo'), '新分支未同步');
+  await delay(950);
+  w.write('branchTri');
+  utimesSync(w.file, stamp, stamp);
+  await delay(350);
+  assert.match(w.read(), /branchTwo/);
+  await knowledge.resolve(w.root, gateway);
+  assert.match(w.read(), /branchTri/);
+  knowledge.close();
+  w.write('branchEnd');
+  utimesSync(w.file, stamp, stamp);
+  const restarted = new WorkspaceKnowledge({ embed: offline });
+  try {
+    await restarted.resolve(w.root, gateway);
+    assert.match(w.read(), /branchEnd/);
+  } finally { restarted.close(); }
+});
+
+test('向量后台重试，推理未完成时全文可用，关闭取消模型请求', async t => {
+  let calls = 0;
+  let running: AbortSignal | undefined;
+  const { checkout, knowledge } = fixture(t, {
+    retryMs: 100,
+    embed: async (inputs, signal) => {
+      calls++;
+      if (calls === 1) return offline();
+      if (calls === 2) return inputs.map(() => new Float32Array(1024).fill(1 / 32));
+      running = signal;
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  const w = checkout('retry');
+  w.enable();
+  w.write('initial');
+  const first = await knowledge.resolve(w.root, gateway);
+  assert.ok(first);
+  assert.match(JSON.stringify((await first.search('DamageFormula')).results), /initial/);
+  await until(() => w.read('SELECT count(vector) AS n FROM embedded_parts') === '[{"n":1}]', '没有补齐向量');
+  w.write('replacement');
+  await until(() => !!running, '未启动推理');
+  assert.match(JSON.stringify((await first.search('DamageFormula')).results), /replacement/);
+  knowledge.close();
+  assert.ok(running?.aborted);
+});
+
+test('文档工作区跳过组映射、全局检索和代码检查，DSH 获得当前库章节', async t => {
+  const { dir, checkout, knowledge } = fixture(t);
+  const w = checkout('docs');
+  w.enable(); w.write('workspaceEvidence');
+  const runtime = createWorkspaceRuntime({ dataDir: dir, knowledge });
+  let unexpected = 0;
+  const runner = new WorkspaceAnswerService({
+    gateway: { async search() { unexpected++; throw new Error('global'); } },
+    sources() { unexpected++; return []; }, sections: undefined, workspaces: runtime.store,
+    documents: root => knowledge.resolve(root, gateway),
+    codeGraph: { ...runtime.detector, invalidate() {}, async detect() { unexpected++; return { available: false, checkedAt: 0 }; } },
+    dsh: { async answerWorkspace(input) {
+      assert.ok(input.documentGateway);
+      assert.match(JSON.stringify(input.seeds), /workspaceEvidence/);
+      return 'docs/battle.md#DamageFormula';
+    } },
+  });
+  const result = await runner.answerWorkspace({ workspace: w.root, query: 'DamageFormula' });
+  assert.equal(result.text, 'docs/battle.md#DamageFormula');
+  assert.equal(unexpected, 0);
+});
