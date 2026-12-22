@@ -38,6 +38,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 
 安装和更新在健康检查后将暂存目录原子改名为目标。若 Windows 仍短暂占用文件，最多重试四次，合计等待一秒。目标已存在时立即停止，避免嵌套安装或覆盖。持续报错时请检查目录权限和文件占用，再查阅安装日志。
 
+安装器使用同目录的临时 ASCII 文件名写入快捷方式，再以 Unicode 路径放到固定位置。非中文系统仍使用 `Synaptex 托盘.lnk`。状态和卸载按实际目标与参数核对归属，同名的其他快捷方式不会被接管。
+
 安装后的布局：
 
 ```text

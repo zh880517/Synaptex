@@ -4,7 +4,7 @@
   Synaptex 本地部署/更新工具的共享函数（Windows PowerShell 5.1 兼容）。
 
 .DESCRIPTION
-  只被 deploy\*.ps1 点源（dot-source）加载；测试也可点源后直接调用纯函数。
+  由 deploy\*.ps1 和 tray-host\install.ps1 点源（dot-source）加载，测试也可直接调用函数。
   不在这里执行安装/更新动作，也不在加载期写任何文件。
 
   约定：
@@ -634,6 +634,23 @@ function Get-SynaptexShortcutDetails {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$ShortcutPath)
 
+    # WScript.Shell 按系统代码页处理 .lnk 文件名。非 ASCII 时用 Shell 的 Unicode 接口只读打开。
+    if ($ShortcutPath -match '[^\x00-\x7F]') {
+        $desktop = New-Object -ComObject Shell.Application
+        try {
+            $folder = $desktop.NameSpace([IO.Path]::GetDirectoryName($ShortcutPath))
+            $item = $folder.ParseName([IO.Path]::GetFileName($ShortcutPath))
+            $link = $item.GetLink
+            return [pscustomobject]@{
+                TargetPath = [string]$link.Path
+                Arguments = [string]$link.Arguments
+                WorkingDirectory = [string]$link.WorkingDirectory
+            }
+        } finally {
+            try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($desktop) } catch { }
+        }
+    }
+
     $shell = New-Object -ComObject WScript.Shell
     try {
         $shortcut = $shell.CreateShortcut($ShortcutPath)
@@ -686,23 +703,35 @@ function New-SynaptexShortcut {
     }
     $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
     if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw ('找不到 wscript.exe：' + $wscript) }
-    if (Test-Path -LiteralPath $ShortcutPath) {
+    $existing = Test-Path -LiteralPath $ShortcutPath
+    if ($existing) {
         if (-not (Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $vbsFull)) {
             throw ('已有同名快捷方式但不指向本安装（拒绝覆盖）：' + $ShortcutPath)
         }
     }
     $parent = [System.IO.Path]::GetDirectoryName($ShortcutPath)
     [void][System.IO.Directory]::CreateDirectory($parent)
+    # COM 只写 ASCII 文件名，再用 Unicode 文件 API 移到约定的固定路径。
+    $pending = Join-Path $parent ('.synaptex-' + [guid]::NewGuid().ToString('N') + '.lnk')
     $shell = New-Object -ComObject WScript.Shell
     try {
-        $shortcut = $shell.CreateShortcut($ShortcutPath)
+        $shortcut = $shell.CreateShortcut($pending)
         $shortcut.TargetPath = $wscript
         $shortcut.Arguments = '"' + $vbsFull + '"'
         $shortcut.WorkingDirectory = [System.IO.Path]::GetFullPath($WorkingDirectory)
         $shortcut.Description = $Description
         $shortcut.IconLocation = $wscript + ',0'
         [void]$shortcut.Save()
+        if ($existing) {
+            if (-not (Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $vbsFull)) {
+                throw ('快捷方式归属已改变：' + $ShortcutPath)
+            }
+            [IO.File]::Replace($pending, $ShortcutPath, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($pending, $ShortcutPath)
+        }
     } finally {
+        if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) }
         try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { }
     }
 }

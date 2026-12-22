@@ -74,6 +74,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -D
 ```
 
 * 快捷方式固定名 `Synaptex 托盘.lnk`，目标 `wscript.exe`、参数为**本仓库** `tray-host\synaptex-tray.vbs` 的绝对路径、工作目录为仓库根。
+* 自启脚本与安装器共用 `deploy/deploy-common.ps1` 中的读写函数，运行时请保留原目录布局。中文文件名在非中文系统通过 Unicode 路径处理；已有快捷方式仅在归属相同时允许替换。
 * `-Disable` 的删除是**严格三条件**：打印绝对路径 → 断言父目录是当前用户启动文件夹 → 用 COM 读回 `.lnk` 目标确认指向本仓库 vbs；任一不符**拒绝删除**并以退出码 1 结束（不会误删其它快捷方式）。
 * `-StartupDir <path>` 仅供测试/排障注入（把「当前用户启动文件夹」换成指定目录），日常使用不要传。
 

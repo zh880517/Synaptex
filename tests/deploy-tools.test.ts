@@ -44,7 +44,7 @@ function runPsDriver(shell: Shell, content: string, env: NodeJS.ProcessEnv = pro
   const dir = makeTempDir('deploy-tools-driver-');
   try {
     const driver = path.join(dir, 'driver.ps1');
-    writeFileSync(driver, content, 'utf8');
+    writeFileSync(driver, '\uFEFF[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n' + content, 'utf8');
     const run = spawnSync(
       shell.cmd,
       [...shell.args, '-ExecutionPolicy', 'Bypass', '-File', driver],
@@ -64,6 +64,27 @@ function parseJsonOutput<T>(run: { status: number | null; stdout: string; stderr
 }
 
 const shell = findPowerShell();
+
+it('非本地代码页的快捷方式文件名可保存、读回并验证归属', (t) => {
+  if (!shell || process.platform !== 'win32') return t.skip('Windows');
+  const base = makeTempDir('shortcut-unicode-');
+  try {
+    const vbs = path.join(base, 'entry.vbs');
+    writeFileSync(vbs, 'WScript.Quit 0\n');
+    const link = path.join(base, 'Synaptex 托盘 🧪.lnk');
+    const result = runPsDriver(shell, `
+$ErrorActionPreference = 'Stop'
+. ${psQuote(COMMON)}
+$shortcut = ${psQuote(link)}
+$launcher = ${psQuote(vbs)}
+New-SynaptexShortcut -ShortcutPath $shortcut -VbsPath $launcher -WorkingDirectory ${psQuote(base)} -Description 'test'
+New-SynaptexShortcut -ShortcutPath $shortcut -VbsPath $launcher -WorkingDirectory ${psQuote(base)} -Description 'second'
+@{owned=(Test-SynaptexShortcutOwned -ShortcutPath $shortcut -VbsPath $launcher)} | ConvertTo-Json -Compress
+`);
+    assert.deepEqual(parseJsonOutput(result), { owned: true });
+    assert.equal(existsSync(link), true);
+  } finally { cleanupTempDir(base); }
+});
 
 it('Windows 暂存目录遇短时文件锁可重试，已有目标不能覆盖或嵌套', (t) => {
   if (!shell || process.platform !== 'win32') return t.skip('Windows');

@@ -321,9 +321,11 @@ $script:Result.install.disableAgain = (Invoke-InstallMain -Disable -StartupDir $
 
 $shell = New-Object -ComObject WScript.Shell
 try {
-    $foreign = $shell.CreateShortcut($lnk)
+    $foreignPath = Join-Path $startupDir 'foreign.lnk'
+    $foreign = $shell.CreateShortcut($foreignPath)
     $foreign.TargetPath = 'C:\Windows\System32\notepad.exe'
     $foreign.Save()
+    [IO.File]::Move($foreignPath, $lnk)
 } finally {
     try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { }
 }
@@ -558,8 +560,11 @@ describe('T8 独立验收：常量 / 状态 / 日志 / 文档（静态）', () =
     const install = readText(INSTALL_PS1);
     assert.match(install, /GetFolderPath\('Startup'\)/, '默认必须用当前用户 Startup');
     assert.match(install, /\$StartupDir/, '必须支持 -StartupDir 注入');
-    assert.match(install, /WScript\.Shell/);
-    assert.match(install, /CreateShortcut/);
+    assert.match(install, /deploy\\deploy-common\.ps1/);
+    assert.match(install, /New-SynaptexShortcut -ShortcutPath/);
+    const common = readText(path.join(WORKSPACE_ROOT, 'deploy', 'deploy-common.ps1'));
+    assert.match(common, /WScript\.Shell/);
+    assert.match(common, /CreateShortcut/);
     assert.match(install, /wscript\.exe/i, '快捷方式目标必须是 wscript.exe');
     assert.match(install, /Test-ShortcutOwned/);
     // 三条件顺序：打印绝对路径 → 父目录断言 → 目标断言 → 删除。

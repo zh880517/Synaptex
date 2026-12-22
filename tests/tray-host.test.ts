@@ -187,8 +187,10 @@ describe('T8 托盘宿主契约（静态 + 解析）', () => {
 
   it('install.ps1：三条件删除守卫 + -StartupDir + 零注册表', () => {
     assert.match(installPs1, /GetFolderPath\('Startup'\)/);
-    assert.match(installPs1, /WScript\.Shell/);
-    assert.match(installPs1, /CreateShortcut/);
+    assert.match(installPs1, /New-SynaptexShortcut -ShortcutPath/);
+    const shared = readFileSync(path.join(WORKSPACE_ROOT, 'deploy', 'deploy-common.ps1'), 'utf8');
+    assert.match(shared, /WScript\.Shell/);
+    assert.match(shared, /CreateShortcut/);
     assert.match(installPs1, /Test-ShortcutOwned/);
     assert.match(installPs1, /\$StartupDir/);
     assert.match(installPs1, /拒绝删除/);

@@ -35,6 +35,7 @@ $script:ShortcutName = 'Synaptex 托盘.lnk'
 $script:VbsRel = 'synaptex-tray.vbs'
 $script:ScriptDir = $PSScriptRoot
 $script:RepoRoot = Split-Path -Parent $script:ScriptDir
+. (Join-Path $script:RepoRoot 'deploy\deploy-common.ps1')
 $script:VbsPath = Join-Path $script:ScriptDir $script:VbsRel
 $script:WscriptPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
 
@@ -76,17 +77,7 @@ function Get-ShortcutDetails {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Path)
 
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $shortcut = $shell.CreateShortcut($Path)
-        return [pscustomobject]@{
-            TargetPath = [string]$shortcut.TargetPath
-            Arguments = [string]$shortcut.Arguments
-            WorkingDirectory = [string]$shortcut.WorkingDirectory
-        }
-    } finally {
-        try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { }
-    }
+    return Get-SynaptexShortcutDetails -ShortcutPath $Path
 }
 
 <#
@@ -145,18 +136,8 @@ function Install-Shortcut {
     $shortcutPath = Get-ShortcutPath -StartupDir $StartupDir
     $existed = Test-Path -LiteralPath $shortcutPath -PathType Leaf
 
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $shortcut = $shell.CreateShortcut($shortcutPath)
-        $shortcut.TargetPath = $script:WscriptPath
-        $shortcut.Arguments = '"' + [System.IO.Path]::GetFullPath($script:VbsPath) + '"'
-        $shortcut.WorkingDirectory = [System.IO.Path]::GetFullPath($script:RepoRoot)
-        $shortcut.Description = 'Synaptex 托盘宿主'
-        $shortcut.IconLocation = $script:WscriptPath + ',0'
-        [void]$shortcut.Save()
-    } finally {
-        try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { }
-    }
+    New-SynaptexShortcut -ShortcutPath $shortcutPath -VbsPath $script:VbsPath `
+        -WorkingDirectory $script:RepoRoot -Description 'Synaptex 托盘宿主'
 
     return [pscustomobject]@{
         Path = [System.IO.Path]::GetFullPath($shortcutPath)

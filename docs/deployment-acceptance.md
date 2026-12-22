@@ -104,6 +104,8 @@
 <a id="optimization-validation"></a>
 ## 8. O1–O6 本机验收（2026-12-22）
 
+**最终包见[快捷方式修正复验](#unicode-validation)**。本节保留前一次完整验收，便于区分两次相同版本号的产物。
+
 ### 环境与门禁
 
 Windows 10.0.19044、Windows PowerShell 5.1、Node 24.24.0、npm 11.20.0、SQLite 3.54.1、Chrome 159.0.8154.59。起点为 `1895744` 及已有的双主题改动。以下相对路径均以本机 `.tmp/tests/` 为根，未纳入 Git。测试数据、浏览器配置、安装、备份和快捷方式使用隔离目录。没有启动现有安装或使用用户的 KB、模型密钥或索引。
@@ -149,3 +151,17 @@ Windows 10.0.19044、Windows PowerShell 5.1、Node 24.24.0、npm 11.20.0、SQLit
 [首次远端运行](https://github.com/zh880517/Synaptex/actions/runs/51055835551) 的 Linux 全量测试和 Windows 部署、托盘定向测试均退出 1，尚未进入安装冒烟。公开页面只显示退出码。现为两组测试增加失败摘要，保留原测试及失败状态，仅显示测试名、编译后文件位置、错误类型与数值或布尔比较。工作流使用 Node 24 的 checkout 和 setup-node action。
 
 [定位运行](https://github.com/zh880517/Synaptex/actions/runs/51056577168) 中 Linux 五个输出用例写死了 Windows 反斜杠，另一个用例把概览契约中的 `dataDir` 与 `paths` 也算作探测泄漏。现在按本机分隔符逐字比对，并在核对路径字段后检查其余诊断内容。托盘行为用例需要 WinForms 和 COM，保留跨平台 PowerShell 语法检查，行为在 Windows 任务中执行。该用例在 Windows 也曾退出 1，现由各引擎自行解析模块路径，实际 Startup 只比较测试前后状态，不要求机器预先存在启动文件夹或未安装快捷方式。三组专项在本机 69/69。上述跟进仅调整测试、工作流和验收记录，不改安装包。
+
+<a id="unicode-validation"></a>
+### 快捷方式修正复验
+
+[第三次远端运行](https://github.com/zh880517/Synaptex/actions/runs/51057118807) 的 Linux 任务通过。Windows 定位到托盘用例保存中文快捷方式时抛出 FileNotFoundException。本机加入超出本地代码页的文件名后同样复现。安装器和托盘自启脚本现在共用快捷方式函数，以同目录的 ASCII 文件名创建再改为固定中文名，用 Unicode 路径只读核对目标。测试包含新建、再次写入、读回归属、拒绝删除外部快捷方式和清理。
+
+**最终本机验收包**　`.tmp/tests/opt-win-JwQ0gc/synaptex-cli-0.2.0.tgz` 共 227 项、481268 字节，SHA-256 为 `1c47d124671b090643d0da2c6783fa0e7811545a29e3af86cb6602fbfce18762`。已重新执行构建、部署和托盘专项 44/44、全量测试、探针守卫和发布检查。Node 24.24.0 与开发机 Node 26.13.1 均为 1675 项中 1674 通过、0 失败、1 项 Windows 不适用的 POSIX 权限跳过。两次全量日志为 `final-node24.log` 和 `dev26.log`。最终包在新的隔离目录完整复测，沿用上面的真机与模拟边界。
+
+| 复测 | 结果与证据（相对 `.tmp/tests/`） |
+|---|---|
+| 安装与服务 | `opt-win-JwQ0gc/final/` 中 install、status 验证三种快捷方式。独立入口 HTTP、MCP、合成密钥 DPAPI 和内嵌 DSH 并发检查通过，见 `installed-P55iF2/smoke.json` 和同目录日志。 |
+| Web | 加载已安装包的 Chrome 五组回归通过，四种宽度、七个分区，包含长路径、长日志和错误，见 `console-evidence-wa5l1g/report.json` 和 14 张截图。 |
+| 升级和本机工具 | 从运行中的 0.1.0 更新并迁移到 v3，检索和反馈各保留 1 条，安装后逐文件 227/227 相等。托盘函数 IPv4/IPv6 启停及 CodeGraph 1.6.7 检测、同步、搜索和读取通过。见 `opt-win-JwQ0gc/upgrade/migration.json`、`opt-win-JwQ0gc/tray.log`、`opt-win-JwQ0gc/codegraph-LjNq9n/report.json`。 |
+| 回滚与卸载 | `opt-win-JwQ0gc/final/fault.log` 记录预期退出 1 并恢复，before.txt 和 after.txt 三项哈希相同。upgrade/keep.log 和 final/purge.log 记录默认保留和显式清理。未遗留测试服务、锁、活动安装或快捷方式。 |
