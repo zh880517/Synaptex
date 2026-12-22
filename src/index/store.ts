@@ -1,7 +1,7 @@
 import { constants, copyFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { KbSection, SearchContext, SectionStore, SourceScope } from '../types.js';
+import type { KbFileRef, KbSection, SearchContext, SectionStore, SourceScope } from '../types.js';
 
 import { sectionId } from '../kb/pointer.js';
 import { FullTextIndex } from './full-text.js';
@@ -67,6 +67,11 @@ export interface DocumentRecord {
   sourceId: string;
   project: string;
 }
+
+type DocumentArgs = [
+  uri: string, contentHash: string, modTime: string | null, size: number,
+  content: string, sections: readonly KbSection[], sourceId?: string, project?: string, origin?: string,
+];
 
 export interface SourceCount {
   sourceId: string;
@@ -346,6 +351,19 @@ export class IndexStore implements SectionStore {
     };
   }
 
+  touchDocumentMetadata(file: KbFileRef, sourceId: string, hash: string): void {
+    this.db.prepare('UPDATE documents SET mod_time=?,size=? WHERE source_id=? AND uri=? AND content_hash=?')
+      .run(file.modTime, file.size, sourceId, file.uri, hash);
+  }
+
+  /** 工作区扫描先比对元数据，不取正文。 */
+  getDocumentFingerprint(uri: string, sourceId = 'default') {
+    return this.db.prepare(`
+      SELECT origin,content_hash AS contentHash,mod_time AS modTime,size
+      FROM documents WHERE source_id=? AND uri=?
+    `).get(sourceId, uri) as Pick<DocumentRecord, 'origin' | 'contentHash' | 'modTime' | 'size'> | undefined;
+  }
+
   /** 默认路径从不调用，未启用 FTS5 或实验失败时交给 Gateway 保留远端语义。 */
   searchLocal(sourceId: string, origin: string, query: string, limit: number, maxAgeMs: number) {
     if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0 || !Number.isSafeInteger(limit) || limit <= 0) return [];
@@ -368,18 +386,18 @@ export class IndexStore implements SectionStore {
     this.fullText.delete(sourceId);
   }
 
-  upsertDocument(
-    uri: string,
-    contentHash: string,
-    modTime: string | null,
-    size: number,
-    content: string,
-    sections: readonly KbSection[],
-    sourceId = 'default',
-    project = '',
-    origin = '',
-  ): void {
-    this.transaction(() => {
+  upsertDocument(...args: DocumentArgs): void {
+    this.writeDocument(args, false);
+  }
+
+  /** 工作区单篇更新时，同一事务内替换原文和检索索引。 */
+  syncMarkdownDocument(...args: DocumentArgs): void {
+    this.writeDocument(args, true);
+  }
+
+  private writeDocument(args: DocumentArgs, embedded: boolean): void {
+    const [uri, contentHash, modTime, size, content, sections, sourceId = 'default', project = '', origin = ''] = args;
+    const write = () => {
       this.db.prepare(`
         INSERT INTO documents(uri, content_hash, mod_time, size, content, fetched_at, source_id, project, origin)
         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -400,7 +418,9 @@ export class IndexStore implements SectionStore {
       sections.forEach((section, index) => {
         insert.run(sourceId, uri, index, section.heading, section.level, section.text);
       });
-    });
+    };
+    if (embedded) this.embedded.replaceDocument(sourceId, origin, uri, content, write);
+    else this.transaction(write);
     this.fullText.get(sourceId)?.invalidate(uri);
   }
 

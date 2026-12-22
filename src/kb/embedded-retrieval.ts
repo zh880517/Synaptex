@@ -40,16 +40,27 @@ export async function updateEmbedded(
   index: EmbeddedIndex, sourceId: string, origin: string,
 ): Promise<IndexMode> {
   index.sync(sourceId, origin);
+  return fillVectors(index, sourceId, origin);
+}
+
+/** 工作区已在写入文档时同步全文。模型调用可随工作区释放取消。 */
+export async function fillVectors(
+  index: EmbeddedIndex, sourceId: string, origin: string,
+  signal?: AbortSignal, embed = embedLocal,
+): Promise<IndexMode> {
   for (;;) {
+    signal?.throwIfAborted();
     const pending = index.missing(sourceId, origin, 8);
     if (!pending.length) return index.hasVectors(sourceId, origin) ? 'hybrid' : 'fulltext';
     let vectors: Float32Array[];
     try {
-      vectors = await embedLocal(pending.map(p => p.text), AbortSignal.timeout(30_000));
+      const timeout = AbortSignal.timeout(30_000);
+      vectors = await embed(pending.map(p => p.text), signal ? AbortSignal.any([signal, timeout]) : timeout);
     } catch {
       // 保留缺失标记，下次重建即使正文未变也会补向量。
       return 'fulltext';
     }
+    signal?.throwIfAborted();
     index.save(pending.map((p, i) => ({ ...p, vector: vectors[i]! })));
   }
 }

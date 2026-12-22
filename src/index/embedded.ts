@@ -11,6 +11,7 @@ interface Ref { rowid: number; uri: string; sectionId: string }
 interface Pending { rowid: number; chunk: number; sectionId: string }
 interface Hit { uri: string; sectionId: string; score: number; similarity?: number }
 interface DenseSection extends Ref { parts: Float32Array[] }
+interface Replacement { uri: string; title: string; vectors: Map<string, Uint8Array> }
 
 function checkVector(v: Float32Array): void {
   if (!(v instanceof Float32Array) || v.length !== DIM || !v.every(Number.isFinite)) {
@@ -21,6 +22,16 @@ function checkVector(v: Float32Array): void {
 function fileName(uri: string): string {
   const file = uri.replace(/^markdown:\/\/[^/]+\//, '');
   try { return decodeURIComponent(file); } catch { return file; }
+}
+
+function documentTitle(content: string): string {
+  return content.match(/^# (.+)$/m)?.[1] ?? '';
+}
+
+// 复用与推理走同一个输入生成器，标题、文件名或重叠窗口变化均不会误用旧向量。
+function modelInput(uri: string, title: string, heading: string, body: string) {
+  const prefix = [fileName(uri).split('/').pop(), title, heading].join(' ').slice(0, 240);
+  return (chunk: number) => prefix + '\n' + body.slice(chunk * STRIDE, chunk * STRIDE + WINDOW);
 }
 
 /** 当前章节的可重建索引。仅 sync 创建表，由主库持有连接，普通 OpenViking 查询无需 FTS5。 */
@@ -81,34 +92,60 @@ export class EmbeddedIndex {
     `);
   }
 
-  sync(sourceId: string, origin: string): void {
+  /** 只暂存同一来源、同一路径当前已完成的片段。事务结束即释放，不持久化历史。 */
+  replaceDocument(sourceId: string, origin: string, uri: string, content: string, write: () => void): void {
     this.atomic(() => {
-      if (!this.ready()) this.create();
-      // 主库 upsert 时删除并重建 sections，级联清理已变更的条目。这里只处理未建索引的章节。
-      const rows = this.db.prepare(`
-        SELECT s.uri,s.ord,s.heading,s.text,d.content_hash
-        FROM sections s JOIN documents d USING(source_id,uri)
-        WHERE s.source_id=? AND d.origin=? AND NOT EXISTS (
-          SELECT 1 FROM embedded_sections e WHERE e.source_id=s.source_id AND e.uri=s.uri AND e.ord=s.ord
-        ) ORDER BY s.uri,s.ord
-      `);
-      const add = this.db.prepare('INSERT INTO embedded_sections(source_id,origin,uri,ord,section_id) VALUES(?,?,?,?,?)');
-      const terms = this.db.prepare('INSERT INTO embedded_fts(rowid,file,heading,body) VALUES(?,?,?,?)');
-      const part = this.db.prepare('INSERT INTO embedded_parts(section,chunk) VALUES(?,?)');
-      for (const row of rows.iterate(sourceId, origin)) {
-        const { uri, ord, heading, text, content_hash } = row as {
-          uri: string; ord: number; heading: string; text: string; content_hash: string;
-        };
-        if (!currentVersion(content_hash)) continue;
-        const id = sectionId(sourceId, origin, content_hash, ord);
-        const { lastInsertRowid } = add.run(sourceId, origin, uri, ord, id);
-        terms.run(lastInsertRowid, ...[fileName(uri), heading, text].map(s => indexTerms(s).join(' ')));
-        for (let i = 0; ; i++) {
-          part.run(lastInsertRowid, i);
-          if (i * STRIDE + WINDOW >= text.length) break;
+      const vectors = new Map<string, Uint8Array>();
+      const old = this.db.prepare('SELECT content FROM documents WHERE source_id=? AND uri=? AND origin=?')
+        .get(sourceId, uri, origin);
+      if (old && this.ready()) {
+        const title = documentTitle(old.content as string);
+        const sections = this.db.prepare(`
+          SELECT e.id,s.heading,s.text FROM embedded_sections e JOIN sections s USING(source_id,uri,ord)
+          WHERE e.source_id=? AND e.uri=? AND e.origin=?
+        `);
+        const parts = this.db.prepare('SELECT chunk,vector FROM embedded_parts WHERE section=? AND vector IS NOT NULL');
+        for (const row of sections.iterate(sourceId, uri, origin)) {
+          const input = modelInput(uri, title, row.heading as string, row.text as string);
+          for (const part of parts.iterate(row.id!)) vectors.set(input(part.chunk as number), part.vector as Uint8Array);
         }
       }
+      write();
+      this.addMissing(sourceId, origin, { uri, title: documentTitle(content), vectors });
     });
+  }
+
+  sync(sourceId: string, origin: string): void {
+    this.atomic(() => this.addMissing(sourceId, origin));
+  }
+
+  private addMissing(sourceId: string, origin: string, replacement?: Replacement): void {
+    if (!this.ready()) this.create();
+    // 主库 upsert 时删除并重建 sections，级联清理已变更的条目。这里只处理未建索引的章节。
+    const rows = this.db.prepare(`
+      SELECT s.uri,s.ord,s.heading,s.text,d.content_hash
+      FROM sections s JOIN documents d USING(source_id,uri)
+      WHERE s.source_id=? AND d.origin=? ${replacement ? 'AND s.uri=?' : ''} AND NOT EXISTS (
+        SELECT 1 FROM embedded_sections e WHERE e.source_id=s.source_id AND e.uri=s.uri AND e.ord=s.ord
+      ) ORDER BY s.uri,s.ord
+    `);
+    const add = this.db.prepare('INSERT INTO embedded_sections(source_id,origin,uri,ord,section_id) VALUES(?,?,?,?,?)');
+    const terms = this.db.prepare('INSERT INTO embedded_fts(rowid,file,heading,body) VALUES(?,?,?,?)');
+    const part = this.db.prepare('INSERT INTO embedded_parts(section,chunk,vector) VALUES(?,?,?)');
+    for (const row of rows.iterate(sourceId, origin, ...(replacement ? [replacement.uri] : []))) {
+      const { uri, ord, heading, text, content_hash } = row as {
+        uri: string; ord: number; heading: string; text: string; content_hash: string;
+      };
+      if (!currentVersion(content_hash)) continue;
+      const id = sectionId(sourceId, origin, content_hash, ord);
+      const { lastInsertRowid } = add.run(sourceId, origin, uri, ord, id);
+      terms.run(lastInsertRowid, ...[fileName(uri), heading, text].map(s => indexTerms(s).join(' ')));
+      const input = replacement?.vectors.size ? modelInput(uri, replacement.title, heading, text) : undefined;
+      for (let i = 0; ; i++) {
+        part.run(lastInsertRowid, i, input ? replacement!.vectors.get(input(i)) ?? null : null);
+        if (i * STRIDE + WINDOW >= text.length) break;
+      }
+    }
   }
 
   missing(sourceId: string, origin: string, limit: number): Array<Pending & { text: string }> {
@@ -125,20 +162,19 @@ export class EmbeddedIndex {
       const section = this.db.prepare('SELECT heading,text FROM sections WHERE source_id=? AND uri=? AND ord=?');
       let previous: string | undefined;
       let previousId: number | undefined;
-      let title = '', prefix = '', body = '';
+      let title = '';
+      let input: ReturnType<typeof modelInput>;
       return rows.map(({ rowid, sectionId, uri, ord, chunk }) => {
         if (previous !== uri) {
           previous = uri;
-          title = (doc.get(sourceId, uri)!.content as string).match(/^# (.+)$/m)?.[1] ?? '';
+          title = documentTitle(doc.get(sourceId, uri)!.content as string);
         }
         if (previousId !== rowid) {
           previousId = rowid;
           const row = section.get(sourceId, uri, ord)!;
-          prefix = [fileName(uri).split('/').pop(), title, row.heading].join(' ').slice(0, 240);
-          body = row.text as string;
+          input = modelInput(uri, title, row.heading as string, row.text as string);
         }
-        const start = chunk * STRIDE;
-        return { rowid, sectionId, chunk, text: prefix + '\n' + body.slice(start, start + WINDOW) };
+        return { rowid, sectionId, chunk, text: input(chunk) };
       });
     });
   }
