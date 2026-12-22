@@ -1,4 +1,5 @@
 import { DEFAULT_ANSWER } from './answer/defaults.js';
+import { MARKDOWN_URL, validateMarkdownRoot } from './kb/markdown.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -118,6 +119,20 @@ export function resolveSources(config: AppConfig): KbSourceConfig[] {
   ]);
 }
 
+/** 仅精确匹配保留地址，避免 local: 拼写错误静默走远端适配器。 */
+function sourceRoot(baseUrl: string, raw: unknown, label: string): string {
+  const kbUri = requireString(raw, `${label}.kbUri`);
+  if (baseUrl === MARKDOWN_URL) {
+    const error = validateMarkdownRoot(kbUri);
+    if (error) throw new ConfigValidationError(error, `${label}.kbUri`);
+    return path.resolve(kbUri);
+  }
+  if (/^local:/i.test(baseUrl)) {
+    throw new ConfigValidationError(`本地 Markdown 源地址必须为 ${MARKDOWN_URL}`, `${label}.baseUrl`);
+  }
+  return kbUri;
+}
+
 /** 校验并规范化显式 sources：id 唯一、(baseUrl,kbUri) 唯一、字段非空、scope 枚举。 */
 export function validateSources(input: readonly KbSourceConfig[]): KbSourceConfig[] {
   const ids = new Set<string>();
@@ -130,7 +145,7 @@ export function validateSources(input: readonly KbSourceConfig[]): KbSourceConfi
     // F-6（T4 闭合）：多源 baseUrl 与 openviking.baseUrl/llm.baseUrl 同一口径，禁止 userinfo 凭据；
     // 放在唯一校验入口内，`loadConfig`（启动）与 settings 写路径都 fail fast。错误消息只给半脱敏 URL。
     assertUrlHasNoCredentials(baseUrl, `${label}.baseUrl`);
-    const kbUri = requireString(raw.kbUri, `${label}.kbUri`);
+    const kbUri = sourceRoot(baseUrl, raw.kbUri, label);
     const project = requireString(raw.project, `${label}.project`);
     const scope = raw.scope;
     if (scope !== 'project' && scope !== 'global') {
@@ -141,8 +156,12 @@ export function validateSources(input: readonly KbSourceConfig[]): KbSourceConfi
     if (ids.has(id)) throw new ConfigValidationError(`配置 sources 存在重复 id: ${id}`, `${label}.id`);
     ids.add(id);
     // baseUrl 尾斜杠不影响指向同一个 KB，比较前归一化。
-    const endpoint = `${baseUrl.replace(/\/+$/, '')}\u0000${kbUri}`;
+    const rootKey = baseUrl === MARKDOWN_URL && process.platform === 'win32' ? kbUri.toLowerCase() : kbUri;
+    const endpoint = `${baseUrl.replace(/\/+$/, '')}\u0000${rootKey}`;
     if (endpoints.has(endpoint)) {
+      if (baseUrl === MARKDOWN_URL) {
+        throw new ConfigValidationError('配置 sources 存在重复的本地 Markdown 目录', `${label}.kbUri`);
+      }
       throw new ConfigValidationError(`配置 sources 存在重复 KB（baseUrl+kbUri）: ${baseUrl} ${kbUri}`, `${label}.baseUrl`);
     }
     endpoints.add(endpoint);
@@ -623,7 +642,7 @@ function validateOpenvikingSection(openviking: AppConfig['openviking']): AppConf
   assertUrlHasNoCredentials(baseUrl, 'openviking.baseUrl');
   return {
     baseUrl,
-    kbUri: requireString(openviking.kbUri, 'openviking.kbUri'),
+    kbUri: sourceRoot(baseUrl, openviking.kbUri, 'openviking'),
     project: requireString(openviking.project, 'openviking.project'),
   };
 }

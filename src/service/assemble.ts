@@ -18,7 +18,7 @@ import { CitationVerifier } from '../answer/citation-verifier.js';
 import { DshAnswerer } from '../answer/dsh-answerer.js';
 import type { FederationTool } from '../federation.js';
 import { Gateway } from '../gateway.js';
-import { createOpenVikingClient } from '../kb/openviking.js';
+import { createKbClient } from '../kb/embedded-retrieval.js';
 import { resolveDshLlmOptions } from '../settings/llm-profile.js';
 import type { ServiceComponents } from '../settings/types.js';
 import { createMemoryTools } from '../sources/index.js';
@@ -76,7 +76,7 @@ export function resolveGatewayScope(
       origin: sourceOrigin(source),
       project: source.project,
       scope: source.scope,
-      client: createOpenVikingClient(source),
+      client: createKbClient(source),
       // 显式传 enabled：Gateway 缺省把漏传视为启用，disabled source 会被误调用。
       enabled: source.enabled,
     })),

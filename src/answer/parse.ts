@@ -71,7 +71,7 @@ function normalizeLimit(value: number | undefined, fallback: number): number {
 /**
  * 支持两种 citation：
  * - `S1`..`Sn`：引用初始传入的 sections；
- * - `viking://...#heading`：引用 DSH 工具返回的任意 section（最终答案需带原文指针）。
+ * - `uri#heading`：引用 DSH 工具返回的任意 section（最终答案需带原文指针）。
  */
 function normalizeCitation(raw: unknown, sections: readonly AnswerSection[]): string | null {
   const text = typeof raw === 'string' ? raw.trim() : '';

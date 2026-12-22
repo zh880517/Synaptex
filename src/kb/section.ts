@@ -204,7 +204,7 @@ export function rankSections(
   config: GatewayConfig,
   topK?: number,
   sectionResolver?: (uri: string, sourceId?: string) => readonly KbSection[] | null,
-  sectionScores?: ReadonlyMap<string, ((uri: string, section: KbSection) => number | null) | undefined>,
+  sectionScores?: ReadonlyMap<string, ((uri: string, section: KbSection) => number | { fused: number } | null) | undefined>,
 ): SearchHit[] {
   const queryTokens = tokenize(query);
   const sections: KbSection[] = [];
@@ -227,7 +227,8 @@ export function rankSections(
       const bodyCoverage = tokenCoverage(queryTokens, tokenize(section.text.slice(0, BODY_TOKEN_LIMIT)));
       const lexical = HEADING_LEXICAL_SHARE * headingCoverage
         + (1 - HEADING_LEXICAL_SHARE) * bodyCoverage;
-      const score = config.docWeight * candidateScore
+      // 内嵌索引已融合章节词面和向量名次。保留 lexical 供回答门禁，避免重复加权标题。
+      const score = typeof candidateScore === 'object' ? candidateScore.fused : config.docWeight * candidateScore
         + config.lexWeight * lexical
         + config.headingBonus * headingCoverage
         + config.bodyBonus * bodyCoverage;

@@ -104,7 +104,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
         name: 'knowledge_expand',
         description: '按 uri + heading 展开一个 KB 章节的完整正文（最长 6000 字）。同一 section 已展开过会返回 ALREADY_EXPANDED。',
         parameters: {
-          uri: { type: 'string', required: true, description: 'section 的 viking:// uri' },
+          uri: { type: 'string', required: true, description: '完整复制搜索返回的章节 URI，保留原协议和编码' },
           heading: { type: 'string', required: true, description: '完整复制搜索返回的 heading，包括末尾的精确章节指针' },
         },
         output: {

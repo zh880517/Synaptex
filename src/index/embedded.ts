@@ -220,7 +220,14 @@ export class EmbeddedIndex {
           hits.set(rowid, hit);
         });
       }
-      return [...hits.values()].sort((a, b) => b.score - a.score).slice(0, TOP);
+      const ranked = [...hits.values()].sort((a, b) => b.score - a.score);
+      // 保留融合前两名，再补入语义前两名中尚未出现的章节。沿用相应名次的分数，
+      // 避免下游跨源排序再次挤掉仅在语义侧命中的改写问题。对象按行去重。
+      if (dense.length && lexical.length && ranked.length > 2) {
+        const ordered = new Set([...ranked.slice(0, 2), ...dense.slice(0, 2).map(d => hits.get(d.rowid)!), ...ranked]);
+        return [...ordered].slice(0, TOP).map((hit, i) => ({ ...hit, score: ranked[i]!.score }));
+      }
+      return ranked.slice(0, TOP);
     });
   }
 }

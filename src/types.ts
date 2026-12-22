@@ -66,6 +66,7 @@ export interface KbSection {
 }
 
 export interface SectionStore {
+  readonly embedded?: import('./index/embedded.js').EmbeddedIndex;
   getSections(uri: string, sourceId?: string, origin?: string): KbSection[] | null;
   /** 实验性全文召回，调用前必须已按请求范围选源。 */
   searchLocal?(sourceId: string, origin: string, query: string, limit: number, maxAgeMs: number): LocalSection[];
@@ -243,6 +244,8 @@ export interface SearchResponse {
   partial?: boolean;
   /** 实际参与检索的 source；仅多 source 时输出。 */
   sources?: string[];
+  /** 本次参与检索的本地目录和实际采用的检索模式。 */
+  embeddedRetrieval?: Array<{ sourceId: string; mode: 'hybrid' | 'fulltext' }>;
   /** 仅实验用的候选来源与新鲜度。不会修改默认 HTTP 或 MCP 协议。 */
   localRetrieval?: Array<{
     sourceId: string;

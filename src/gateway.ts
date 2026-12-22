@@ -3,6 +3,8 @@ import { distillAnswer, type AnswerSection } from './answer/distill.js';
 import { parseSections, rankSections } from './kb/section.js';
 import { recallLocal, type LocalRetrievalOptions, type SourceOutcome } from './kb/local-retrieval.js';
 import { OpenVikingHttpError } from './kb/openviking.js';
+import { MarkdownClient } from './kb/markdown.js';
+import { localQuery } from './kb/embedded-retrieval.js';
 import type {
   GatewayConfig,
   GatewayRunner,
@@ -127,10 +129,14 @@ export class Gateway implements GatewayRunner {
       const timeoutMs = positiveInt(this.config.sourceTimeoutMs, DEFAULT_SOURCE_TIMEOUT_MS);
       const readContent = this.sections === undefined;
       const candidateLimit = positiveInt(this.config.candidateLimit, DEFAULT_CANDIDATE_LIMIT);
+      const queryLocal = localQuery(trimmed, timeoutMs);
       const remote = await Promise.all(
         eligible.map(async (source): Promise<SourceOutcome> => {
           if (this.localRetrieval?.localOnly) return { source, docs: [] };
           try {
+            if (source.client instanceof MarkdownClient) {
+              return await withTimeout(queryLocal(source, this.sections?.embedded, candidateLimit), timeoutMs);
+            }
             const docs = await withTimeout(
               source.client.find(trimmed, { limit: candidateLimit, readContent, signal: AbortSignal.timeout(timeoutMs) }),
               timeoutMs,
@@ -150,6 +156,7 @@ export class Gateway implements GatewayRunner {
       const succeeded = outcomes.filter((outcome) => outcome.error === undefined || outcome.local);
       const failed = outcomes.filter((outcome) => outcome.error !== undefined);
       const local = options ? outcomes.flatMap(result => result.local ?? []) : [];
+      const embeddedRetrieval = outcomes.flatMap(o => o.mode ? [{ sourceId: o.source.id, mode: o.mode }] : []);
 
       // 3) 三态：全部失败 → degraded；部分失败但有成功 source → partial + error。
       if (succeeded.length === 0) {
@@ -193,7 +200,7 @@ export class Gateway implements GatewayRunner {
       ];
       const requestedTopK = positiveInt(topK ?? this.config.topK, positiveInt(this.config.topK, 5));
       const rankLimit = single ? requestedTopK : Math.min(OVERFETCH_CAP, requestedTopK * OVERFETCH_MULTIPLIER);
-      const scorers = local.length
+      const scorers = local.length || embeddedRetrieval.length
         ? new Map(outcomes.map(row => [row.source.id, row.sectionScore]))
         : undefined;
       const ranked = rankSections(
@@ -225,6 +232,7 @@ export class Gateway implements GatewayRunner {
         degraded: unavailable,
         answer,
         ...(local.length ? { localRetrieval: local } : {}),
+        ...(embeddedRetrieval.length ? { embeddedRetrieval } : {}),
         ...(errors.length ? { error: errors.join('; '), ...(!unavailable ? { partial: true } : {}) } : {}),
         ...(single ? {} : { sources: sourceIds }),
       };
@@ -307,6 +315,7 @@ export class Gateway implements GatewayRunner {
       while (!controller.signal.aborted && next < missing.length) {
         const doc = missing[next++]!;
         const client = clients.get(doc.sourceId!);
+        if (client instanceof MarkdownClient) continue;
         try {
           const content = await client?.readContent?.(doc.uri, controller.signal);
           if (typeof content === 'string' && !controller.signal.aborted) {

@@ -1,6 +1,7 @@
 import { currentVersion, documentVersion, sourceOrigin } from '../kb/pointer.js';
 import { parseSections } from '../kb/section.js';
-import { createOpenVikingClient } from '../kb/openviking.js';
+import { createKbClient, updateEmbedded, type IndexMode } from '../kb/embedded-retrieval.js';
+import { MARKDOWN_URL } from '../kb/markdown.js';
 import type { KbClient, KbFileRef, KbSourceConfig } from '../types.js';
 import type { IndexStore } from './store.js';
 
@@ -32,7 +33,7 @@ export interface BuildIndexResult {
 }
 
 /**
- * 从 OpenViking 全量/增量拉 KB 文档并写入 SQLite 章节索引。
+ * 从知识源全量/增量拉取文档并写入 SQLite 章节索引。
  *
  * 增量：modTime + size 未变则跳过读取；否则读正文算 sha256，未变仍跳过；
  * 文档消失则从索引删除（sections 级联）。单篇失败只记录，不中断整批。
@@ -146,6 +147,7 @@ export interface RebuildProgress {
 
 export interface RebuildSourceOutcome {
   id: string;
+  retrievalMode?: IndexMode;
   /** 该 source 顶层失败（构造 client / listFiles / 连接）；有值时计数全 0 且视为失败。 */
   error?: string;
   total: number;
@@ -188,7 +190,7 @@ export interface RebuildSourcesOptions {
   concurrency?: number;
   /** 只构建这些 id（其余跳过；**不影响** prune 名单）。 */
   only?: readonly string[];
-  /** 缺省 `createOpenVikingClient`；测试注入 fake client。 */
+  /** 缺省按源选择本地目录或 OpenViking。 */
   clientFor?: (source: KbSourceConfig) => KbClient;
   /** `sources.length <= 1` 时顶层失败：`'throw'`（CLI 旧语义，缺省）| `'record'`（HTTP）。 */
   onSingleFailure?: 'throw' | 'record';
@@ -238,7 +240,7 @@ function safeCall(fn: (() => void) | undefined): void {
  */
 export async function rebuildIndexForSources(options: RebuildSourcesOptions): Promise<RebuildSourcesResult> {
   const { sources, store } = options;
-  const clientFor = options.clientFor ?? ((source: KbSourceConfig) => createOpenVikingClient(source));
+  const clientFor = options.clientFor ?? createKbClient;
   const concurrency = Math.max(1, Math.min(8, Math.floor(options.concurrency ?? REBUILD_DEFAULT_CONCURRENCY)));
   const only = options.only === undefined ? undefined : new Set(options.only);
   const multi = isMultiSourceRun(sources);
@@ -253,6 +255,7 @@ export async function rebuildIndexForSources(options: RebuildSourcesOptions): Pr
     safeCall(options.onSourceStart === undefined ? undefined : () => options.onSourceStart?.(source));
 
     let result: BuildIndexResult;
+    let retrievalMode: IndexMode | undefined;
     try {
       result = await buildIndex(clientFor(source), store, {
         sourceId: source.id,
@@ -268,6 +271,9 @@ export async function rebuildIndexForSources(options: RebuildSourcesOptions): Pr
           );
         },
       });
+      if (source.baseUrl === MARKDOWN_URL) {
+        retrievalMode = await updateEmbedded(store.embedded, source.id, sourceOrigin(source));
+      }
     } catch (error) {
       const message = messageOf(error);
       // 单源顶层失败保持 CLI 旧语义：**不打印** `[id] 失败:` 行、不记 errors，原样上抛（`fatal:`）。
@@ -291,6 +297,7 @@ export async function rebuildIndexForSources(options: RebuildSourcesOptions): Pr
 
     const outcome: RebuildSourceOutcome = {
       id: source.id,
+      ...(retrievalMode ? { retrievalMode } : {}),
       total: result.total,
       indexed: result.indexed,
       skipped: result.skipped,

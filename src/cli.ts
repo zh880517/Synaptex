@@ -30,7 +30,7 @@ const USAGE = `用法: node dist/src/cli.js <命令> [参数...]
 （内部维护入口，非用户产品面；用户入口见托盘宿主 / Web 控制台 / POST /mcp）
 
 命令:
-  index              从 OpenViking 增量构建/刷新本地章节索引
+  index              从已配置的知识源增量构建/刷新本地章节索引
   search <query...>  检索知识库并以 JSON 输出（--project <p>，--scopes project,global，--federation|--no-federation）
   answer <query...>  生成最小关键点答案（--mode fast|deep|auto，--top-k N，--project <p>，--scopes project,global）
   mcp                以 stdio MCP server 运行（internal compatibility only）

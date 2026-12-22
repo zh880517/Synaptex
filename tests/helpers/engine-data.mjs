@@ -9,6 +9,7 @@ import { WORKSPACE_ROOT, makeTempDir } from '../../dist/tests/helpers/tmp.js';
 export const hash = data => createHash('sha256').update(data).digest('hex');
 export async function dataset(root) {
   const sections = [];
+  const documents = new Map();
   const client = root ? new OpenVikingClient({ baseUrl: 'http://127.0.0.1:1933', kbUri: root }) : null;
   const files = client ? (await client.listFiles()).map(f => f.uri) : [
     'README.md', ...readdirSync(path.join(WORKSPACE_ROOT, 'docs'))
@@ -17,12 +18,13 @@ export async function dataset(root) {
   for (const uri of files.sort()) {
     const file = root ? uri.slice(root.length + 1) : uri;
     const content = client ? await client.readContent(uri) : readFileSync(path.join(WORKSPACE_ROOT, file), 'utf8');
+    documents.set(file, content);
     const title = content.match(/^# (.+)$/m)?.[1] ?? '';
     for (const s of parseSections(uri, content)) {
       sections.push({ ...s, file, title, id: sections.length });
     }
   }
-  return { client, sections, files: files.length };
+  return { client, sections, files: files.length, documents };
 }
 
 export function chunks(rows) {

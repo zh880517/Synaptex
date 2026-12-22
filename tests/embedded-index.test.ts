@@ -94,6 +94,16 @@ test('分片最大内积、单路和双路 RRF，重开连接后仍可搜', t =>
   }
 });
 
+test('双路保留融合前二，再补足语义前二，名次分数仍单调', t => {
+  const { index, write } = fixture(t);
+  for (let i = 0; i < 8; i++) write(i < 2 ? '## 另一种表述' : '## 重复关键词', 'a', 'markdown://a/' + i + '.md');
+  index.sync('a', 'a');
+  index.save(index.missing('a', 'a', 8).map((p, i) => ({ ...p, vector: unit(i) })));
+  const result = index.search('a', 'a', '重复关键词', Float32Array.from(unit(0), (v,i) => i === 1 ? 0.5 : v));
+  assert.deepEqual(result.slice(0, 4).map(x => x.uri), [2, 3, 0, 1].map(i => 'markdown://a/' + i + '.md'));
+  assert.ok(result.every((hit, i) => !i || result[i-1]!.score >= hit.score));
+});
+
 test('其他源大量同名命中不能挤掉本源，按来源和根地址隔离，最多 50 条', t => {
   const { index, write } = fixture(t);
   for (let i = 0; i < 55; i++) write('## 大量命中', 'b', 'markdown://b/' + i + '.md');

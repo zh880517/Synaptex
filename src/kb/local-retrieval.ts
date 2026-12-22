@@ -16,7 +16,8 @@ export interface SourceOutcome {
   error?: string;
   httpStatus?: number;
   local?: LocalStatus;
-  sectionScore?: (uri: string, section: KbSection) => number | null;
+  mode?: 'hybrid' | 'fulltext';
+  sectionScore?: (uri: string, section: KbSection) => number | { fused: number } | null;
 }
 
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;

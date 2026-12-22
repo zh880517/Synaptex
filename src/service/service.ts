@@ -13,6 +13,7 @@ import { mkdirSync } from 'node:fs';
 import type { Server } from 'node:http';
 import path from 'node:path';
 import { dataDir, defaultConfig, loadConfig } from '../config.js';
+import { MARKDOWN_URL } from '../kb/markdown.js';
 import type { FederationTool } from '../federation.js';
 import { buildMcpIntegrationView } from '../integration/agents.js';
 import { createHttpServer } from '../server/index.js';
@@ -595,12 +596,14 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
 
     const counts = readIndexCounts();
     info(`Synaptex 已启动: ${bound.url}`);
-    info(
-      `OpenViking: ${config.openviking.baseUrl} (kbUri=${config.openviking.kbUri}, project=${config.openviking.project})`,
-    );
+    const localCount = (config.sources?.length ? config.sources : [config.openviking])
+      .filter(s => s.baseUrl === MARKDOWN_URL).length;
+    info(localCount
+      ? `知识源: ${localCount} 个本地 Markdown 目录，共 ${config.sources?.length || 1} 个源`
+      : `OpenViking: ${config.openviking.baseUrl} (kbUri=${config.openviking.kbUri}, project=${config.openviking.project})`);
     info(
       counts === undefined
-        ? '索引: 未构建（实时查 OpenViking）'
+        ? localCount ? '索引: 未构建（本地 Markdown 需要先重建索引）' : '索引: 未构建（实时查 OpenViking）'
         : `索引: ${counts.documents} docs / ${counts.sections} sections`,
     );
     const { answer, sectionsBound } = initial;

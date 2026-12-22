@@ -196,8 +196,7 @@ function parseFindResponse(payload: Record<string, any> | null, requireContent: 
 }
 
 /**
- * 按 source 构造 client（T4 起是**唯一实现**：`service/assemble.ts` 的 Gateway 装配与
- * `index/build.ts` 的索引构建都调这里，不再各自 `new OpenVikingClient`）。
+ * 由 createKbClient 为远端源构造客户端。
  */
 export function createOpenVikingClient(
   source: { baseUrl: string; kbUri: string },
