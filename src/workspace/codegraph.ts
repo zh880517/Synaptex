@@ -1,3 +1,4 @@
+import { WORKSPACE_TOOL_TIMEOUT_MS } from '../answer/defaults.js';
 /**
  * CodeGraph 代码工具后端（plan §7.3 / §13 / plan.md §3.5）：
  * `codegraph query -j` / `codegraph node` 封装、参数校验/钳位、输出映射/截断与错误归一。
@@ -39,7 +40,7 @@ export const READ_LIMIT_MAX = 200;
 export const READ_LIMIT_DEFAULT = 80;
 export const READ_OUTPUT_MAX_CHARS = 8_000;
 export const READ_TRUNCATION_MARKER = '\n...[truncated]';
-export const CODEGRAPH_TOOL_TIMEOUT_MS = 8_000;
+export const CODEGRAPH_TOOL_TIMEOUT_MS = WORKSPACE_TOOL_TIMEOUT_MS;
 
 export interface CodegraphSymbolHit {
   name: string;

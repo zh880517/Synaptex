@@ -1,3 +1,4 @@
+import { DEFAULT_ANSWER } from './answer/defaults.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -59,38 +60,6 @@ const DEFAULT_LLM: LlmConfig = {
   api: 'chat-completions',
   // D6：默认思考强度 auto（省略则交适配器默认）；显式档位由模型目录校验（T3）。
   reasoningEffort: 'auto',
-};
-
-const DEFAULT_ANSWER: AnswerConfig = {
-  mode: 'auto',
-  candidateTopK: 15,
-  timeoutMs: 30_000,
-  // 默认不额外调 LLM 校验 citation（+2~4s）；strict 模式可开。
-  verifyCitations: false,
-  // 默认启发式：纯词面校验，不产生 LLM 延迟；strict 才调 verifier。
-  citationCheck: 'heuristic',
-  // 启发式覆盖率下限：0.45 按历史抽检校准（详见 git 历史）。
-  citationMinSupport: 0.45,
-  // strict 三档分流：覆盖率 ≥0.8 直接保留，不再调 verifier。
-  citationKeepSupport: 0.8,
-  // 默认开启通用 answerability：top1 lexical/score 双阈值，低于阈值直接弃权。
-  answerability: 'heuristic',
-  // 阈值按当时正/负样本的 top15 检索结果校准（详见 git 历史）。
-  answerabilityMinLexical: 0.045,
-  answerabilityMinScore: 0.355,
-  // M1.1b E2 实验后默认：单 section 2400（多跳答案覆盖提升、旧基集略降）。
-  sectionTextLimit: 2_400,
-  // 单次 prompt（不含 system 段）输入总字符硬护栏：15×(2400+headers) 约 36k，取 40000 留余量。
-  promptCharLimit: 40_000,
-  // 答案总字符预算；E2 定为 900；超预算时 parse 会把最后一条点按剩余预算截断。
-  maxAnswerChars: 900,
-  // 自条件化多跳指令由模型自行判断是否适用，不写代码分类器。
-  multiHopPrompt: true,
-  budget: {
-    maxToolCalls: 6,
-    maxSearchCalls: 4,
-    maxExpandCalls: 2,
-  },
 };
 
 /** 记忆联邦缺省值：默认关闭；只有显式 `federation.enabled=true` 才启用。 */

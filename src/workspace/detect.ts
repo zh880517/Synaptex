@@ -1,3 +1,4 @@
+import { WORKSPACE_STATUS_TIMEOUT_MS, WORKSPACE_SYNC_TIMEOUT_MS } from '../answer/defaults.js';
 /**
  * CodeGraph 检测与内存可用性缓存（plan §6 / §13 / plan.md §3.4）。
  *
@@ -452,8 +453,8 @@ export type CodeGraphDetectLike = CodeGraphDetector & {
   cli(): CodeGraphCommand | undefined;
 };
 
-export const DEFAULT_STATUS_TIMEOUT_MS = 5_000;
-export const DEFAULT_SYNC_TIMEOUT_MS = 20_000;
+export const DEFAULT_STATUS_TIMEOUT_MS = WORKSPACE_STATUS_TIMEOUT_MS;
+export const DEFAULT_SYNC_TIMEOUT_MS = WORKSPACE_SYNC_TIMEOUT_MS;
 
 function normalizeRawResult(raw: unknown): CommandResult {
   if (raw === null || typeof raw !== 'object') {

@@ -1,3 +1,4 @@
+import { DEFAULT_ANSWER } from '../answer/defaults.js';
 /**
  * 运行期组件装配（从 `src/cli.ts` 机械搬迁，行为逐字保留）：
  * config → Gateway scope / 裸 Gateway / 按 source 的 client / AnswerService。
@@ -92,6 +93,32 @@ export function buildGateway(config: AppConfig, scope: GatewayScope, sections?: 
   });
 }
 
+/** 有无 DSH 共用映射、检测器和范围，回退时不启动代码工具。 */
+function buildWorkspaceRunner(
+  config: AppConfig,
+  gateway: GatewayRunner,
+  sections: SectionStore | undefined,
+  workspace: WorkspaceRuntime | undefined,
+  log: (line: string) => void,
+  dsh?: DshAnswerer,
+): WorkspaceAnswerRunner | undefined {
+  if (!workspace) return undefined;
+  const answer = config.answer ?? DEFAULT_ANSWER;
+  return new WorkspaceAnswerService({
+    gateway,
+    sections,
+    workspaces: workspace.store,
+    sources: () => resolveSources(config),
+    codeGraph: workspace.detector,
+    codeGraphBackend: workspace.codeGraph,
+    grepBackend: workspace.grep,
+    dsh,
+    maxAnswerChars: answer.maxAnswerChars,
+    topKDefault: answer.candidateTopK,
+    log,
+  });
+}
+
 /**
  * 构造 AnswerService（fast/deep + 可选 citation verifier）。
  * - 无索引时只向工作区提供 DSH，普通 /api/answer 保持 503。
@@ -124,23 +151,7 @@ export function buildAnswerService(
     return value === undefined || value === '' ? undefined : value;
   };
   if (readApiKey() === undefined) return undefined;
-  const answerConfig = config.answer ?? {
-    mode: 'auto' as const,
-    candidateTopK: 15,
-    timeoutMs: 30_000,
-    verifyCitations: false,
-    citationCheck: 'heuristic' as const,
-    citationMinSupport: 0.45,
-    citationKeepSupport: 0.8,
-    answerability: 'heuristic' as const,
-    answerabilityMinLexical: 0.045,
-    answerabilityMinScore: 0.355,
-    sectionTextLimit: 2_400,
-    promptCharLimit: 40_000,
-    maxAnswerChars: 900,
-    multiHopPrompt: true,
-    budget: { maxToolCalls: 6, maxSearchCalls: 4, maxExpandCalls: 2 },
-  };
+  const answerConfig = config.answer ?? DEFAULT_ANSWER;
   const emit = logLine ?? ((line: string) => console.error(line));
   const log = (message: string) => emit(`[answer] ${message}`);
   const common = {
@@ -176,21 +187,9 @@ export function buildAnswerService(
       ...(llmRuntime?.reasoningEffort === undefined ? {} : { reasoningEffort: llmRuntime.reasoningEffort }),
     })
     : undefined;
-  const workspaceAnswer: WorkspaceAnswerRunner | undefined = workspace === undefined
-    ? undefined
-    : new WorkspaceAnswerService({
-      gateway,
-      sections,
-      workspaces: workspace.store,
-      sources: () => resolveSources(config),
-      codeGraph: workspace.detector,
-      codeGraphBackend: workspace.codeGraph,
-      grepBackend: workspace.grep,
-      dsh: deepAnswerer,
-      maxAnswerChars: answerConfig.maxAnswerChars,
-      topKDefault: answerConfig.candidateTopK,
-      log: (message: string) => log(`[workspace] ${message}`),
-    });
+  const workspaceAnswer = buildWorkspaceRunner(
+    config, gateway, sections, workspace, message => log(`[workspace] ${message}`), deepAnswerer,
+  );
   return new AnswerService({
     gateway,
     sections: sections ?? { getSections: () => null },
@@ -257,9 +256,7 @@ export function assembleComponents(
   config: AppConfig,
   deps: AssembleComponentsDeps,
 ): ServiceHandles {
-  // 注意：这里保持逐处读 `deps.sections`（service 层传入的是 getter，求值 = 「当前已打开的库」）。
-  // 不抽成局部变量：`tests/server-startup.test.ts` 的静态接线锁要求 `buildAnswerService(config, deps.sections, ...)`
-  // 这一字面形状；且两次读取之间没有 await，抛错/换库都不可能发生在中间，语义等价。
+  // 一次装配只读取一次索引句柄。检索、两类回答和控制台均沿用此快照。
   const scope = resolveGatewayScope(config, deps.error);
   const input: AssembleInput = {
     config,
@@ -268,45 +265,46 @@ export function assembleComponents(
     scope,
   };
   // 只构造裸 gateway：联邦 wrapper 由 HTTP 层安装一次（单层）。
-  const gateway = deps.createGateway?.(input) ?? buildGateway(config, scope, deps.sections);
+  const gateway = deps.createGateway?.(input) ?? buildGateway(config, scope, input.sections);
   const memoryTools = deps.createMemoryTools?.(config) ?? createMemoryTools(config);
   const llmRuntime = resolveDshLlmOptions(config, deps.dataDir, deps.profileDir);
   const answer = deps.createAnswer
     ? deps.createAnswer({ ...input, gateway })
     : buildAnswerService(
       config,
-      deps.sections,
+      input.sections,
       gateway,
       deps.error,
       llmRuntime.dshHome,
       llmRuntime,
       deps.workspace,
     );
-  const workspaceAnswer: WorkspaceAnswerRunner | undefined = (() => {
-    if (answer !== undefined && typeof (answer as { answerWorkspace?: unknown }).answerWorkspace === 'function') {
-      return answer as unknown as WorkspaceAnswerRunner;
-    }
-    if (deps.workspace === undefined) return undefined;
-    return new WorkspaceAnswerService({
-      gateway,
-      sections: deps.sections,
-      workspaces: deps.workspace.store,
-      sources: () => resolveSources(config),
-      codeGraph: deps.workspace.detector,
-      codeGraphBackend: deps.workspace.codeGraph,
-      grepBackend: deps.workspace.grep,
-      maxAnswerChars: config.answer?.maxAnswerChars,
-      topKDefault: config.answer?.candidateTopK ?? 15,
-      log: deps.error,
-    });
-  })();
+  const capabilities = bindAnswers(input, gateway, answer, deps);
   return {
     config,
     gateway,
-    ...(answer === undefined ? {} : (!deps.createAnswer && !input.sections ? { workspaceOnly: answer } : { answer })),
+    ...capabilities,
     memoryTools,
     ...(scope.defaultProject === undefined ? {} : { defaultProject: scope.defaultProject }),
+  };
+}
+
+/** HTTP、MCP 和控制台只消费这一份已发布的能力。workspaceOnly 仅供排空和释放。 */
+function bindAnswers(
+  input: AssembleInput,
+  gateway: GatewayRunner,
+  runner: DisposableAnswer | undefined,
+  deps: AssembleComponentsDeps,
+): Pick<ServiceHandles, 'answer' | 'workspaceOnly' | 'workspaceAnswer' | 'sectionsBound'> {
+  const sectionsBound = input.sections !== undefined;
+  const workspaceAnswer = runner && 'answerWorkspace' in runner && typeof runner.answerWorkspace === 'function'
+    ? runner as DisposableAnswer & WorkspaceAnswerRunner
+    : buildWorkspaceRunner(input.config, gateway, input.sections, deps.workspace, deps.error);
+  // 显式注入的普通回答器独立决定是否可用，不要求绑定本地索引。
+  const ordinary = sectionsBound || deps.createAnswer !== undefined;
+  return {
+    sectionsBound,
+    ...(runner === undefined ? {} : ordinary ? { answer: runner } : { workspaceOnly: runner }),
     ...(workspaceAnswer === undefined ? {} : { workspaceAnswer }),
-    sectionsBound: deps.sections !== undefined,
   };
 }

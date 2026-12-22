@@ -1,3 +1,4 @@
+import { DEFAULT_ANSWER } from '../answer/defaults.js';
 /**
  * LLM 设置门面（spec §3.2 / §4，决策 D2：HTTP 路由归 T5，本文件只提供 view/save/clearKey/test）。
  *
@@ -328,7 +329,7 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
   const view = (): LlmSettingsView => {
     const config: AppConfig = settings.config();
     const llm = config.llm ?? DEFAULT_LLM();
-    const answer = config.answer;
+    const answer = config.answer ?? DEFAULT_ANSWER;
     const capability = modelCapability(llm.model);
     const digest = settings.snapshot?.().digest;
     return {
@@ -343,10 +344,10 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
       availableReasoningEfforts: [...capability.efforts],
       availableReasoningEffortsSource: capability.source,
       answer: {
-        mode: answer?.mode ?? 'auto',
-        candidateTopK: answer?.candidateTopK ?? 15,
-        timeoutMs: answer?.timeoutMs ?? 30_000,
-        citationCheck: answer?.citationCheck ?? 'heuristic',
+        mode: answer.mode,
+        candidateTopK: answer.candidateTopK,
+        timeoutMs: answer.timeoutMs,
+        citationCheck: answer.citationCheck,
       },
       ...(lastTest === undefined ? {} : { lastTest }),
     };

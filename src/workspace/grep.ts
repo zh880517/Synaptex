@@ -1,3 +1,4 @@
+import { WORKSPACE_TOOL_TIMEOUT_MS } from '../answer/defaults.js';
 /**
  * `code_grep` 后端（plan §7.3 / §13 / plan.md §3.5）：
  * 字面量、大小写敏感；后端顺序固定 `rg` →（workspace 有 `.git`）`git grep` → 内置 Node 文本扫描。
@@ -26,7 +27,7 @@ export const GREP_CONTEXT_MAX = 10;
 export const GREP_CONTEXT_DEFAULT = 2;
 export const GREP_SKIP_DIRS: ReadonlySet<string> = new Set(['.git', 'node_modules', '.codegraph', 'dist', 'build']);
 export const GREP_MAX_FILE_BYTES = 1024 * 1024;
-export const GREP_TOOL_TIMEOUT_MS = 8_000;
+export const GREP_TOOL_TIMEOUT_MS = WORKSPACE_TOOL_TIMEOUT_MS;
 
 export interface GrepContextLine {
   line: number;

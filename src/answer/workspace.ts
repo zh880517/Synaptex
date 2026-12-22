@@ -1,3 +1,4 @@
+import { DEFAULT_ANSWER } from './defaults.js';
 import { lookup, pointer, requestContext } from '../kb/pointer.js';
 /**
  * workspace 分支编排（plan §7.1 / §9 / plan.md §3.6）：独立于 `AnswerService` 的可用性。
@@ -105,7 +106,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       try {
         const topK = typeof input.topK === 'number' && Number.isFinite(input.topK) && input.topK >= 1
           ? Math.min(50, Math.floor(input.topK))
-          : (this.deps.topKDefault ?? 15);
+          : (this.deps.topKDefault ?? DEFAULT_ANSWER.candidateTopK);
         const response = await withWorkspaceTimeout(
           this.deps.gateway.search(query, topK, kbContext),
           remaining(),
@@ -192,7 +193,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       );
       const trimmed = typeof text === 'string' ? text.trim() : '';
       if (trimmed !== '') {
-        const max = this.deps.maxAnswerChars ?? 900;
+        const max = this.deps.maxAnswerChars ?? DEFAULT_ANSWER.maxAnswerChars;
         return {
           query,
           text: trimmed.length > max ? trimmed.slice(0, max) : trimmed,

@@ -45,7 +45,6 @@ interface ConcurrentDshHarness {
   runtime: any;
   sessions: Map<string, SessionRecord>;
   defsBySession: Map<string, Record<string, any>>;
-  setAnswererRuntime(answerer: DshAnswerer): void;
 }
 
 /**
@@ -130,9 +129,6 @@ function makeConcurrentHarness(expectedConcurrent: number): ConcurrentDshHarness
     runtime,
     sessions,
     defsBySession,
-    setAnswererRuntime(answerer: DshAnswerer) {
-      (answerer as unknown as { runtime: unknown }).runtime = runtime;
-    },
   };
 }
 
@@ -185,6 +181,7 @@ describe('R5 workspace 并发请求隔离（行为级）', () => {
 
       const harness = makeConcurrentHarness(2);
       const answerer = new DshAnswerer({
+        boot: async () => harness.runtime,
         provider: 'litllm',
         model: 'deepseek-flash',
         useTools: true,
@@ -192,7 +189,6 @@ describe('R5 workspace 并发请求隔离（行为级）', () => {
         sections: { getSections: () => null } as unknown as SectionStore,
         log: () => undefined,
       });
-      harness.setAnswererRuntime(answerer);
 
       const service = new WorkspaceAnswerService({
         gateway,

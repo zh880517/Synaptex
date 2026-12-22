@@ -300,7 +300,7 @@ describe('I-2 回归：dataDir 必须传给 DSH home', () => {
     const assembleSource = readFileSync(path.join(WORKSPACE_ROOT, 'src', 'service', 'assemble.ts'), 'utf8');
     assert.match(
       assembleSource,
-      /buildAnswerService\(\s*config,\s*deps\.sections,\s*gateway,\s*deps\.error,\s*llmRuntime\.dshHome,\s*llmRuntime,(?:\s*deps\.workspace,?\s*)?\)/,
+      /buildAnswerService\(\s*config,\s*input\.sections,\s*gateway,\s*deps\.error,\s*llmRuntime\.dshHome,\s*llmRuntime,\s*deps\.workspace,?\s*\)/,
       'assemble.ts 必须把 <dataDir>/dsh-home（llmRuntime.dshHome）与运行期 LLM 参数传给 buildAnswerService',
     );
     assert.match(

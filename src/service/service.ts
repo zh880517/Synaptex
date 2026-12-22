@@ -603,8 +603,9 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
         ? '索引: 未构建（实时查 OpenViking）'
         : `索引: ${counts.documents} docs / ${counts.sections} sections`,
     );
-    const answerOn = components.current().answer !== undefined;
-    info(`LLM answer: ${answerOn ? `on (DSH/${config.llm?.model ?? 'unknown'})` : 'off（/api/answer 需要 LLM key）'}`);
+    const { answer, sectionsBound } = initial;
+    const missing = keySource === 'none' ? '需要 LLM key' : !sectionsBound ? '需要先建立章节索引' : '请查看诊断日志';
+    info(`LLM answer: ${answer ? `on (DSH/${config.llm?.model ?? 'unknown'})` : `off（/api/answer ${missing}）`}`);
     info(`LLM key: source=${keySource}`);
     info(`DSH profile: ${profile.paths.dir}`);
     logFederationBanner(config, components.current().memoryTools, info);

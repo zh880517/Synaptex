@@ -1,7 +1,7 @@
 /**
  * T3 思考强度落到 `agentOptions` 的行为断言（`DshAnswerer`）。
  *
- * 不起 DSH：把 `DshAnswerer` 的私有 `runtime` 换成假 runtime（`ctx.get('agents')` + `ctx.on`），
+ * 不起 DSH：注入假 runtime（`ctx.get('agents')` + `ctx.on`），
  * 断言 `agents.create()` 实参里的 `agentOptions`：
  * ① 显式档位原样进入；② `auto`/缺省**没有** `reasoningEffort` 键（spec §4.1-3、D-5）。
  */
@@ -18,7 +18,7 @@ interface Captured {
 }
 
 /** 假 DSH runtime：create 时把 agentOptions 记下来，并同步回一条 assistant 文本。 */
-function fakeRuntime(captured: Captured): unknown {
+function fakeRuntime(captured: Captured) {
   let emit: ((session: { id: string }, event: unknown) => void) | undefined;
   return {
     ctx: {
@@ -58,6 +58,7 @@ function fakeRuntime(captured: Captured): unknown {
 async function runWith(options: { reasoningEffort?: string; profileDir?: string }): Promise<Captured> {
   const captured: Captured = { agentOptions: {} };
   const answerer = new DshAnswerer({
+    boot: async () => fakeRuntime(captured),
     provider: 'litllm',
     model: 'deepseek-flash',
     useTools: false,
@@ -65,8 +66,6 @@ async function runWith(options: { reasoningEffort?: string; profileDir?: string 
     ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
     ...(options.profileDir === undefined ? {} : { profileDir: options.profileDir }),
   });
-  // 只替换 runtime，避免 bootDsh（测试不启动 DSH）。
-  (answerer as unknown as { runtime: unknown }).runtime = fakeRuntime(captured);
   const digest = await answerer.answer('问题', SECTIONS);
   assert.equal(digest.points.length, 0, 'answerable=false 应得空答案');
   return captured;
@@ -98,9 +97,17 @@ describe('DshAnswerer：reasoningEffort → agentOptions', () => {
     assert.equal('reasoningEffort' in captured.agentOptions, false);
   });
 
-  it('profileDir 被构造期保存（供 bootDsh 用运行时 profile）', () => {
-    const answerer = new DshAnswerer({ profileDir: 'D:\\fake\\dsh-profile' });
-    const stored = answerer as unknown as { profileDir?: string };
-    assert.equal(stored.profileDir, 'D:\\fake\\dsh-profile');
+  it('profileDir 被构造期保存并在首次调用时传给 bootDsh', async () => {
+    const dirs: (string | undefined)[] = [];
+    const answerer = new DshAnswerer({
+      profileDir: 'D:\\fake\\dsh-profile',
+      boot: async options => {
+        dirs.push(options?.profileDir);
+        return fakeRuntime({ agentOptions: {} });
+      },
+    });
+    assert.deepEqual(dirs, []);
+    await answerer.answer('问题', SECTIONS);
+    assert.deepEqual(dirs, ['D:\\fake\\dsh-profile']);
   });
 });

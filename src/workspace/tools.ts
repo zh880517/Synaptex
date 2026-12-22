@@ -1,3 +1,4 @@
+import { WORKSPACE_TOOL_TIMEOUT_MS } from '../answer/defaults.js';
 /**
  * 内嵌 DSH 的代码工具注册（plan §7.3 / §13 / plan.md §3.5）：
  * `codegraph_search` / `codegraph_read` / `code_grep`。
@@ -16,7 +17,7 @@ import type { GrepBackend } from './grep.js';
 
 export const CODE_TOOL_NAMES = ['codegraph_search', 'codegraph_read', 'code_grep'] as const;
 export type CodeToolName = (typeof CODE_TOOL_NAMES)[number];
-export const CODE_TOOL_TIMEOUT_MS = 8_000;
+export const CODE_TOOL_TIMEOUT_MS = WORKSPACE_TOOL_TIMEOUT_MS;
 export const BUDGET_INSTRUCTION = '不要再调用工具；立刻用已获得内容输出最终答案正文。';
 
 export interface CodeToolBinding {

@@ -1172,6 +1172,7 @@ test('DshAnswerer.answer：每次请求把 context 传给 registerTools（fake r
     useTools: true,
     log: () => undefined,
     timeoutMs: 500,
+    boot: async () => ({ ...runtime, async dispose() {} }),
   });
   const toolsBySession = new Map<string, Map<string, any>>();
   const runtime = {
@@ -1197,7 +1198,6 @@ test('DshAnswerer.answer：每次请求把 context 传给 registerTools（fake r
       on: () => () => undefined,
     },
   };
-  (answerer as any).ensureRuntime = async () => runtime;
   // 没有 assistant 文本时 answer 会抛错，但 setup 已执行；本用例只验证 context 闭包接线。
   await answerer.answer('q', [], { project: 'p9', scopes: ['global'] }).catch(() => undefined);
   const tools = [...toolsBySession.values()][0];

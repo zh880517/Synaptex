@@ -1,3 +1,4 @@
+import { DEFAULT_ANSWER } from './defaults.js';
 import { lookup, pointer, requestContext } from '../kb/pointer.js';
 import type {
   AnswerDigest,
@@ -97,12 +98,12 @@ export class AnswerService implements AnswerRunner {
     this.fastAnswerer = options.fastAnswerer;
     this.deepAnswerer = options.deepAnswerer;
     this.verifier = options.verifier;
-    this.mode = options.mode ?? 'auto';
-    this.candidateTopK = options.candidateTopK ?? 15;
-    this.citationCheck = options.citationCheck ?? 'heuristic';
+    this.mode = options.mode ?? DEFAULT_ANSWER.mode;
+    this.candidateTopK = options.candidateTopK ?? DEFAULT_ANSWER.candidateTopK;
+    this.citationCheck = options.citationCheck ?? DEFAULT_ANSWER.citationCheck;
     this.citationMinSupport = normalizeSupport(options.citationMinSupport, DEFAULT_CITATION_MIN_SUPPORT);
     this.citationKeepSupport = normalizeSupport(options.citationKeepSupport, DEFAULT_CITATION_KEEP_SUPPORT);
-    this.answerability = options.answerability ?? 'heuristic';
+    this.answerability = options.answerability ?? DEFAULT_ANSWER.answerability;
     this.answerabilityMinLexical = options.answerabilityMinLexical ?? DEFAULT_ANSWERABILITY_MIN_LEXICAL;
     this.answerabilityMinScore = options.answerabilityMinScore ?? DEFAULT_ANSWERABILITY_MIN_SCORE;
     this.logSink = options.log ?? ((message) => { process.stderr.write(`[answer] ${message}\n`); });

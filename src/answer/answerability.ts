@@ -1,9 +1,10 @@
+import { DEFAULT_ANSWER } from './defaults.js';
 import type { SearchHit } from '../types.js';
 
 /** 默认 top1 lexical 下限：低于该值视为检索结果与问题词面不相关。 */
-export const DEFAULT_ANSWERABILITY_MIN_LEXICAL = 0.045;
+export const DEFAULT_ANSWERABILITY_MIN_LEXICAL = DEFAULT_ANSWER.answerabilityMinLexical;
 /** 默认 top1 score 下限：低于该值视为综合排序不足以支撑回答。 */
-export const DEFAULT_ANSWERABILITY_MIN_SCORE = 0.355;
+export const DEFAULT_ANSWERABILITY_MIN_SCORE = DEFAULT_ANSWER.answerabilityMinScore;
 
 export type AnswerabilityReason = 'no-results' | 'low-lexical' | 'low-score';
 

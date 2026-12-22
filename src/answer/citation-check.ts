@@ -1,3 +1,4 @@
+import { DEFAULT_ANSWER } from './defaults.js';
 import { tokenCoverage, tokenize } from '../kb/section.js';
 import type { AnswerDigest, AnswerPoint, KbSection } from '../types.js';
 
@@ -29,9 +30,9 @@ export interface FilterSupportedResult {
 }
 
 /** 默认启发式覆盖率下限（见 M1.1 Task A 校准）。 */
-export const DEFAULT_CITATION_MIN_SUPPORT = 0.45;
+export const DEFAULT_CITATION_MIN_SUPPORT = DEFAULT_ANSWER.citationMinSupport;
 /** strict 模式“直接保留、不调 verifier”的覆盖率下限。 */
-export const DEFAULT_CITATION_KEEP_SUPPORT = 0.8;
+export const DEFAULT_CITATION_KEEP_SUPPORT = DEFAULT_ANSWER.citationKeepSupport;
 /** 数字锚点缺失的降权系数。 */
 const NUMBER_MISMATCH_PENALTY = 0.5;
 

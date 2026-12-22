@@ -443,7 +443,7 @@ describe('T6 WorkspaceAnswerService：KB 范围与流程', () => {
 // ---------------------------------------------------------------------------
 
 interface DshHarness {
-  runtime: unknown;
+  runtime: import('../src/dsh/boot.js').DshRuntime;
   defs: Map<string, any>;
   state: {
     followupText: string;
@@ -532,6 +532,7 @@ function makeDshAnswerer(options: {
   maxAnswerChars?: number;
 }): DshAnswerer {
   const answerer = new DshAnswerer({
+    boot: async () => options.harness.runtime,
     provider: 'litllm',
     model: 'deepseek-flash',
     useTools: true,
@@ -541,7 +542,6 @@ function makeDshAnswerer(options: {
     ...(options.workspaceTimeoutMs === undefined ? {} : { workspaceTimeoutMs: options.workspaceTimeoutMs }),
     ...(options.maxAnswerChars === undefined ? {} : { maxAnswerChars: options.maxAnswerChars }),
   });
-  (answerer as unknown as { runtime: unknown }).runtime = options.harness.runtime;
   return answerer;
 }
 
@@ -653,6 +653,23 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
     }
   });
 
+  it('Workspace KB 工具超时指示模型输出正文', async () => {
+    const harness = makeDshHarness({ text: 'ok' });
+    const answerer = new DshAnswerer({
+      boot: async () => harness.runtime,
+      gateway: { search: () => new Promise(() => {}) },
+      workspaceToolTimeoutMs: 10,
+    });
+    await answerer.answerWorkspace(fakeDshInput());
+    const pending = harness.defs.get('knowledge_search')!.execute({ query: 'slow' });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const response = JSON.parse(await pending);
+    assert.equal(response.error, 'TOOL_TIMEOUT');
+    assert.match(response.instruction, /答案正文/);
+    assert.doesNotMatch(response.instruction, /JSON/);
+    await answerer.dispose();
+  });
+
   it('knowledge_search 闭包使用本次请求 kbContext；工具预算单项耗尽返回 BUDGET_EXCEEDED', async () => {
     const contexts: Array<SearchContext | undefined> = [];
     const gw: GatewayRunner = {
@@ -695,15 +712,16 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
 
   it('CR-2：ensureRuntime boot 挂起也受 workspaceTimeoutMs 约束（20ms 内 reject，不挂住）', async () => {
     const harness = makeDshHarness({ text: 'ok' });
-    const answerer = makeDshAnswerer({ harness, gateway: noGateway, sections, workspaceTimeoutMs: 20 });
-    // 模拟 boot 永不 resolve：把 booting 单飞设为悬挂 Promise（ensureRuntime 直接复用它）。
-    const internal = answerer as unknown as { runtime: unknown; booting: Promise<never> | undefined };
-    internal.runtime = undefined;
-    internal.booting = new Promise<never>(() => undefined);
+    let count = 0;
+    const answerer = new DshAnswerer({
+      gateway: noGateway, sections, workspaceTimeoutMs: 20,
+      boot: () => ++count === 1 ? new Promise(() => {}) : Promise.resolve(harness.runtime),
+    });
     const started = Date.now();
     await assert.rejects(() => answerer.answerWorkspace(fakeDshInput()), /timeout/i);
     assert.ok(Date.now() - started < 1000, 'boot 挂起必须在超时窗口内返回');
-    assert.equal(internal.booting, undefined, '超时后必须隔离悬挂的 booting 单飞，后续请求可重新 boot');
+    assert.equal(await answerer.answerWorkspace(fakeDshInput()), 'ok');
+    assert.equal(count, 2, '超时后重新启动，不复用悬挂的 promise');
   });
 
   it('CR-11：kbEnabled:true 但 kbContext 缺失 → 不注册 knowledge_*，prompt 不声称 KB 可用', async () => {
