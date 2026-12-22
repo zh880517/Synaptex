@@ -7,7 +7,7 @@
 ## 前置条件
 
 * Windows 10/11，PowerShell 5.1（系统自带 `powershell.exe`）或更高。
-* **Node.js 24.x**：`>=24.9.0 <25`（与 `package.json#engines` 一致），`node.exe` 在 `PATH` 首位；`npm.cmd` 可用。用 Node 26 运行 `npm run build`/`npm test` 可以，但部署工具会明确拒绝 Node 26 并提示切换到 Node 24。
+* **Node.js 26.x** 或 **24.x（至少 24.9.0）**，安装一套即可。安装、更新和托盘使用系统 `PATH` 中优先找到的 `node.exe`。确保 `npm.cmd` 可用。
 * 发布包 `.tgz`（干净检出后依次执行 `npm ci`、`npm run build`、`npm test`、`node scripts/cli-probe.mjs --self-test`、`npm run release:check`，通过后再用 `npm pack` 产生，文件名形如 `synaptex-cli-0.2.0.tgz`）。包内已含 `dist/`、`profiles/`、`web/`、`tray-host/`、`deploy/`。
 * 安装/更新暂存会调用 `npm install --omit=dev`，需要能访问 npm registry（或已有可用缓存/镜像）；**健康检查不访问外网**，只连本机回环端口。
 
@@ -28,7 +28,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 
 `install.ps1` 做这些事：
 
-1. 校验 Node 24、npm、发布包与目标目录（目标已存在则拒绝，除非用 `update.ps1`）。
+1. 校验 Node 版本、npm、发布包与目标目录（目标已存在则拒绝，除非用 `update.ps1`）。
 2. 在 `<InstallDir 的父目录>\.synaptex-staging-<名>-<随机>` 里 `npm install --omit=dev --no-save <tgz>` 安装运行依赖。
 3. 校验包布局（`dist/src/server/main.js`、`profiles/`、`web/`、`tray-host/`、`deploy/`）并做**隔离数据目录**的真实健康检查：启动服务 → `GET /health` 200 → `POST /api/shutdown` 202 → 进程退出码 0。失败会清理 staging，不会留下半安装目录。
 4. 把 staging 移入安装目录，写 `synaptex-install.json`（版本、包名、sha256、时间、安装者；是卸载/更新认领目录的唯一标记）。

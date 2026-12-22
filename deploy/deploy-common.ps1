@@ -199,6 +199,12 @@ function Get-SynaptexTail {
 # 运行时定位 / 包校验
 # ---------------------------------------------------------------------------
 
+function Test-SynaptexNodeVersion {
+    param([string]$Version)
+    if ($Version -notmatch '^v(\d+)\.(\d+)\.(\d+)$') { return $false }
+    return ($Matches[1] -eq '26' -or ($Matches[1] -eq '24' -and [int]$Matches[2] -ge 9))
+}
+
 function Find-SynaptexNodeRuntime {
     [CmdletBinding()]
     param()
@@ -215,7 +221,7 @@ function Find-SynaptexNodeRuntime {
         }
     }
     if ([string]::IsNullOrWhiteSpace($nodePath) -or -not (Test-Path -LiteralPath $nodePath -PathType Leaf)) {
-        throw '找不到 Node.js（需要 24.x：>=24.9.0 <25）。请安装并确保 node.exe 在 PATH 中。'
+        throw '找不到 Node.js。请安装 Node 26.x 或 24.x（至少 24.9.0），确保 node.exe 在 PATH 中。'
     }
 
     # 不要在这里接 Select-Object -First 1：PS 5.1 会提前截断原生命令管道，
@@ -226,10 +232,8 @@ function Find-SynaptexNodeRuntime {
     if ($code -ne 0 -or $version -notmatch '^v(\d+)\.(\d+)\.(\d+)') {
         throw ('无法识别 Node.js 版本：' + $nodePath)
     }
-    $major = [int]$Matches[1]
-    $minor = [int]$Matches[2]
-    if ($major -ne 24 -or $minor -lt 9) {
-        throw ('需要 Node.js >=24.9.0 <25（当前 ' + $version + '，路径 ' + $nodePath + '）。请把 Node 24 放到 PATH 首位后重试。')
+    if (-not (Test-SynaptexNodeVersion $version)) {
+        throw ('需要 Node.js 26.x 或 24.x（至少 24.9.0），当前 ' + $version + '，路径 ' + $nodePath + '。请检查 PATH。')
     }
     return [pscustomobject]@{ Path = $nodePath; Version = $version }
 }
@@ -245,7 +249,7 @@ function Find-SynaptexNpmCommand {
         $candidate = Join-Path $programFiles 'nodejs\npm.cmd'
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }
-    throw '找不到 npm.cmd；请先安装 Node.js 24.x（含 npm）。'
+    throw '找不到 npm.cmd；请安装包含 npm 的 Node.js。'
 }
 
 function Invoke-SynaptexNativeCapture {

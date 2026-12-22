@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* Windows 安装和更新支持系统 Node 26.x，保留 Node 24.9+ 的 24.x 兼容性。只需安装其中一个版本。
+
 * MCP 支持按工作区独立索引 Markdown。根目录配置 `.synaptex/config.json` 后，首次访问自动建立本地数据库并监听文件变化。不同分支目录互相隔离，未配置的项目沿用已有映射和代码查证。
 
 * 新增内嵌 Markdown 知识源。支持从控制台选择本机目录，与 OpenViking 混合使用。重建时增量更新 SQLite 全文和语义索引，使用本机 Ollama bge-m3，模型不可用时自动使用全文检索。只管理当前内容。

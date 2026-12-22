@@ -7,7 +7,7 @@ M2 T8 交付的**用户入口**：一个常驻托盘图标，启动/守护本机
 ## 前置条件
 
 * Windows 10/11（仅 Windows；依赖 WinForms `NotifyIcon` 与 `Global\` 命名 Mutex）。
-* Node `24.x`（`package.json#engines`）在 `PATH` 中（或装在 `%ProgramFiles%\nodejs\node.exe`）。
+* Node 26.x 或 24.x（至少 24.9.0）在 `PATH` 中（或装在 `%ProgramFiles%\nodejs\node.exe`）。
 * **用发布包安装（推荐）**：执行 `deploy\install.ps1 -Package <tgz>`；安装器会把包内 `node_modules\@synaptex\cli\tray-host\synaptex-tray.vbs` 配成开始菜单快捷方式（可选桌面/自启），不需要手工构建。
 * **直接从源码仓库启动**：仓库已完成依赖安装与构建：
 

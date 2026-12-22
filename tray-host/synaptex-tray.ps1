@@ -657,7 +657,7 @@ function Start-ServiceChild {
     $nodeExe = Find-NodeExe
     if ($null -eq $nodeExe) {
         $script:LastStartFailureKind = 'no-node'
-        $script:LastStartFailureHint = '未找到 Node（需 Node 24.x，见 tray.log）'
+        $script:LastStartFailureHint = '未找到 Node（需 Node 26.x 或 24.x 且至少 24.9.0，见 tray.log）'
         Write-TrayLog -Level ERROR -Event 'service-start' -Data @{
             status = 'preflight-failed'
             check = 'node'

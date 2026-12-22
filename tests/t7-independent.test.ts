@@ -331,8 +331,8 @@ describe('T7 独立验收：CI 工作流', () => {
       assert.doesNotMatch(smoke, /npm\s+(?:i|install)\s+-g\b/, '安装冒烟不得做全局安装');
     }
 
-    // 文本层断言（不依赖 YAML 解析）：Node 24 矩阵 + 新冒烟关键行。
-    assert.match(text, /node-version: \['24\.x'\]/);
+    // 两条受支持的 Node 版本线都跑构建和安装冒烟。
+    assert.match(text, /node-version: \['24\.x', '26\.x'\]/);
     assert.ok(text.includes('dist/src/server/main.js'));
     assert.ok(text.includes('node_modules/.bin/synaptex'));
     assert.doesNotMatch(text, /--help/);

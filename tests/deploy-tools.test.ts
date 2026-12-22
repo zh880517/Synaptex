@@ -65,6 +65,18 @@ function parseJsonOutput<T>(run: { status: number | null; stdout: string; stderr
 
 const shell = findPowerShell();
 
+it('部署支持正式版 Node 26 和 24.9+，不误收其他主版本或预发布版', t => {
+  if (!shell) return t.skip('PowerShell');
+  const run = runPsDriver(shell, `
+$ErrorActionPreference = 'Stop'
+. ${psQuote(COMMON)}
+$accepted = @('v24.8.9','v24.9.0','v24.24.0','v25.1.0','v26.0.0','v26.13.1','v26.1.0-rc.1','v27.0.0' |
+    Where-Object { Test-SynaptexNodeVersion $_ })
+@{accepted=$accepted} | ConvertTo-Json -Compress
+`);
+  assert.deepEqual(parseJsonOutput(run), { accepted: ['v24.9.0', 'v24.24.0', 'v26.0.0', 'v26.13.1'] });
+});
+
 it('非本地代码页的快捷方式文件名可保存、读回并验证归属', (t) => {
   if (!shell || process.platform !== 'win32') return t.skip('Windows');
   const base = makeTempDir('shortcut-unicode-');

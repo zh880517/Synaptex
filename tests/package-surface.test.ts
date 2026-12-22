@@ -105,7 +105,7 @@ describe('T7 包面与用户面契约', () => {
   it('package.json：包身份不变量（name/engines；不硬编码 version）', () => {
     const pkg = readPackage();
     assert.equal(pkg.name, '@synaptex/cli');
-    assert.equal(pkg.engines?.node, '>=24.9.0 <25');
+    assert.equal(pkg.engines?.node, '>=24.9.0 <25 || >=26.0.0 <27');
     assert.equal(typeof pkg.version, 'string');
   });
 

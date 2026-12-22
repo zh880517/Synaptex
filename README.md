@@ -24,7 +24,7 @@
 
 ## 要求
 
-* Node `>=24.9.0 <25`（`package.json#engines`，发布目标是 Node 24 LTS）；开发机 Node 26 可构建/测试，但 `/api/answer` 与发布冒烟以 Node 24 为准。
+* 安装一套 Node.js 即可。推荐使用 Node 26.x，也兼容 24.9.0 及以上的 24.x。安装器、托盘与服务共用系统的 `node.exe`。
 * 知识源可选本地 Markdown 目录或 OpenViking。预设源仍为 `http://127.0.0.1:1933` 上的 `viking://resources/mlbb/battle`。只用本地目录时无需启动 OpenViking。
 * `/api/answer` 需要 LLM key（默认环境变量 `LITLLM_API_KEY`）；纯检索不需要 DSH/LLM。
 
@@ -57,7 +57,7 @@
 
 ### Windows 本地部署（推荐）
 
-前置：Windows 10/11、**Node 24.x**（`>=24.9.0 <25`）`node.exe` 在 `PATH` 首位、`npm.cmd` 可用。先拿到发布包 `synaptex-cli-0.2.0.tgz`（由维护者按下文构建和检查后打包，或包管理方提供）。
+前置：Windows 10/11、**Node 26.x** 或 **24.x（至少 24.9.0）**，`node.exe` 在 `PATH` 首位、`npm.cmd` 可用。先拿到发布包 `synaptex-cli-0.2.0.tgz`（由维护者按下文构建和检查后打包，或包管理方提供）。
 
 ```powershell
 $pkg = (Resolve-Path .\synaptex-cli-0.2.0.tgz).Path
@@ -78,7 +78,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 > 开发/排障：`npm run serve`（= `node dist/src/server/main.js`）直接起服务，托盘会以 attach 只读模式托管（不接管/不 kill）；也可直接双击仓库内 `tray-host/synaptex-tray.vbs` 或运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\synaptex-tray.ps1`（可见控制台）。设计见 [web-console-design.md](docs/web-console-design.md)。
 
 ```powershell
-npm ci              # 按 package-lock.json 安装（开发机 Node 26 也可）
+npm ci              # 按 package-lock.json 安装
 npm run build       # tsc → dist/
 npm run serve       # 启动服务入口 http://127.0.0.1:4318（= node dist/src/server/main.js）
 ```
@@ -172,7 +172,7 @@ node dist/src/cli.js answer 技能施法主链路 --mode fast  # 答案与 citat
 3. 内网 registry 人工 `npm publish`（需凭据；可先用 `npm publish --dry-run` 看清单）。
 4. 发布后在新机器按本 README「安装」复验：用 `deploy\install.ps1 -Package <tgz>` 做干净安装 → 隔离健康检查通过 → 从开始菜单启动托盘并打开 `/settings`；再跑一次人工回归。
 
-CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/server/main.js` 存在、无 `.bin/synaptex`、启动后 `/health` 200、SIGTERM 优雅退出 0、端口释放）。CI **不跑**需要 live OpenViking/KB 的任何命令，也不跑 Windows 部署脚本；真实 KB/部署验收属发布前人工门禁。**已在本地 Node 24.24.0 + Windows PowerShell 5.1 实跑** `npm test`、`release.mjs --check`、`deploy/install.ps1`、`deploy/update.ps1`（成功与失败回滚）、`uninstall.ps1`（证据见 [部署验收记录](docs/deployment-acceptance.md)）；当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、真实 LLM/OpenViking 与托盘桌面交互待人工（详见 [开发计划 §6.4](docs/development-plan.md)）。
+CI（`.github/workflows/ci.yml`，Node 24.x 和 26.x）覆盖 `npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/server/main.js` 存在、无 `.bin/synaptex`、启动后 `/health` 200、SIGTERM 优雅退出 0、端口释放）。CI **不跑**需要 live OpenViking/KB 的任何命令，也不跑 Windows 部署脚本；真实 KB/部署验收属发布前人工门禁。**已在本地 Node 24.24.0 + Windows PowerShell 5.1 实跑** `npm test`、`release.mjs --check`、`deploy/install.ps1`、`deploy/update.ps1`（成功与失败回滚）、`uninstall.ps1`（证据见 [部署验收记录](docs/deployment-acceptance.md)）；当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、真实 LLM/OpenViking 与托盘桌面交互待人工（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 配置
 
@@ -388,7 +388,7 @@ M1.3 新增（默认关闭；历史口径：下列 MCP `synaptex_search` 已于 
 M1.4 新增（发布与运维，2026-12-07）：
 
 * 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **162 项 / ≈346173 B（2026-12-09 P4 收口实测；P3 收口 158 项 / 321354 B、P2 收口 156 项 / 303496 B、T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B）**。
-* 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/release-check/test/probe/pack/干净目录安装冒烟（服务入口 + `/health`），不跑 live OpenViking 探针）。
+* 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x 和 26.x：`npm ci`/build/release-check/test/probe/pack/干净目录安装冒烟（服务入口 + `/health`），不跑 live OpenViking 探针）。
 * 升级/发布前人工回归清单：build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run；自动门禁脚本已随阶段产物移除。
 * 索引迁移前自动备份：旧库（`user_version<3` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
 * 可观测性：`GET /api/stats`（检索量 / p50 / p95 / degraded / 反馈，`?since=` 窗口）+ `/api/search`、`/api/answer` 单行 JSON 结构化日志（stderr，query ≤120 字符，不打印密钥）。
@@ -481,9 +481,9 @@ node scripts/browser/run.mjs                  # O2 / O6，使用本机 Chrome �
 node scripts/browser/windows.mjs              # Windows 安装包、服务、DPAPI、MCP 和浏览器
 ```
 
-浏览器脚本独立安装锁定的 Playwright Core，可用 `SYNAPTEX_TEST_BROWSER` 指定 Chromium 可执行文件。Windows 安装回归需要 Node 24 和 PowerShell 5.1。安装依赖需要 npm registry，KB 和模型请求只使用回环替身。
+浏览器脚本独立安装锁定的 Playwright Core，可用 `SYNAPTEX_TEST_BROWSER` 指定 Chromium 可执行文件。Windows 安装回归需要受支持的 Node 和 PowerShell 5.1。安装依赖需要 npm registry，KB 和模型请求只使用回环替身。
 
-`dsh-check`（内部命令 `node dist/src/cli.js dsh-check`）需要 Node 24 + DSH 依赖，作为手动冒烟，不进 `npm test`。
+`dsh-check`（内部命令 `node dist/src/cli.js dsh-check`）需要受支持的 Node 和 DSH 依赖，作为手动冒烟，不进 `npm test`。
 
 真实 CodeGraph 手工冒烟不纳入自动门禁（`npm test` 全部离线、不触真实 CodeGraph/LLM）：2026-12-16 已执行并留证（CLI 定位、`status --json`、过期 `sync`、真实 `codegraph_search`/`codegraph_read`、不可用/failure 回退 grep、MCP 带 `workspace` 无 LLM key 的 KB 回退端到端），并在 F1 修复后复验真实 `git grep` 后端（无 `rg` 的 git 仓库：已跟踪文件命中、未跟踪文件不命中、参数不含 `-s`；记录见 `.tmp/workspace-code-answer/smoke-report.md`，gitignore 临时目录；残余限制与待人工见架构文档 §24.10）。
 

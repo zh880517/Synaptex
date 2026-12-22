@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Synaptex：本地知识检索网关（OpenViking KB → 章节级索引 → 最小答案），HTTP + Web 控制台 + MCP（**无用户 CLI**）。
-Node `>=24.9.0 <25`（开发机 Node 26 可构建/测试）。
+Node `>=24.9.0 <25 || >=26.0.0 <27`（推荐系统 Node 26.x，无需并行安装多个版本）。
 
 ## 开发收尾
 
