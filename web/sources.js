@@ -10,11 +10,41 @@ import { renderWorkspaces } from './workspaces.js';
 import { syncConfigSave } from './config.js';
 
 // ---------------------------------------------------------------------------
-// OpenViking 源区块
+// 知识源区块
 // ---------------------------------------------------------------------------
 
-function blankSource() {
-  return { id: '', baseUrl: '', kbUri: '', project: '', scope: 'project', enabled: true };
+var markdownUrl = 'local://markdown';
+var singleDraft = {};
+
+function blankSource(local) {
+  return { id: '', baseUrl: local ? markdownUrl : '', kbUri: '', project: '', scope: 'project', enabled: true };
+}
+
+// 两种类型的地址草稿分开保留，避免把本地目录作为远端 kbUri 发送。
+function switchType(row, local) {
+  if (local === (row.baseUrl === markdownUrl)) return;
+  if (local) {
+    row.remoteUrl = row.baseUrl;
+    row.remoteUri = row.kbUri;
+    row.baseUrl = markdownUrl;
+    row.kbUri = row.localRoot || '';
+  } else {
+    row.localRoot = row.kbUri;
+    row.baseUrl = row.remoteUrl || '';
+    row.kbUri = row.remoteUri || '';
+  }
+}
+
+function renderSingleType() {
+  var local = formValue('source-base-url') === markdownUrl;
+  var type = byId('source-type');
+  var address = byId('source-address');
+  var label = byId('source-root-label');
+  var root = byId('source-kb-uri');
+  if (type) type.value = local ? 'markdown' : 'remote';
+  if (address) address.hidden = local;
+  if (label) label.textContent = local ? '本机目录绝对路径' : '知识库 URI（kbUri）';
+  if (root) root.placeholder = local ? 'D:\\Knowledge\\docs' : 'viking://resources/mlbb/battle';
 }
 
 function toggleSourcesMode() {
@@ -34,6 +64,7 @@ function rowField(row, key, type) {
   input.value = row[key] === undefined || row[key] === null ? '' : String(row[key]);
   input.addEventListener('input', function () {
     row[key] = input.value;
+    if (key === 'project') renderDefaultProject();
   });
   return input;
 }
@@ -52,7 +83,24 @@ function renderRows() {
 function sourceRow(row, index) {
   var tr = el('tr');
   tr.append(cellInput(row, index, 'id'));
-  tr.append(cellInput(row, index, 'baseUrl'));
+  var endpoint = el('td');
+  var type = el('select');
+  type.setAttribute('aria-label', '知识源 ' + (index + 1) + ' 类型');
+  type.append(el('option', null, 'OpenViking'), el('option', null, '本地 Markdown'));
+  var local = row.baseUrl === markdownUrl;
+  type.value = local ? '本地 Markdown' : 'OpenViking';
+  type.addEventListener('change', function () {
+    switchType(row, type.value === '本地 Markdown');
+    renderRows();
+  });
+  endpoint.append(type);
+  if (!local) {
+    var address = rowField(row, 'baseUrl', 'url');
+    address.setAttribute('data-field', 'sources[' + index + '].baseUrl');
+    address.placeholder = 'http://127.0.0.1:1933';
+    endpoint.append(address);
+  }
+  tr.append(endpoint);
   tr.append(cellInput(row, index, 'kbUri'));
   tr.append(cellInput(row, index, 'project'));
 
@@ -106,6 +154,7 @@ function sourceRow(row, index) {
 function cellInput(row, index, key) {
   var td = el('td');
   var input = rowField(row, key, 'text');
+  if (key === 'kbUri') input.placeholder = row.baseUrl === markdownUrl ? '本机目录绝对路径' : 'viking://resources/…';
   input.setAttribute('data-field', 'sources[' + index + '].' + key);
   td.append(input);
   return td;
@@ -143,6 +192,8 @@ function renderSources() {
   toggleSourcesMode();
   setValue('source-base-url', view.openviking && view.openviking.baseUrl);
   setValue('source-kb-uri', view.openviking && view.openviking.kbUri);
+  singleDraft = {};
+  renderSingleType();
   setValue('source-project', view.openviking && view.openviking.project);
   state.rows = Array.isArray(view.sources)
     ? view.sources.map(function (source) {
@@ -205,7 +256,7 @@ function sourcesSaveBody() {
 
 async function onSourcesSave() {
   clearFieldErrors();
-  if (!confirmAction('保存并热应用 OpenViking 源配置？')) return;
+  if (!confirmAction('保存并应用当前知识源配置？')) return;
   await request(async function () {
     try {
       var result = await api('PUT', '/api/settings/sources', sourcesSaveBody());
@@ -228,7 +279,7 @@ async function onSourcesSave() {
 async function testRow(row) {
   clearFieldErrors();
   if (!row.baseUrl || !row.kbUri) {
-    notice('warn', ['请先填写该源的 baseUrl 与 kbUri。']);
+    notice('warn', [row.baseUrl === markdownUrl ? '请填写本机目录绝对路径。' : '请先填写该源的 baseUrl 与 kbUri。']);
     return;
   }
   await request(async function () {
@@ -245,7 +296,7 @@ async function testRow(row) {
 
 function showProbeResult(result, prefix) {
   var ok = result && result.ok === true;
-  var text = String(prefix || '') + (ok ? '连通' : '不可用')
+  var text = String(prefix || '') + (ok ? (result.baseUrl === markdownUrl ? '已找到 Markdown 文件' : '连通') : '不可用')
     + ' · ' + String(result && result.latencyMs !== undefined ? result.latencyMs : '-') + ' ms'
     + (result && result.baseUrl ? ' · ' + String(result.baseUrl) : '')
     + (result && result.error ? ' · ' + String(result.error) : '');
@@ -268,7 +319,7 @@ async function onSourcesTest() {
   var baseUrl = formValue('source-base-url');
   var kbUri = formValue('source-kb-uri');
   if (!baseUrl || !kbUri) {
-    notice('warn', ['请先填写单源 baseUrl 与 kbUri。']);
+    notice('warn', [baseUrl === markdownUrl ? '请填写本机目录绝对路径。' : '请先填写单源 baseUrl 与 kbUri。']);
     return;
   }
   await request(async function () {
@@ -320,6 +371,17 @@ async function reloadOverviewAndSources() {
 }
 
 function bindSources() {
+  var type = byId('source-type');
+  if (type) {
+    type.addEventListener('change', function () {
+      singleDraft.baseUrl = formValue('source-base-url');
+      singleDraft.kbUri = formValue('source-kb-uri');
+      switchType(singleDraft, type.value === 'markdown');
+      setValue('source-base-url', singleDraft.baseUrl);
+      setValue('source-kb-uri', singleDraft.kbUri);
+      renderSingleType();
+    });
+  }
   var singleRadio = byId('sources-mode-single');
   if (singleRadio) {
     singleRadio.addEventListener('change', function () {
@@ -339,6 +401,13 @@ function bindSources() {
   if (add) {
     add.addEventListener('click', function () {
       state.rows.push(blankSource());
+      renderRows();
+    });
+  }
+  var local = byId('sources-add-local');
+  if (local) {
+    local.addEventListener('click', function () {
+      state.rows.push(blankSource(true));
       renderRows();
     });
   }

@@ -129,7 +129,7 @@
 <main>
   <header>
     <h1>本地知识检索</h1>
-    <p>在 OpenViking 知识库中查找章节与原文</p>
+    <p>在本地 Markdown 和 OpenViking 知识库中查找章节与原文</p>
   </header>
 
   <form id="search-form" autocomplete="off">
@@ -222,6 +222,9 @@
     const parts = [results.length + ' 条结果'];
     if (payload && typeof payload.latencyMs === 'number') parts.push(payload.latencyMs + ' ms');
     parts.push(degraded ? '降级模式' : '正常');
+    for (const item of payload?.embeddedRetrieval || []) {
+      parts.push(item.sourceId + (item.mode === 'hybrid' ? ' · 全文与向量' : ' · 仅全文'));
+    }
     meta.textContent = parts.join(' · ');
 
     if (degraded && payload && payload.error) {

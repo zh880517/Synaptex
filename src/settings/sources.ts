@@ -21,7 +21,8 @@ import { resolveDefaultProject, resolveSources } from '../config.js';
 import { rebuildIndexForSources } from '../index/build.js';
 import type { RebuildProgress, RebuildSourceOutcome, RebuildSourcesResult } from '../index/build.js';
 import type { IndexStore } from '../index/store.js';
-import { probeOpenVikingSource } from '../kb/openviking.js';
+import { probeOpenVikingSource, PROBE_DEFAULT_TIMEOUT_MS } from '../kb/openviking.js';
+import { MARKDOWN_URL, MarkdownClient, validateMarkdownRoot } from '../kb/markdown.js';
 import type { OpenVikingProbeResult } from '../kb/openviking.js';
 import { redactTextUserinfo, redactUrlUserinfo } from './diff.js';
 import { SettingsError, toSettingsError } from './errors.js';
@@ -406,7 +407,35 @@ function buildMultiPatch(raw: Record<string, unknown>): SettingsPatch {
   };
 }
 
-/** 创建 OpenViking 源设置门面（`ServiceHandle.sources` 的实现）。 */
+/** 按重建时的规则只读枚举，不读正文、不写索引、不把系统错误中的本机路径回传。 */
+async function probeDirectory(kbUri: string, timeoutMs = PROBE_DEFAULT_TIMEOUT_MS): Promise<OpenVikingProbeResult> {
+  const invalidRoot = validateMarkdownRoot(kbUri);
+  if (invalidRoot) throw invalid('测试连接失败：目录校验未通过。', [{ path: 'source.kbUri', message: invalidRoot }]);
+  const started = Date.now();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let error: string | undefined;
+  try {
+    const client = new MarkdownClient({ id: 'probe', baseUrl: MARKDOWN_URL, kbUri });
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('timeout'));
+      }, timeoutMs);
+    });
+    const files = await Promise.race([client.listFiles(controller.signal), timeout]);
+    if (!files.length) error = '目录中没有可索引的 .md 文件';
+  } catch {
+    error = controller.signal.aborted
+      ? '扫描本地目录超时，请选择更小的目录'
+      : '无法扫描 Markdown 目录，请检查路径、权限、符号链接和文件大小（单文件上限 8 MiB）';
+  } finally {
+    clearTimeout(timer);
+  }
+  return { ok: !error, kbReachable: !error, latencyMs: Date.now() - started, origin: MARKDOWN_URL, error };
+}
+
+/** 创建知识源设置门面（`ServiceHandle.sources` 的实现）。 */
 export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSettings {
   const { settings, index } = deps;
   const probe = deps.probe ?? probeOpenVikingSource;
@@ -658,7 +687,9 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
       timeoutMs = value;
     }
 
-    const result = await probe({ baseUrl, kbUri, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+    const result = baseUrl === MARKDOWN_URL
+      ? await probeDirectory(kbUri, timeoutMs)
+      : await probe({ baseUrl, kbUri, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
     log(`[settings] sources test ok=${String(result.ok)} origin=${result.origin} latencyMs=${result.latencyMs}`);
     return {
       ok: result.ok,

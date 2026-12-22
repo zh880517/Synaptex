@@ -285,6 +285,8 @@ async function runRebuild(body, label) {
               + ' / failed ' + String(Array.isArray(source.failed) ? source.failed.length : 0)
               + ' / ' + String(source.documents === undefined ? 0 : source.documents) + ' docs'
               + ' / ' + String(source.sections === undefined ? 0 : source.sections) + ' sections'
+              + (source.retrievalMode === 'hybrid' ? ' · 全文与向量' : '')
+              + (source.retrievalMode === 'fulltext' && source.sections ? ' · 仅全文。确认本机 Ollama 已安装 bge-m3 后再次重建可补齐向量。' : '')
               + (source.error ? ' · 错误：' + String(source.error) : '')
           );
         }

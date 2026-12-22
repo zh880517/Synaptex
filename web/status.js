@@ -35,9 +35,9 @@ function renderStatus() {
   var ov = view.openviking || {};
   appendKv(
     dl,
-    'OpenViking',
-    String(ov.mode || '-') + ' · ' + String(ov.baseUrl || '-') + ' · kbUri=' + String(ov.kbUri || '-')
-      + ' · project=' + String(ov.project || '-')
+    '知识源',
+    (ov.mode === 'multi' ? '多源' : (ov.baseUrl === 'local://markdown' ? '本地 Markdown' : String(ov.baseUrl || '-'))
+      + ' · ' + String(ov.kbUri || '-') + ' · project=' + String(ov.project || '-'))
       + ' · sources ' + String(ov.enabledCount === undefined ? 0 : ov.enabledCount)
       + '/' + String(ov.sourceCount === undefined ? 0 : ov.sourceCount)
       + (ov.defaultProject === undefined ? '' : ' · defaultProject=' + String(ov.defaultProject))
@@ -47,7 +47,7 @@ function renderStatus() {
     '索引',
     view.index && view.index.built
       ? String(view.index.documents) + ' docs / ' + String(view.index.sections) + ' sections'
-      : '未构建（检索走实时 OpenViking）'
+      : '未构建（本地 Markdown 需要先重建索引）'
   );
   var stats = view.stats || {};
   var retrieval = stats.retrieval || {};

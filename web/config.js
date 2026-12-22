@@ -15,7 +15,7 @@ function acceptConfigViews(overview, llm, sources) {
   const views = [
     ['服务状态', overview, 'overview'],
     ['LLM 设置', llm, 'llm'],
-    ['OpenViking 源', sources, 'sources'],
+    ['知识源', sources, 'sources'],
   ];
   const failures = [];
   const digests = new Set();

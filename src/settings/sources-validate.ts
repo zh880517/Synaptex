@@ -10,6 +10,7 @@
  * - 错误消息**不回显**凭据：`baseUrl` 只给半脱敏 `协议//***@host`，解析失败时不回显原值。
  */
 import { validateSources } from '../config.js';
+import { MARKDOWN_URL } from '../kb/markdown.js';
 import type { KbSourceConfig } from '../types.js';
 import { fieldMessage, isConfigValidationError } from './errors.js';
 import type { FieldError } from './types.js';
@@ -31,7 +32,7 @@ export function requireTextField(value: unknown, path: string): Checked<string> 
 
 /**
  * `baseUrl` 口径（服务层比 `config.ts` 更严）：
- * 非空 → trim → `new URL()` 可解析 → 协议 http/https → 不含 userinfo。
+ * 精确接受内嵌 Markdown 保留地址；其余须为合法 http/https 且不含 userinfo。
  *
  * 为什么比 config 层更严：`config.ts` 的 `validateSources` 只保证「非空 + 无 userinfo」，
  * 这是历史兼容口径（非法 URL 在运行期由适配器给出脱敏错误）。管理页保存/测试连接是**用户输入**
@@ -41,6 +42,7 @@ export function checkBaseUrl(value: unknown, path: string): Checked<string> {
   const text = requireTextField(value, path);
   if (!text.ok) return text;
   const trimmed = text.value;
+  if (trimmed === MARKDOWN_URL) return text;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);

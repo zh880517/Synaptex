@@ -194,6 +194,20 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
         assert.ok(fits, name + '/' + width + '/' + tab);
         await checkPanel(page, name + '/' + width + '/' + tab);
         if (tab === 'sources') {
+          const address = await page.inputValue('#source-base-url');
+          const root = await page.inputValue('#source-kb-uri');
+          await page.selectOption('#source-type', 'markdown');
+          assert.equal(await page.isVisible('#source-base-url'), false);
+          assert.equal(await page.inputValue('#source-kb-uri'), '');
+          await page.fill('#source-kb-uri', 'directory-draft');
+          await checkPanel(page, name + '/' + width + '/markdown');
+          await page.selectOption('#source-type', 'remote');
+          assert.equal(await page.inputValue('#source-base-url'), address);
+          assert.equal(await page.inputValue('#source-kb-uri'), root);
+          await page.selectOption('#source-type', 'markdown');
+          assert.equal(await page.inputValue('#source-kb-uri'), 'directory-draft');
+          await page.fill('#source-kb-uri', '');
+          await page.selectOption('#source-type', 'remote');
           await page.check('#sources-mode-multi');
           await checkPanel(page, name + '/' + width + '/multi');
           await page.check('#sources-mode-single');

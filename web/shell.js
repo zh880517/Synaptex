@@ -15,7 +15,7 @@ var COMMANDS = [
   { label: '会话', hint: '会话记录', run: function () { goAppView('sessions'); } },
   { label: '服务状态', hint: '设置 · 状态', run: function () { openSettingsDialog('status'); } },
   { label: 'LLM 设置', hint: '设置 · 模型 / 密钥', run: function () { openSettingsDialog('llm'); } },
-  { label: 'OpenViking 源', hint: '设置 · 知识库', run: function () { openSettingsDialog('sources'); } },
+  { label: '知识源', hint: '设置 · 本地 Markdown / OpenViking', run: function () { openSettingsDialog('sources'); } },
   { label: '工作区', hint: '设置 · 工作区映射', run: function () { openSettingsDialog('workspaces'); } },
   { label: '记忆查询', hint: '设置 · 插件开关', run: function () { openSettingsDialog('memory'); } },
   { label: '日志 / 诊断', hint: '设置 · 日志', run: function () { openSettingsDialog('logs'); } },

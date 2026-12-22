@@ -126,7 +126,7 @@
           <nav id="settings-tabs" class="syn-tabs" role="tablist" aria-label="设置分区" aria-orientation="vertical">
             <button type="button" class="syn-tab" id="tab-status" role="tab" aria-selected="true" aria-controls="status" data-tab="status" tabindex="0">服务状态</button>
             <button type="button" class="syn-tab" id="tab-llm" role="tab" aria-selected="false" aria-controls="llm" data-tab="llm" tabindex="-1">LLM 设置</button>
-            <button type="button" class="syn-tab" id="tab-sources" role="tab" aria-selected="false" aria-controls="sources" data-tab="sources" tabindex="-1">OpenViking 源</button>
+            <button type="button" class="syn-tab" id="tab-sources" role="tab" aria-selected="false" aria-controls="sources" data-tab="sources" tabindex="-1">知识源</button>
             <button type="button" class="syn-tab" id="tab-workspaces" role="tab" aria-selected="false" aria-controls="workspaces" data-tab="workspaces" tabindex="-1">工作区</button>
             <button type="button" class="syn-tab" id="tab-memory" role="tab" aria-selected="false" aria-controls="memory" data-tab="memory" tabindex="-1">记忆查询</button>
             <button type="button" class="syn-tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">日志 / 诊断</button>
@@ -145,8 +145,8 @@
     <h3>配置校验</h3>
     <ul id="status-invalid" class="syn-flash" hidden></ul>
     <p id="status-config-ok" class="syn-hint" hidden>配置有效。</p>
-    <h3>OpenViking 连通性</h3>
-    <p class="syn-hint">默认只读展示；点“检测连通性”会真实请求一次 OpenViking（不落盘）。</p>
+    <h3>知识源连通性</h3>
+    <p class="syn-hint">检测首个启用的源，扫描本地目录或请求 OpenViking。检测不会重建索引。</p>
     <p>
       <button type="button" id="status-probe" class="syn-btn syn-btn-ghost syn-btn-small">检测连通性</button>
       <span id="status-probe-result" class="syn-hint"></span>
@@ -225,23 +225,30 @@
     </form>
   </section>
 
-  <!-- 区块 3：OpenViking 源 -->
+  <!-- 区块 3：知识源 -->
   <section id="sources" class="syn-panel" role="tabpanel" aria-labelledby="tab-sources" data-tabpanel="sources" hidden>
-    <h2>OpenViking 源</h2>
-    <p class="syn-hint">单源写入 <code>openviking.*</code>；多源整段替换 <code>sources[]</code>。切换会整段重写。</p>
+    <h2>知识源</h2>
+    <p class="syn-hint">单源使用一个知识库，多源可同时接入本地目录和 OpenViking。切换模式后保存会替换原有源列表。</p>
+    <p class="syn-hint">本地 Markdown 请填写服务所在机器的绝对目录。保存或变更文件后点击「重建索引」以更新 .md 内容。语义检索使用本机 Ollama 的 bge-m3，不可用时使用全文检索。</p>
     <p>
-      <span class="syn-inline"><input id="sources-mode-single" type="radio" name="sources-mode" value="single" /> <label for="sources-mode-single">单源（旧配置）</label></span>
+      <span class="syn-inline"><input id="sources-mode-single" type="radio" name="sources-mode" value="single" /> <label for="sources-mode-single">单源</label></span>
       <span class="syn-inline"><input id="sources-mode-multi" type="radio" name="sources-mode" value="multi" /> <label for="sources-mode-multi">多源</label></span>
     </p>
 
     <div id="sources-single">
-      <h3>单源</h3>
       <div class="syn-field">
-        <label for="source-base-url">baseUrl</label>
+        <label for="source-type">来源类型</label>
+        <select id="source-type">
+          <option value="remote">OpenViking</option>
+          <option value="markdown">本地 Markdown 目录</option>
+        </select>
+      </div>
+      <div class="syn-field" id="source-address">
+        <label for="source-base-url">服务地址（baseUrl）</label>
         <input id="source-base-url" data-field="openviking.baseUrl" type="url" placeholder="http://127.0.0.1:1933" />
       </div>
       <div class="syn-field">
-        <label for="source-kb-uri">kbUri</label>
+        <label for="source-kb-uri" id="source-root-label">知识库 URI（kbUri）</label>
         <input id="source-kb-uri" data-field="openviking.kbUri" type="text" placeholder="viking://resources/mlbb/battle" />
       </div>
       <div class="syn-field">
@@ -253,10 +260,13 @@
     <div id="sources-multi" hidden>
       <h3>源列表</h3>
       <table class="syn-table">
-        <thead><tr><th>id</th><th>baseUrl</th><th>kbUri</th><th>project</th><th>scope</th><th>启用</th><th></th></tr></thead>
+        <thead><tr><th>id</th><th>类型与服务地址</th><th>知识库 URI 或目录</th><th>project</th><th>scope</th><th>启用</th><th>操作</th></tr></thead>
         <tbody id="sources-rows"></tbody>
       </table>
-      <p><button type="button" id="sources-add" class="syn-btn syn-btn-ghost syn-btn-small">+ 新增源</button></p>
+      <p class="syn-actions">
+        <button type="button" id="sources-add" class="syn-btn syn-btn-ghost syn-btn-small">+ OpenViking</button>
+        <button type="button" id="sources-add-local" class="syn-btn syn-btn-ghost syn-btn-small">+ 本地 Markdown</button>
+      </p>
       <div class="syn-field">
         <label for="sources-default-project">defaultProject</label>
         <select id="sources-default-project" data-field="defaultProject"></select>
