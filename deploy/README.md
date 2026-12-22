@@ -36,6 +36,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 
 默认值：`InstallDir = %LOCALAPPDATA%\Programs\Synaptex`；数据目录与产品一致：`SYNAPTEX_HOME` > `%APPDATA%\Synaptex` > `~/.synaptex`。
 
+安装和更新在健康检查后将暂存目录原子改名为目标。若 Windows 仍短暂占用文件，最多重试四次，合计等待一秒。目标已存在时立即停止，避免嵌套安装或覆盖。持续报错时请检查目录权限和文件占用，再查阅安装日志。
+
 安装后的布局：
 
 ```text
@@ -52,6 +54,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 1. 在「状态与设置 → LLM」填 LLM HTTP 接口、模型、密钥 → 测试连接 → 保存（密钥经 DPAPI 保存，不回显）。
 2. 在「状态与设置 → OpenViking 源」确认源、测试连接、保存；需要时点「重建索引」。
 3. 打开 `http://127.0.0.1:4318/` 检索，MCP 客户端指向 `http://127.0.0.1:4318/mcp`。
+
+测试连接会清空刚输入的密钥，保存新密钥前请重新填写。设置弹框顶部可切换 Light / Dark。配色只在浏览器同源保存，不参与更新或回滚。
 
 首次启动会自动生成默认配置/数据目录与 DSH 运行时 profile；已有配置只按升级规则读取（`index.db` 首次被新版打开时自动迁移，迁移前生成 `index.db.bak-*`）。
 

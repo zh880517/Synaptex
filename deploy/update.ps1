@@ -134,7 +134,7 @@ function Invoke-SynaptexUpdateMain {
             $oldMoved = $true
 
             try {
-                Move-Item -LiteralPath $stageDir -Destination $target -ErrorAction Stop
+                Move-SynaptexStage -StageDir $stageDir -InstallDir $target
                 $newSwapped = $true
                 $stageCreated = $false
                 if (-not $dataExisted) {

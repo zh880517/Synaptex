@@ -421,6 +421,35 @@ function Remove-SynaptexOwnedInstallDir {
     Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction Stop
 }
 
+# 健康检查退出后，Windows 仍可能短暂占用暂存文件。仅重试同父目录内的原子改名。
+function Move-SynaptexStage {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$StageDir,
+        [Parameter(Mandatory = $true)][string]$InstallDir
+    )
+    $stage = Get-SynaptexNormalizedFullPath -Path $StageDir
+    $target = Get-SynaptexNormalizedFullPath -Path $InstallDir
+    if ([IO.Path]::GetDirectoryName($stage) -ine [IO.Path]::GetDirectoryName($target) -or
+        -not [IO.Path]::GetFileName($stage).StartsWith('.synaptex-staging-', [StringComparison]::OrdinalIgnoreCase)) {
+        throw ('暂存目录与安装位置不匹配：' + $stage)
+    }
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            # 目标已存在时 Directory.Move 必定失败，避免把暂存目录移入别人的安装。
+            [IO.Directory]::Move($stage, $target)
+            return
+        } catch {
+            $code = $_.Exception.GetBaseException().HResult -band 65535
+            if ($attempt -ge 4 -or $code -notin @(5, 32, 33) -or
+                (Test-Path -LiteralPath $target) -or -not (Test-Path -LiteralPath $stage -PathType Container)) {
+                throw
+            }
+            Start-Sleep -Milliseconds (100 * ($attempt + 1))
+        }
+    }
+}
+
 function Remove-SynaptexStagingDir {
     [CmdletBinding()]
     param(

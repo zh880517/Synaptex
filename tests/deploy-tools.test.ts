@@ -65,6 +65,32 @@ function parseJsonOutput<T>(run: { status: number | null; stdout: string; stderr
 
 const shell = findPowerShell();
 
+it('Windows 暂存目录遇短时文件锁可重试，已有目标不能覆盖或嵌套', (t) => {
+  if (!shell || process.platform !== 'win32') return t.skip('Windows');
+  const base = makeTempDir('stage-lock-');
+  try {
+    const run = runPsDriver(shell, `
+$ErrorActionPreference = 'Stop'
+. ${psQuote(COMMON)}
+$root = ${psQuote(base)}
+$stage = Join-Path $root '.synaptex-staging-app-12345678'
+$target = Join-Path $root 'app'
+[void][IO.Directory]::CreateDirectory($stage)
+$stream = [IO.File]::Create((Join-Path $stage 'locked'))
+$script:waits = 0
+function Start-Sleep { $script:waits++; $script:stream.Dispose() }
+try { Move-SynaptexStage -StageDir $stage -InstallDir $target }
+finally { $stream.Dispose() }
+$moved = Test-Path -LiteralPath (Join-Path $target 'locked')
+[void][IO.Directory]::CreateDirectory($stage)
+$refused = $false
+try { Move-SynaptexStage -StageDir $stage -InstallDir $target } catch { $refused = $true }
+@{moved=$moved; waits=$script:waits; refused=$refused; untouched=(Test-Path -LiteralPath $stage)} | ConvertTo-Json -Compress
+`);
+    assert.deepEqual(parseJsonOutput(run), { moved: true, waits: 1, refused: true, untouched: true });
+  } finally { cleanupTempDir(base); }
+});
+
 it('isolated install, failed swap, retry, default uninstall and purge with injected effects', (t) => {
   if (!shell || process.platform !== 'win32') return t.skip('Windows');
   const base = makeTempDir('deploy-matrix-');

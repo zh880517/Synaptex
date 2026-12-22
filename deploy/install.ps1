@@ -103,7 +103,7 @@ function Invoke-SynaptexInstallMain {
                 }
             }
 
-            Move-Item -LiteralPath $stageDir -Destination $targetDir -ErrorAction Stop
+            Move-SynaptexStage -StageDir $stageDir -InstallDir $targetDir
             $moved = $true
 
             $packageRoot = Join-Path $targetDir 'node_modules\@synaptex\cli'
