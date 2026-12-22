@@ -165,3 +165,12 @@ Windows 10.0.19044、Windows PowerShell 5.1、Node 24.24.0、npm 11.20.0、SQLit
 | Web | 加载已安装包的 Chrome 五组回归通过，四种宽度、七个分区，包含长路径、长日志和错误，见 `console-evidence-wa5l1g/report.json` 和 14 张截图。 |
 | 升级和本机工具 | 从运行中的 0.1.0 更新并迁移到 v3，检索和反馈各保留 1 条，安装后逐文件 227/227 相等。托盘函数 IPv4/IPv6 启停及 CodeGraph 1.6.7 检测、同步、搜索和读取通过。见 `opt-win-JwQ0gc/upgrade/migration.json`、`opt-win-JwQ0gc/tray.log`、`opt-win-JwQ0gc/codegraph-LjNq9n/report.json`。 |
 | 回滚与卸载 | `opt-win-JwQ0gc/final/fault.log` 记录预期退出 1 并恢复，before.txt 和 after.txt 三项哈希相同。upgrade/keep.log 和 final/purge.log 记录默认保留和显式清理。未遗留测试服务、锁、活动安装或快捷方式。 |
+
+### 远端验收结论
+
+最终代码提交 [692dbc9](https://github.com/zh880517/Synaptex/commit/692dbc9b2edce6743198821b4cde7adb5dfff567) 的 [GitHub Actions](https://github.com/zh880517/Synaptex/actions/runs/51058652606) 全部通过，用时 2 分 50 秒。提交后重新打包的 SHA-256 与上述最终验收包一致。发布检查 11 项通过，唯一警告为 Unreleased 变更尚未切版。
+
+| 任务 | 通过范围 |
+|---|---|
+| Linux / Node 24 | 全量测试、探针守卫自检、发布清单、安装包服务启动与健康检查、SIGTERM 正常退出和端口释放。Windows 专属行为由下列任务覆盖。 |
+| [Windows PowerShell 5.1 / Node 24 / Chromium](https://github.com/zh880517/Synaptex/actions/runs/51058652606/job/157648936029) | 部署和托盘行为、发布清单、实际安装 tgz、安装后 HTTP 与 MCP、DPAPI、内嵌 DSH 和浏览器五组回归。用时 2 分 47 秒。 |

@@ -5,7 +5,7 @@
 | 批次 | 已交付与实测结论 |
 |---|---|
 | O1 | [80 题评测](quality-evaluation.md)，16 题独立留验。真实 SQLite、工具和服务逻辑配合模拟后端。抽取摘要修复后单跳覆盖 100%，多跳 55%，无答案误答 35%。 |
-| O2 | Playwright Core 独立锁定依赖，覆盖两表单交替保存、409、建库重建、映射、错误和主题。保留 Linux CI，新增 Windows PowerShell 5.1 / Node 24 安装包任务。本地与远端结果分列在[部署验收](deployment-acceptance.md#optimization-validation)。 |
+| O2 | Playwright Core 独立锁定依赖，覆盖两表单交替保存、409、建库重建、映射、错误和主题。Linux 与新增 Windows PowerShell 5.1 / Node 24 两个 [CI 任务均通过](https://github.com/zh880517/Synaptex/actions/runs/51058652606)。本地与远端结果分列在[部署验收](deployment-acceptance.md#optimization-validation)。 |
 | O3 | [架构 §25](architecture.md#optimization-architecture) 说明 ES 模块、DSH 会话与运行时、按范围读取证据、预算及热更新。修复超时释放与旧实例重新启动，未改模型、正常提示词、排序或阈值。 |
 | O4 | [FTS5 实验](retrieval-experiments.md) 的混合 R@5 从 87.5% 升至 93.75%，误答升至 40%，检索 p95 增幅超过 10%。故障回退和混合开关独立，默认均关闭。 |
 | O5 | [多跳实验](quality-evaluation.md) 中，缺口补搜覆盖 62.5%，按子问题排序覆盖 67.5%。两组误答均为 35%，排序在留验题中无净提升。保留为离线候选。代码引用只做离线核对。 |
