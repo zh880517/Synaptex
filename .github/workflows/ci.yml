@@ -35,10 +35,10 @@ jobs:
         node-version: ['24.x']
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
@@ -59,6 +59,8 @@ jobs:
         run: node scripts/release.mjs --check --skip-build
 
       - name: Test (node --test)
+        env:
+          NODE_OPTIONS: --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci-reporter.mjs --test-reporter-destination=stdout
         run: npm test
 
       - name: CLI probe path-guard self-test
@@ -139,8 +141,8 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '24.x'
       - name: Verify shell and build
@@ -150,6 +152,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
       - name: Deployment and tray behavior
+        env:
+          NODE_OPTIONS: --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci-reporter.mjs --test-reporter-destination=stdout
         run: node --test dist/tests/deploy-tools.test.js dist/tests/tray-host.test.js dist/tests/tray-host-independent.test.js dist/tests/server-entry.test.js dist/tests/package-surface.test.js
       - name: Verify packed entry and web assets
         run: npm run release:check

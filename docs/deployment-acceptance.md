@@ -143,3 +143,7 @@ Windows 10.0.19044、Windows PowerShell 5.1、Node 24.24.0、npm 11.20.0、SQLit
 
 - Windows 本机按新增任务执行 Node 24 定向测试 55/55，并以 `node scripts/browser/windows.mjs` 独立重打包、安装、启停和执行浏览器五组回归，退出 0。见 `opt-RS99GF/windows.log`、`opt-RS99GF/windows-ci.log`、`installed-bazWwD/smoke.json`、`console-evidence-PDaeag/report.json`。开发机 Node 26.13.1 复跑编译后的全量用例为 1673/1674，同一项平台跳过，见 `opt-RS99GF/dev26.log`。
 - Linux 任务保留已有全量测试及安装冒烟，本机没有将 Windows 运行算作 Linux 通过。以上记录截止推送前，GitHub Actions 两个平台的远端运行以对应提交的检查结果为准。
+
+### 推送后跟踪
+
+[首次远端运行](https://github.com/zh880517/Synaptex/actions/runs/51055835551) 的 Linux 全量测试和 Windows 部署、托盘定向测试均退出 1，尚未进入安装冒烟。公开页面只显示退出码。现为两组测试增加失败摘要，保留原测试及失败状态，仅显示测试名、编译后文件位置、错误类型与数值或布尔比较。工作流使用 Node 24 的 checkout 和 setup-node action。
