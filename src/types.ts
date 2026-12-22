@@ -67,6 +67,14 @@ export interface KbSection {
 
 export interface SectionStore {
   getSections(uri: string, sourceId?: string, origin?: string): KbSection[] | null;
+  /** 实验性全文召回，调用前必须已按请求范围选源。 */
+  searchLocal?(sourceId: string, origin: string, query: string, limit: number, maxAgeMs: number): LocalSection[];
+}
+
+export interface LocalSection {
+  uri: string;
+  sectionId: string;
+  fetchedAt: number;
 }
 
 export interface KbClient {
@@ -235,6 +243,14 @@ export interface SearchResponse {
   partial?: boolean;
   /** 实际参与检索的 source；仅多 source 时输出。 */
   sources?: string[];
+  /** 仅实验用的候选来源与新鲜度。不会修改默认 HTTP 或 MCP 协议。 */
+  localRetrieval?: Array<{
+    sourceId: string;
+    mode: 'fallback' | 'hybrid' | 'localOnly';
+    sections: number;
+    oldestFetchedAt: number;
+    newestFetchedAt: number;
+  }>;
   /** 记忆工具补充候选；仅联邦开启且 ≥1 条时出现（不参与 KB 排序/answer）。 */
   toolRefs?: ToolRef[];
   /** 联邦可观测状态；仅联邦开启时出现（即使 toolRefs 为空）。 */

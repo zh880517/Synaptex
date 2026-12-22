@@ -23,6 +23,14 @@ const CONTENT_PATH = '/api/v1/content/read';
 const HEALTH_PATH = '/health';
 const DEFAULT_TIMEOUT_MS = 20_000;
 const ERROR_BODY_LIMIT = 200;
+
+/** 保留状态码，避免检索层根据可变的错误文案识别拒绝访问。 */
+export class OpenVikingHttpError extends Error {
+  constructor(readonly status: number, text: string) {
+    super(`OpenViking HTTP ${status}: ${text.slice(0, ERROR_BODY_LIMIT)}`);
+  }
+}
+
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 50;
 /** 测试连接缺省超时：远小于索引读的 20s（用户点「测试连接」等不了半分钟）。 */
@@ -160,7 +168,7 @@ export class OpenVikingClient implements KbClient {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      throw new Error(`OpenViking HTTP ${response.status}: ${text.slice(0, ERROR_BODY_LIMIT)}`);
+      throw new OpenVikingHttpError(response.status, text);
     }
     try {
       return JSON.parse(text) as Record<string, any>;

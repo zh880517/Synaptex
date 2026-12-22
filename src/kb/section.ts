@@ -204,6 +204,7 @@ export function rankSections(
   config: GatewayConfig,
   topK?: number,
   sectionResolver?: (uri: string, sourceId?: string) => readonly KbSection[] | null,
+  sectionScores?: ReadonlyMap<string, ((uri: string, section: KbSection) => number | null) | undefined>,
 ): SearchHit[] {
   const queryTokens = tokenize(query);
   const sections: KbSection[] = [];
@@ -217,13 +218,16 @@ export function rankSections(
     const docSections = sectionResolver
       ? sectionResolver(uri, doc.sourceId) ?? (content ? parseSections(uri, content) : [])
       : parseSections(uri, content);
+    const scorer = doc.sourceId ? sectionScores?.get(doc.sourceId) : undefined;
     for (const section of docSections) {
+      const candidateScore = scorer ? scorer(uri, section) : docScore;
+      if (candidateScore === null) continue;
       sections.push(section);
       const headingCoverage = tokenCoverage(queryTokens, tokenize(section.heading));
       const bodyCoverage = tokenCoverage(queryTokens, tokenize(section.text.slice(0, BODY_TOKEN_LIMIT)));
       const lexical = HEADING_LEXICAL_SHARE * headingCoverage
         + (1 - HEADING_LEXICAL_SHARE) * bodyCoverage;
-      const score = config.docWeight * docScore
+      const score = config.docWeight * candidateScore
         + config.lexWeight * lexical
         + config.headingBonus * headingCoverage
         + config.bodyBonus * bodyCoverage;

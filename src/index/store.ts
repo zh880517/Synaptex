@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { KbSection, SearchContext, SectionStore, SourceScope } from '../types.js';
 
 import { sectionId } from '../kb/pointer.js';
+import { FullTextIndex } from './full-text.js';
 
 const SCHEMA_VERSION = 3;
 
@@ -155,6 +156,7 @@ function compareNullableKey(a: string | null, b: string | null): number {
  */
 export class IndexStore implements SectionStore {
   private readonly db: DatabaseSync;
+  private readonly fullText = new Map<string, FullTextIndex>();
 
   /** 迁移前备份路径；仅在本次构造真的做过备份时非 null，构造失败提示回滚位置用。 */
   private backupPath: string | null = null;
@@ -341,6 +343,28 @@ export class IndexStore implements SectionStore {
     };
   }
 
+  /** 默认路径从不调用，未启用 FTS5 或实验失败时交给 Gateway 保留远端语义。 */
+  searchLocal(sourceId: string, origin: string, query: string, limit: number, maxAgeMs: number) {
+    if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0 || !Number.isSafeInteger(limit) || limit <= 0) return [];
+    try {
+      let index = this.fullText.get(sourceId);
+      if (!index || index.origin !== origin) {
+        this.dropFullText(sourceId);
+        index = new FullTextIndex(sourceId, origin);
+        this.fullText.set(sourceId, index);
+      }
+      return this.readTransaction(() => index.search(this.db, query, limit, maxAgeMs));
+    } catch (error) {
+      this.dropFullText(sourceId);
+      throw error;
+    }
+  }
+
+  private dropFullText(sourceId: string): void {
+    this.fullText.get(sourceId)?.close();
+    this.fullText.delete(sourceId);
+  }
+
   upsertDocument(
     uri: string,
     contentHash: string,
@@ -374,6 +398,7 @@ export class IndexStore implements SectionStore {
         insert.run(sourceId, uri, index, section.heading, section.level, section.text);
       });
     });
+    this.fullText.get(sourceId)?.invalidate(uri);
   }
 
   /**
@@ -407,6 +432,12 @@ export class IndexStore implements SectionStore {
         removed += Number(del.run(uri, sourceId ?? null, sourceId ?? null).changes);
       }
     });
+    if (removed) {
+      for (const [id, index] of this.fullText) {
+        if (sourceId !== undefined && sourceId !== id) continue;
+        for (const uri of all) if (!present.has(uri)) index.invalidate(uri);
+      }
+    }
     return removed;
   }
 
@@ -422,6 +453,7 @@ export class IndexStore implements SectionStore {
       ).run(...sourceIds);
       removed = Number(info.changes);
     });
+    for (const id of this.fullText.keys()) if (!sourceIds.includes(id)) this.dropFullText(id);
     return removed;
   }
 
@@ -569,6 +601,7 @@ export class IndexStore implements SectionStore {
   }
 
   close(): void {
+    for (const id of this.fullText.keys()) this.dropFullText(id);
     this.db.close();
   }
 

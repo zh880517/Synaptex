@@ -1,6 +1,8 @@
 import { lookup, pointer, scopedSections } from './kb/pointer.js';
 import { distillAnswer, type AnswerSection } from './answer/distill.js';
 import { parseSections, rankSections } from './kb/section.js';
+import { recallLocal, type LocalRetrievalOptions, type SourceOutcome } from './kb/local-retrieval.js';
+import { OpenVikingHttpError } from './kb/openviking.js';
 import type {
   GatewayConfig,
   GatewayRunner,
@@ -36,6 +38,8 @@ export interface GatewayOptions {
   defaultProject?: string;
   config: GatewayConfig;
   sections?: SectionStore;
+  /** 实验入口，默认不创建、不查询本地全文索引。 */
+  localRetrieval?: LocalRetrievalOptions;
 }
 
 const DEFAULT_CANDIDATE_LIMIT = 20;
@@ -48,12 +52,6 @@ const DEFAULT_GLOBAL_WEIGHT = 0.9;
 const DEFAULT_GLOBAL_QUOTA = 2;
 const DEFAULT_SOURCE_TIMEOUT_MS = 5_000;
 
-interface SourceOutcome {
-  source: KbSource;
-  docs: KbDoc[];
-  error?: string;
-}
-
 export class Gateway implements GatewayRunner {
   private readonly sources: readonly KbSource[];
   /** 旧 client 构造：单 source 且不做 project/scope 过滤（保持 M1.1 行为）。 */
@@ -61,6 +59,7 @@ export class Gateway implements GatewayRunner {
   private readonly defaultProject: string | undefined;
   private readonly config: GatewayConfig;
   private readonly sections: SectionStore | undefined;
+  private readonly localRetrieval: LocalRetrievalOptions | undefined;
 
   constructor(options: GatewayOptions) {
     if (!options || !options.config) throw new Error('Gateway 需要 config');
@@ -78,6 +77,7 @@ export class Gateway implements GatewayRunner {
     this.defaultProject = options.defaultProject;
     this.config = options.config;
     this.sections = options.sections;
+    this.localRetrieval = options.localRetrieval;
   }
 
   sectionsFor(context?: SearchContext): SectionStore {
@@ -127,8 +127,9 @@ export class Gateway implements GatewayRunner {
       const timeoutMs = positiveInt(this.config.sourceTimeoutMs, DEFAULT_SOURCE_TIMEOUT_MS);
       const readContent = this.sections === undefined;
       const candidateLimit = positiveInt(this.config.candidateLimit, DEFAULT_CANDIDATE_LIMIT);
-      const outcomes = await Promise.all(
+      const remote = await Promise.all(
         eligible.map(async (source): Promise<SourceOutcome> => {
+          if (this.localRetrieval?.localOnly) return { source, docs: [] };
           try {
             const docs = await withTimeout(
               source.client.find(trimmed, { limit: candidateLimit, readContent, signal: AbortSignal.timeout(timeoutMs) }),
@@ -136,12 +137,19 @@ export class Gateway implements GatewayRunner {
             );
             return { source, docs };
           } catch (error) {
-            return { source, docs: [], error: describeError(error) };
+            return { source, docs: [], error: describeError(error),
+              httpStatus: error instanceof OpenVikingHttpError ? error.status : undefined };
           }
         }),
       );
-      const succeeded = outcomes.filter((outcome) => outcome.error === undefined);
+      const options = this.localRetrieval;
+      const outcomes = options
+        ? remote.map(result => recallLocal(result, options, this.sections, trimmed, candidateLimit))
+        : remote;
+      // 故障源有新鲜的本地候选时允许参与精排，同时保留失败信息。
+      const succeeded = outcomes.filter((outcome) => outcome.error === undefined || outcome.local);
       const failed = outcomes.filter((outcome) => outcome.error !== undefined);
+      const local = options ? outcomes.flatMap(result => result.local ?? []) : [];
 
       // 3) 三态：全部失败 → degraded；部分失败但有成功 source → partial + error。
       if (succeeded.length === 0) {
@@ -179,19 +187,22 @@ export class Gateway implements GatewayRunner {
           reader.remember(doc.uri, doc.sourceId, doc.content, sections);
         }
       }
-      const unavailable = failures > 0 && failures === docs.length;
       const errors = [
         ...(failed.length ? [partialMessage(failed)] : []),
         ...(failures ? [`正文回填失败 ${failures}/${docs.length}`] : []),
       ];
       const requestedTopK = positiveInt(topK ?? this.config.topK, positiveInt(this.config.topK, 5));
       const rankLimit = single ? requestedTopK : Math.min(OVERFETCH_CAP, requestedTopK * OVERFETCH_MULTIPLIER);
+      const scorers = local.length
+        ? new Map(outcomes.map(row => [row.source.id, row.sectionScore]))
+        : undefined;
       const ranked = rankSections(
         trimmed,
         docs,
         this.config,
         rankLimit,
         reader.getSections,
+        scorers,
       );
       for (const hit of ranked) {
         if (hit.source && reader.isOnline(hit.uri, hit.source)) hit.indexed = false;
@@ -204,6 +215,8 @@ export class Gateway implements GatewayRunner {
           ? takeWithGlobalQuota(ranked, requestedTopK, this.config)
           : ranked.slice(0, requestedTopK);
       const answer = buildAnswer(trimmed, results, docs, reader);
+      const unavailable = (failures > 0 && failures === docs.length)
+        || (failed.length === outcomes.length && results.length === 0);
 
       return {
         query,
@@ -211,6 +224,7 @@ export class Gateway implements GatewayRunner {
         latencyMs: latencyMs(),
         degraded: unavailable,
         answer,
+        ...(local.length ? { localRetrieval: local } : {}),
         ...(errors.length ? { error: errors.join('; '), ...(!unavailable ? { partial: true } : {}) } : {}),
         ...(single ? {} : { sources: sourceIds }),
       };
