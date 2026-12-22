@@ -28,6 +28,31 @@
 * 知识源可选本地 Markdown 目录或 OpenViking。预设源仍为 `http://127.0.0.1:1933` 上的 `viking://resources/mlbb/battle`。只用本地目录时无需启动 OpenViking。
 * `/api/answer` 需要 LLM key（默认环境变量 `LITLLM_API_KEY`）；纯检索不需要 DSH/LLM。
 
+## 工作区独立文档索引
+
+同一项目的多个分支可以分别检出到不同的目录。在希望启用的工作区根目录提交 `.synaptex/config.json` 即可，不需要在服务台注册知识源。只在可信的工作区启用。
+
+```json
+{
+  "version": 1,
+  "include": ["README.md", "docs/**/*.md"],
+  "exclude": ["docs/archive/**"]
+}
+```
+
+路径相对工作区根目录，用 `/` 分隔。支持 `*`、`?` 和独立路径段 `**`。必填 `include`，可省略 `exclude`，排除优先。只收录不超过 8 MiB 的 UTF-8 Markdown，跳过隐藏项、node_modules 和链接。建议在仓库根目录的 `.gitignore` 加入以下两行，避免提交数据库和辅助文件。
+
+```gitignore
+/.synaptex/*
+!/.synaptex/config.json
+```
+
+在 MCP 调用 `synaptex_answer` 时传入实际检出目录，例如 `{"workspace":"D:/Projects/Game-release","query":"伤害如何计算？"}`。只检查指定根目录。首次访问自动创建 `.synaptex/index.db`，开始监听并校验当前内容。全文就绪即可搜索，首次建库超出请求时限时会提示稍后重试。向量由本机 Ollama 的 bge-m3 在后台补齐，缺失时使用全文检索。启用回答模型后，候选文档内容会发给已配置的回答模型。
+
+有配置时只用本工作区文档，跳过全局知识源、工作区映射和代码工具。无回答模型时返回本库检索结果。非法配置会报错。删除配置会停止监听并保留数据库，下次请求沿用旧工作区流程。空闲 30 分钟释放连接，重新访问时自动校验。工作区索引不参与全局检索页的查询和重建。
+
+在服务台「检索」选择工作区，或输入已配置的根目录绝对路径。点击命中标题即可预览带格式的 Markdown。参见[使用与排障](docs/knowledge/workspace-documents.md)和[开发任务及验证](docs/workspace-knowledge.md)。
+
 ## 安装
 
 ### Windows 本地部署（推荐）
@@ -91,7 +116,7 @@ npm pack               # 门禁通过后生成 tgz，不发布
 
 ### 许可证与第三方声明
 
-`package.json#license` 为 `UNLICENSED`：内部专有软件，仅限授权内部使用，不授予再分发/子许可/发布/销售权利，详见 [LICENSE](LICENSE)。第三方组件各自按自身条款授权、不受本许可影响，见 [NOTICE](NOTICE)（16 个直接运行依赖均为 MIT；完整依赖图与版本以 `package-lock.json` 为准）。
+`package.json#license` 为 `UNLICENSED`：内部专有软件，仅限授权内部使用，不授予再分发/子许可/发布/销售权利，详见 [LICENSE](LICENSE)。第三方组件各自按自身条款授权、不受本许可影响，见 [NOTICE](NOTICE)（17 个直接运行依赖均为 MIT；完整依赖图与版本以 `package-lock.json` 为准）。
 
 ## 升级
 
@@ -327,10 +352,10 @@ HTTP：
 MCP（2026-12-16 起）：工具面**只有 `synaptex_answer`**（`synaptex_search` / `synaptex_expand` 已从 MCP 撤下；对应检索/展开能力保留在 HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具）。`synaptex_answer` 入参 `query`（必填）+ 可选 `workspace`（项目根绝对路径）、`topK`、`mode`、`project`、`scopes`，**不接联邦**：
 
 * 正常成功只返回一个 text block 的最终答案正文（纯文本，可含 Markdown；带 `workspace` 时代码引用直接写在正文，如 `src/gateway.ts:60-80`）；不返回 KB `results`/citations、代码结果数组或 DSH 信息。
-* 带 `workspace` 且路径非绝对/不存在/不是目录 → `isError`（不进入回答流程）；合法时进入工作区代码增强流程（工作区 → 知识库组映射、KB 种子、CodeGraph/grep 代码工具、内嵌 DSH 一站解答；详见 [架构说明 §24](docs/architecture.md) 与 [设计依据](docs/workspace-code-answer-plan.md)）。
-* **内嵌 DSH 不可用/未产出答案**（无 LLM key、启动/调用失败、超时、空答案、弃权）是唯一回退：返回 KB 命中 JSON `{query, degraded, results:[...], 按需 error/partial/sources}`（沿用原 `synaptex_search` 的结果形状），不含代码结果、不含 DSH 提示/字段；带 `workspace` 且未命中组映射时 `results: []`（不查 KB）。
+* 带 `workspace` 且路径非绝对/不存在/不是目录 → `isError`。有根目录配置时使用[工作区独立文档索引](#工作区独立文档索引)。无配置时进入工作区代码增强流程（工作区 → 知识库组映射、KB 种子、CodeGraph/grep 代码工具、内嵌 DSH 一站解答，详见 [架构说明 §24](docs/architecture.md) 与 [设计依据](docs/workspace-code-answer-plan.md)）。
+* **内嵌 DSH 不可用/未产出答案**（无 LLM key、启动/调用失败、超时、空答案、弃权）是唯一回退：返回 KB 命中 JSON `{query, degraded, results:[...], 按需 error/partial/sources}`（沿用原 `synaptex_search` 的结果形状），不含代码结果、不含 DSH 提示/字段；带 `workspace`、没有独立文档配置且未命中组映射时 `results: []`（不查 KB）。
 * 不传 `workspace` 走既有 fast/deep/auto 逻辑，MCP 层把 `answer.points[].text` 按顺序以 `\n` 连接为纯文本；`points` 为空/弃权/degraded/文本为空同样按未产出答案回退 KB JSON（回退的 `error` 只保留 KB 侧错误，剔除 DSH 失败段）。
-* 全部只读，返回最小结构；工作区/映射相关细节见架构文档 §24。
+* 文档和源码只读。独立文档模式会写入工作区内的派生索引。旧工作区映射细节见架构文档 §24。
 
 服务默认只监听 `127.0.0.1`，无鉴权，不面向公网。
 

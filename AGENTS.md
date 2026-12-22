@@ -3,6 +3,10 @@
 Synaptex：本地知识检索网关（OpenViking KB → 章节级索引 → 最小答案），HTTP + Web 控制台 + MCP（**无用户 CLI**）。
 Node `>=24.9.0 <25`（开发机 Node 26 可构建/测试）。
 
+## 开发收尾
+
+每次功能开发或修复完成后，按项目 Skill [synaptex-docs](.agents/skills/synaptex-docs/SKILL.md) 核对、更新并验证可检索的项目文档。在提交前完成这一步。纯内部改动没有新的读者决策时，无需制造文档变动。
+
 ## 门禁命令
 
 ```powershell

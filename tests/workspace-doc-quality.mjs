@@ -1,0 +1,135 @@
+// 开发评测：先 npm run build，再 node tests/workspace-doc-quality.mjs [--hybrid]。
+// 同一份项目文档快照，先测已有资料，再加入 Skill 维护的主题文档。所有写入仅在隔离目录。
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { defaultConfig } from '../dist/src/config.js';
+import { WorkspaceKnowledge } from '../dist/src/workspace/knowledge.js';
+import { parseSections } from '../dist/src/kb/section.js';
+import { cleanupTempDir, makeTempDir, WORKSPACE_ROOT } from '../dist/tests/helpers/tmp.js';
+
+// 试写前确定问题。按同一章节中是否具备必要的依据筛查，语义正确性另行核对。
+const cases = [
+  ['怎么让新项目自己建立知识库', [/\.synaptex\/config\.json/, /首次|第一次/, /建库|索引|创建/]],
+  ['release 和主干目录会相互搜到吗', [/工作区|目录/, /隔离|独立|互不|不共享/, /分支|检出/]],
+  ['不想把旧的设计稿搜出来怎么设置', [/exclude/, /include/]],
+  ['不安装 Ollama 能搜吗', [/向量|Ollama/i, /全文/, /补|重试|恢复/]],
+  ['服务停止时更新了文件，重开后数据会不会旧', [/工作区/, /重启|重新|下次|再次/, /校验|对账|扫描|比对/]],
+  ['怎么在后台切换到另一个项目查文档', [/工作区/, /服务台|后台|检索页/, /选择|切换|下拉/, /路径|目录/]],
+  ['怎样查看带格式的完整文档', [/预览|渲染/, /点击|单击|点开|打开|点选|选择/, /标题|章节|命中/]],
+  ['预览里为什么不显示远程图片', [/图片|图像/, /外部|加载|文字|文本/]],
+  ['文档改完后点旧结果提示 ECONFLICT 怎么办', [/预览/, /重新检索|重新搜索|再查/, /过期|变更|失效|409|ECONFLICT/]],
+  ['怎样关闭自动监听', [/监听/, /删除|移除|移走/, /配置|config.json/, /停止|关闭|释放/]],
+  ['工作区为什么不再走代码查证', [/工作区/, /跳过|不再|不要求|只查/, /代码|CodeGraph/, /映射|全局/, /配置|config.json/]],
+  ['工作区列表为什么在重启服务后变空了', [/工作区/, /列表|最近|近期|下拉/, /重启|进程|本次/, /路径|访问/]],
+];
+const followups = [
+  ['第一次让 Synaptex 查项目里的说明文档，要去哪儿设置？', [/\.synaptex\/config\.json/, /include/, /首次|第一次/, /注册|添加知识源/]],
+  ['同一个项目开了两个分支，怎么保证搜出来的内容不会串？', [/分支/, /目录/, /隔离|独立|互不/]],
+  ['重启服务后，之前搜过的项目怎么从下拉框里消失了？', [/列表|下拉/, /本次|重启|进程/, /绝对路径/]],
+  ['我想让 AI 只根据这个项目的文档回答，应该怎么问？', [/synaptex_answer/, /workspace/, /文档/, /全局/, /跳过|不再|只查/]],
+  ['刚写好的文档搜不到，是不是得点重建索引？', [/自动/, /重建/, /include/, /exclude/]],
+  ['两兆的说明书明明能搜到，为什么点进去打不开？', [/8 MiB/, /1 MiB/, /预览/, /路径/]],
+  ['本地向量模型没开，还能搜项目文档吗？', [/全文/, /Ollama/i, /补齐|重试/]],
+  ['之前配好的知识库组现在不生效了，怎么切回去？', [/映射/, /删除|移除|移走/, /代码/, /config.json/]],
+];
+const controls = [
+  ['临时目录清理的安全规则', [/cleanupTempDir|makeTempDir/]],
+  ['OpenViking 记忆开关', [/autoRecall|autoInject|autoCapture|ovcli.conf/i]],
+  ['如何配置 LLM 密钥', [/LLM|模型/i, /密钥|apiKeyEnv|DPAPI/i]],
+  ['MCP 的地址是什么', [/127\.0\.0\.1.*mcp/i]],
+];
+
+// 定稿后仅从实现反推的问法。每题计一处核心操作依据，不能据此推断生成答案的完整性。
+const validation = [
+  ['项目里已经有一批 Markdown，怎么让 Synaptex 第一次搜索时自动建库？', [/\.synaptex\/config\.json/, /首次/, /自动/]],
+  ['我每天都在改文档，改名、删文件后还要手动重建吗？', [/自动同步|监听/, /清单|扫描/, /文档/]],
+  ['服务重启后，昨天搜过的项目从下拉框里消失了，索引也丢了吗？', [/重启/, /列表/, /保留/, /绝对路径/]],
+  ['搜索只显示几行摘要，我想看完整上下文，再回到原来的结果，怎么操作？', [/章节标题/, /整篇/, /返回结果/]],
+  ['我刚改了章节标题，再点旧结果就提示文档已变更，怎么办？', [/变更/, /重新检索/, /工作区/]],
+  ['我通过 MCP 问这个项目的问题，会混进全局知识库里其他项目的资料吗？', [/MCP|synaptex_answer/, /全局/, /跳过|只查/]],
+  ['为什么通过 MCP 提问，有时只拿到几条相关文档，没有直接答案？', [/模型/, /未配置|未产出|失败/, /检索结果/, /JSON/]],
+  ['第一次提问提示正在建索引，过一阵又提示索引不可用，该检查哪里？', [/config.json/, /可读|权限/, /可写|权限/]],
+];
+const questions = [...cases, ...followups, ...validation, ...controls];
+const hybrid = process.argv.includes('--hybrid');
+const root = makeTempDir('workspace-quality-');
+const manager = new WorkspaceKnowledge(hybrid ? {} : { embed: async () => { throw new Error('offline'); } });
+const doc = 'docs/knowledge/workspace-documents.md';
+const config = defaultConfig().gateway;
+
+async function evaluate(label) {
+  const kb = await manager.resolve(root, config);
+  assert.ok(kb);
+  const db = new DatabaseSync(path.join(root, '.synaptex/index.db'), { readOnly: true });
+  try {
+    const pending = db.prepare('SELECT count(*) n FROM embedded_parts WHERE vector IS NULL');
+    const end = Date.now() + 240_000;
+    if (hybrid) while (pending.get().n) {
+      assert.ok(Date.now() < end, '等待本机 Ollama bge-m3 超时');
+      await sleep(100);
+    }
+    console.log(label, db.prepare('SELECT count(*) AS documents FROM documents').get().documents, 'documents',
+      db.prepare('SELECT count(*) AS chunks FROM embedded_parts').get().chunks, 'chunks');
+  } finally { db.close(); }
+  const ranks = [];
+  for (const [query, facts] of questions) {
+    const response = await kb.search(query, 5);
+    assert.equal(response.embeddedRetrieval?.[0]?.mode, hybrid ? 'hybrid' : 'fulltext');
+    const rows = response.results.map(hit => {
+      const section = kb.sectionsFor().getSections(hit.uri)?.find(row => row.sectionId === hit.sectionId);
+      assert.ok(section);
+      const text = section.heading + '\n' + section.text;
+      // 旧代码查证方案中的重启、映射、校验等词不能证明独立索引的行为。
+      const relevant = hit.uri.endsWith('/' + doc) || hit.uri.endsWith('/docs/workspace-knowledge.md')
+        || (hit.uri.endsWith('/README.md') && section.heading === '工作区独立文档索引');
+      return { section, ok: (controls.some(([q]) => query === q) || relevant) && facts.every(re => re.test(text)) };
+    });
+    const rank = rows.findIndex(item => item.ok) + 1;
+    ranks.push(rank);
+    console.log(rank || '-', query, '→', rows[0]?.section.heading ?? '无');
+    if (process.argv.includes('--evidence') && rank) {
+      const answer = rows[rank - 1].section;
+      console.log(answer.heading, answer.text.trim().slice(0, 165));
+    }
+  }
+  const summarize = items => ({ top1: items.filter(n => n === 1).length, top5: items.filter(Boolean).length, total: items.length });
+  const n = cases.length + followups.length;
+  console.log(label, summarize(ranks.slice(0, n)), 'validation',
+    summarize(ranks.slice(n, -controls.length)), 'controls', summarize(ranks.slice(-controls.length)));
+  return ranks;
+}
+
+async function addGuide(text, label) {
+  const sections = parseSections(doc, text);
+  const lengths = sections.map(s => s.text.trim().length).sort((a, b) => a - b);
+  console.log({ chars: text.trim().length, sections: sections.length, median: lengths[Math.floor(lengths.length / 2)], max: lengths.at(-1) });
+  assert.ok(lengths[0] > 0 && new Set(sections.map(s => s.heading)).size === sections.length);
+  writeFileSync(path.join(root, doc), text);
+  const deadline = Date.now() + 8000;
+  while ((await manager.document(root, 'markdown://workspace/' + doc))?.content !== text) {
+    assert.ok(Date.now() < deadline, '新文档未被监听收录');
+    await sleep(50);
+  }
+  return evaluate(label);
+}
+
+try {
+  mkdirSync(path.join(root, '.synaptex'));
+  writeFileSync(path.join(root, '.synaptex/config.json'), JSON.stringify({ version: 1, include: ['README.md', 'docs/**/*.md'] }));
+  mkdirSync(path.join(root, 'docs/knowledge'), { recursive: true });
+  for (const file of ['README.md', ...readdirSync(path.join(WORKSPACE_ROOT, 'docs')).filter(f => f.endsWith('.md')).map(f => 'docs/' + f)]) {
+    copyFileSync(path.join(WORKSPACE_ROOT, file), path.join(root, file));
+  }
+  const before = await evaluate('baseline');
+  // 可将改写前的 Markdown 经标准输入传入，保证对照时语料和模型一致。
+  if (process.argv.includes('--draft')) await addGuide(readFileSync(0, 'utf8').replace(/\r\n/g, '\n'), 'draft');
+  const text = readFileSync(path.join(WORKSPACE_ROOT, doc), 'utf8');
+  const after = await addGuide(text, 'with-skill');
+  console.log('lost top5', questions.filter((_, i) => before[i] && !after[i]).map(row => row[0]));
+} finally {
+  manager.close();
+  cleanupTempDir(root);
+}
