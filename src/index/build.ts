@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { currentVersion, documentVersion, sourceOrigin } from '../kb/pointer.js';
 import { parseSections } from '../kb/section.js';
 import { createOpenVikingClient } from '../kb/openviking.js';
 import type { KbClient, KbFileRef, KbSourceConfig } from '../types.js';
@@ -7,6 +7,9 @@ import type { IndexStore } from './store.js';
 export interface BuildIndexOptions {
   /** 本次构建归属的 source；缺省 'default'（旧单 KB 行为）。 */
   sourceId?: string;
+  origin?: string;
+  /** Multi-source rebuilds defer destructive cleanup until every source succeeds. */
+  deferRemoval?: (present: ReadonlySet<string>) => void;
   /** 本次构建归属的 project；缺省 ''。 */
   project?: string;
   /** 并发读取文档数；OpenViking 本地服务，4~6 足够。 */
@@ -33,8 +36,7 @@ export interface BuildIndexResult {
  *
  * 增量：modTime + size 未变则跳过读取；否则读正文算 sha256，未变仍跳过；
  * 文档消失则从索引删除（sections 级联）。单篇失败只记录，不中断整批。
- * 多 source：documents 归属由 options.sourceId/project 决定；skip 时旧归属不同则
- * touchOwnership 接管，不重读正文；deleteMissing 只清本 source 的消失文档。
+ * 仅同一来源、同一地址、元数据齐全时允许直接跳过。
  */
 export async function buildIndex(
   client: KbClient,
@@ -47,9 +49,13 @@ export async function buildIndex(
   const readContent = client.readContent.bind(client);
   const sourceId = options.sourceId ?? 'default';
   const project = options.project ?? '';
+  const origin = options.origin ?? client.origin ?? '';
 
   const files = await listFiles();
   const present = new Set(files.map((file) => file.uri));
+  if (present.size !== files.length || files.some(file => !file.uri?.trim())) {
+    throw new Error('清单不完整：重复或无效 URI');
+  }
   const concurrency = Math.max(1, Math.min(8, Math.floor(options.concurrency ?? 4)));
   const result: BuildIndexResult = {
     sourceId,
@@ -72,25 +78,26 @@ export async function buildIndex(
       const file = files[index];
       if (!file) return;
       try {
-        const existing = store.getDocument(file.uri);
-        if (existing && existing.modTime === file.modTime && existing.size === file.size) {
-          takeOwnership(store, existing, file.uri, sourceId, project);
+        const row = store.getDocument(file.uri, sourceId);
+        const existing = row?.origin === origin ? row : null;
+        if (existing && currentVersion(existing.contentHash) && file.modTime?.trim() && file.size > 0 && existing.modTime === file.modTime && existing.size === file.size) {
+          if (existing.project !== project) store.touchOwnership(file.uri, sourceId, project);
           result.skipped += 1;
           done += 1;
           options.onProgress?.({ done, total: files.length, uri: file.uri, skipped: true, failed: false });
           continue;
         }
         const content = await readContent(file.uri);
-        const contentHash = sha256(content);
+        const contentHash = documentVersion(content);
         if (existing && existing.contentHash === contentHash) {
-          takeOwnership(store, existing, file.uri, sourceId, project);
+          if (existing.project !== project) store.touchOwnership(file.uri, sourceId, project);
           result.skipped += 1;
           done += 1;
           options.onProgress?.({ done, total: files.length, uri: file.uri, skipped: true, failed: false });
           continue;
         }
         const sections = parseSections(file.uri, content);
-        store.upsertDocument(file.uri, contentHash, file.modTime, file.size, content, sections, sourceId, project);
+        store.upsertDocument(file.uri, contentHash, file.modTime, file.size, content, sections, sourceId, project, origin);
         result.indexed += 1;
         done += 1;
         options.onProgress?.({ done, total: files.length, uri: file.uri, skipped: false, failed: false });
@@ -103,27 +110,12 @@ export async function buildIndex(
   };
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  result.removed = store.deleteMissing(present, sourceId);
+  if (options.deferRemoval) options.deferRemoval(present);
+  else if (result.failed.length === 0) result.removed = store.deleteMissing(present, sourceId);
   const sourceCounts = store.countsBySource().find((item) => item.sourceId === sourceId);
   result.documents = sourceCounts?.documents ?? 0;
   result.sections = sourceCounts?.sections ?? 0;
   return result;
-}
-
-/** skip 分支：归属与本次构建不一致时接管，避免旧库/改配置后文档留在错误 source。 */
-function takeOwnership(
-  store: IndexStore,
-  existing: { sourceId: string; project: string },
-  uri: string,
-  sourceId: string,
-  project: string,
-): void {
-  if (existing.sourceId === sourceId && existing.project === project) return;
-  store.touchOwnership(uri, sourceId, project);
-}
-
-function sha256(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 /** 供测试/状态展示：把文件清单转成可读摘要。 */
@@ -255,6 +247,7 @@ export async function rebuildIndexForSources(options: RebuildSourcesOptions): Pr
   const errors: string[] = [];
   const totals = { total: 0, indexed: 0, skipped: 0, removed: 0, failed: 0 };
 
+  const pendingRemoval = new Map<string, ReadonlySet<string>>();
   for (const source of enabled) {
     if (only !== undefined && !only.has(source.id)) continue;
     safeCall(options.onSourceStart === undefined ? undefined : () => options.onSourceStart?.(source));
@@ -263,6 +256,8 @@ export async function rebuildIndexForSources(options: RebuildSourcesOptions): Pr
     try {
       result = await buildIndex(clientFor(source), store, {
         sourceId: source.id,
+        origin: sourceOrigin(source),
+        deferRemoval: multi && (!only || only.size > 1) ? present => pendingRemoval.set(source.id, present) : undefined,
         project: source.project,
         concurrency,
         onProgress: (progress) => {
@@ -315,6 +310,17 @@ export async function rebuildIndexForSources(options: RebuildSourcesOptions): Pr
   }
 
   let ok = outcomes.every((outcome) => outcome.error === undefined) && totals.failed === 0;
+  if (ok && pendingRemoval.size > 0) {
+    for (const outcome of outcomes) {
+      const present = pendingRemoval.get(outcome.id);
+      if (!present) continue;
+      outcome.removed = store.deleteMissing(present, outcome.id);
+      totals.removed += outcome.removed;
+      const counts = store.countsBySource().find(row => row.sourceId === outcome.id);
+      outcome.documents = counts?.documents ?? 0;
+      outcome.sections = counts?.sections ?? 0;
+    }
+  }
   let prune: RebuildSourcesResult['prune'];
   let prunedDocuments = 0;
   let pruneError: string | undefined;

@@ -45,6 +45,7 @@ function Invoke-SynaptexUninstallMain {
         $marker = Get-SynaptexInstallMarker -InstallDir $target
         $paths = Get-SynaptexInstallPaths -InstallDir $target
         $dataFull = Resolve-SynaptexDataDir -DataDir $DataDir
+        Assert-SynaptexLayout $target $dataFull -RequireDataOwner:$PurgeData
         Write-Host ('卸载 Synaptex ' + $marker.Version + '：' + $target)
 
         $state = Stop-SynaptexInstalledRuntime -InstallDir $target -DataDir $dataFull
@@ -75,9 +76,7 @@ function Invoke-SynaptexUninstallMain {
 
         Remove-SynaptexOwnedInstallDir -InstallDir $target
         if ($PurgeData) {
-            if ($target -ieq $dataFull -or $target.StartsWith($dataFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-                throw ('数据目录包含安装目录，拒绝 -PurgeData：' + $dataFull)
-            }
+            Assert-SynaptexLayout $target $dataFull -RequireDataOwner
             if (Test-Path -LiteralPath $dataFull) {
                 Assert-SynaptexNotDriveRoot -Path $dataFull -Label '数据目录'
                 Write-Host ('删除数据目录（-PurgeData）：' + $dataFull)

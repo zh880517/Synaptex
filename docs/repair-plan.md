@@ -1,6 +1,6 @@
 # Synaptex 缺陷修复计划
 
-基线为 `0.2.0` 的 `c18c354`。状态为待实施。配套文档见[优化计划](optimization-plan.md)。
+基线为 `0.2.0` 的 `c18c354`。F1–F5 已在本地实施，自动化结果和待人工验收项见[本轮记录](deployment-acceptance.md#repair-validation)。配套文档见[优化计划](optimization-plan.md)。
 
 上轮审查在 Windows、Node 26.13.1 下运行 1599 项测试，1598 通过，1 项 POSIX 权限测试跳过。以下问题来自源码审查，实施时先用隔离用例复现，再修复。排期按单人有效开发日估算，包含自动化测试，不含等待真实环境的时间。
 

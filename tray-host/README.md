@@ -22,6 +22,8 @@ npm run build      # 必须存在 dist/src/server/main.js
 
 **双击** `tray-host\synaptex-tray.vbs`（无控制台窗口）。
 
+每次启动子进程前重新读取地址与端口，使用带引号的绝对服务入口。就绪探测固定访问 `/health`，要求 200、`status=ok`、项目、知识库 URI 和服务时间。普通网页和重定向不会触发接管。
+
 启动链：`wscript.exe synaptex-tray.vbs` → `powershell.exe -File tray-host\synaptex-tray.ps1`（隐藏窗口）→ 单实例锁 → **先显示托盘图标（状态：启动中）** → 若 `/health` 已通则 attach，否则启动 `node dist/src/server/main.js` → 等待 `/health` 就绪 → 进入运行态（`Running`）。
 
 * 托盘已存在时再次双击：只会打开管理页（`/settings`），不会启动第二个服务/第二个托盘。

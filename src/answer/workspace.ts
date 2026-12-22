@@ -1,3 +1,4 @@
+import { lookup, pointer, requestContext } from '../kb/pointer.js';
 /**
  * workspace 分支编排（plan §7.1 / §9 / plan.md §3.6）：独立于 `AnswerService` 的可用性。
  *
@@ -89,7 +90,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     const kbEntry = entry;
     const kbEnabled = kbEntry !== undefined;
     const kbContext: SearchContext | undefined = kbEnabled
-      ? { workspaceScope: { sourceIds: [kbEntry.group], includeGlobal: true }, federation: false }
+      ? requestContext({ workspaceScope: { sourceIds: [kbEntry.group], includeGlobal: true }, federation: false })
       : undefined;
 
     // 2) 有组时 KB 检索一次；空/低分/degraded/partial 都不提前弃权。
@@ -115,7 +116,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
         partial = response.partial === true;
         sourcesField = response.sources;
         kbError = response.error;
-        seeds = this.collectSeeds(results);
+        seeds = this.collectSeeds(results, kbContext);
       } catch (error) {
         degraded = true;
         kbError = errorMessage(error).slice(0, 300);
@@ -208,15 +209,15 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     return fallback();
   }
 
-  private collectSeeds(results: readonly SearchHit[]): AnswerSection[] {
-    const store = this.deps.sections;
+  private collectSeeds(results: readonly SearchHit[], context?: SearchContext): AnswerSection[] {
+    const store = this.deps.gateway.sectionsFor?.(context) ?? this.deps.sections;
     const seeds: AnswerSection[] = [];
     for (const result of results) {
-      const section = store?.getSections(result.uri)?.find((item) => item.heading === result.heading);
+      const section = store && lookup(store, result.uri, pointer(result));
       if (section) {
-        seeds.push({ uri: result.uri, heading: result.heading, text: section.text });
+        seeds.push({ uri: result.uri, heading: pointer(result), text: section.text });
       } else if (typeof result.snippet === 'string' && result.snippet !== '') {
-        seeds.push({ uri: result.uri, heading: result.heading, text: result.snippet });
+        seeds.push({ uri: result.uri, heading: pointer(result), text: result.snippet });
       }
     }
     return seeds;

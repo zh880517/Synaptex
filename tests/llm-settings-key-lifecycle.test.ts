@@ -307,7 +307,7 @@ describe('I-3：env 注入租约——失败后 env 与注入前完全一致', (
     }
   });
 
-  it('noop 路径写密钥失败：env 不得被修改（noop 不经过 beforeBuild）', async () => {
+  it('仅密钥写入失败：env 不得被修改', async () => {
     const base = createMemorySecretStore(OLD_KEY);
     const failing = {
       ...base,

@@ -64,7 +64,16 @@ export function parseSections(uri: string, content: string): KbSection[] {
   const drafts: Array<{ heading: string; level: number; body: string[] }> = [];
   let title = '';
   let current: { heading: string; level: number; body: string[] } | null = null;
+  const preface: string[] = [];
+  let fence = '';
   for (const line of lines) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence || marker) {
+      (current?.body ?? preface).push(line);
+      if (!fence) fence = marker![1]!;
+      else if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = '';
+      continue;
+    }
     const h1 = /^#\s+(.*)$/.exec(line);
     if (h1) {
       title = (h1[1] ?? '').trim();
@@ -76,13 +85,14 @@ export function parseSections(uri: string, content: string): KbSection[] {
       current = { heading: (heading[2] ?? '').trim(), level: (heading[1] ?? '##').length, body: [] };
       continue;
     }
-    if (current) current.body.push(line);
+    (current?.body ?? preface).push(line);
   }
   if (current) drafts.push(current);
   if (drafts.length === 0) {
     // 没有 ##/### 的文档退化为单 section，用 H1 标题（或“全文”）作为 heading。
     return [{ uri, heading: title || '全文', level: 1, text: lines.join('\n') }];
   }
+  if (preface.some(line => line.trim())) drafts.unshift({ heading: title || '前言', level: 1, body: preface });
   return drafts.map((draft) => ({
     uri,
     heading: draft.heading,
@@ -170,6 +180,7 @@ function answerableByExistence(
 }
 
 interface RankedSection {
+  sectionId?: string;
   uri: string;
   heading: string;
   score: number;
@@ -192,7 +203,7 @@ export function rankSections(
   docs: readonly KbDoc[],
   config: GatewayConfig,
   topK?: number,
-  sectionResolver?: (uri: string) => readonly KbSection[] | null,
+  sectionResolver?: (uri: string, sourceId?: string) => readonly KbSection[] | null,
 ): SearchHit[] {
   const queryTokens = tokenize(query);
   const sections: KbSection[] = [];
@@ -204,7 +215,7 @@ export function rankSections(
     const content = typeof doc.content === 'string' ? doc.content : '';
     const docScore = typeof doc.score === 'number' && Number.isFinite(doc.score) ? doc.score : 0;
     const docSections = sectionResolver
-      ? sectionResolver(uri) ?? (content ? parseSections(uri, content) : [])
+      ? sectionResolver(uri, doc.sourceId) ?? (content ? parseSections(uri, content) : [])
       : parseSections(uri, content);
     for (const section of docSections) {
       sections.push(section);
@@ -223,6 +234,7 @@ export function rankSections(
       candidates.push({
         uri,
         heading: section.heading,
+        sectionId: section.sectionId,
         score: round(score * weight),
         lexical: round(lexical),
         text: section.text,
@@ -245,9 +257,10 @@ export function rankSections(
   const picked: RankedSection[] = [];
   const perDoc = new Map<string, number>();
   for (const candidate of candidates) {
-    const used = perDoc.get(candidate.uri) ?? 0;
+    const key = JSON.stringify([candidate.source, candidate.uri]);
+    const used = perDoc.get(key) ?? 0;
     if (used >= maxPerDoc) continue;
-    perDoc.set(candidate.uri, used + 1);
+    perDoc.set(key, used + 1);
     picked.push(candidate);
     if (picked.length >= limit) break;
   }
@@ -264,6 +277,7 @@ export function rankSections(
       snippet: snippetOf(candidate.text),
     };
     // 归属字段只在候选带 source 时透传（Gateway 仅多 source 时 annotate）。
+    if (candidate.sectionId) hit.sectionId = candidate.sectionId;
     if (candidate.source !== undefined) hit.source = candidate.source;
     if (candidate.project !== undefined) hit.project = candidate.project;
     if (candidate.scope !== undefined) hit.scope = candidate.scope;

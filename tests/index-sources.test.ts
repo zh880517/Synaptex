@@ -127,13 +127,13 @@ function userVersion(db: DatabaseSync): number {
 
 // ---- schema 与迁移 ----
 
-test('IndexStore：新库直接 v2 schema + idx_documents_source', () => {
+test('IndexStore：新库直接 v3 schema + idx_documents_source', () => {
   const { dir, file: dbFile } = tempDb();
   const store = new IndexStore(dbFile);
   store.close();
   const db = new DatabaseSync(dbFile);
   try {
-    assert.equal(userVersion(db), 2);
+    assert.equal(userVersion(db), 3);
     assert.ok(tableColumns(db, 'documents').includes('source_id'));
     assert.ok(tableColumns(db, 'documents').includes('project'));
     assert.ok(tableColumns(db, 'retrieval_log').includes('project'));
@@ -167,7 +167,7 @@ test('IndexStore：旧库迁移补列，旧文档 source_id=default，迁移幂�
     assert.equal(doc.sourceId, 'default');
     assert.equal(doc.project, '');
     assert.equal(doc.content, '# old\n');
-    assert.equal(store.getSections('viking://kb/old.md')?.length, 1);
+    assert.equal(store.getSections('viking://kb/old.md'), null);
     assert.deepEqual(store.countsBySource(), [{ sourceId: 'default', documents: 1, sections: 1 }]);
   } finally {
     store.close();
@@ -175,7 +175,7 @@ test('IndexStore：旧库迁移补列，旧文档 source_id=default，迁移幂�
 
   const db = new DatabaseSync(dbFile);
   try {
-    assert.equal(userVersion(db), 2);
+    assert.equal(userVersion(db), 3);
     assert.ok(tableColumns(db, 'documents').includes('source_id'));
     assert.ok(tableColumns(db, 'retrieval_log').includes('scopes_json'));
     const row = db.prepare('SELECT source_id, project FROM documents WHERE uri = ?')
@@ -254,14 +254,15 @@ test('IndexStore：两 source upsert/get/list/countsBySource 互不干扰', () =
   }
 });
 
-test('IndexStore：touchOwnership 只改归属不重读正文', () => {
+test('IndexStore：touchOwnership 仅允许同源更新项目', () => {
   const { dir, file: dbFile } = tempDb();
   const store = new IndexStore(dbFile);
   try {
     store.upsertDocument('viking://ka/a.md', 'h1', null, 1, '# a', sectionsFor('viking://ka/a.md'), 'a', 'p1');
-    assert.equal(store.touchOwnership('viking://ka/a.md', 'b', 'p2'), true);
+    assert.equal(store.touchOwnership('viking://ka/a.md', 'b', 'p2'), false);
+    assert.equal(store.touchOwnership('viking://ka/a.md', 'a', 'p2'), true);
     const doc = store.getDocument('viking://ka/a.md');
-    assert.equal(doc?.sourceId, 'b');
+    assert.equal(doc?.sourceId, 'a');
     assert.equal(doc?.project, 'p2');
     assert.equal(doc?.content, '# a');
     assert.equal(store.touchOwnership('viking://kb/missing.md', 'b', 'p2'), false);
@@ -346,7 +347,7 @@ test('buildIndex：默认 sourceId=default/project 为空，结果带 sourceId',
   }
 });
 
-test('buildIndex：skip 分支（modTime/size 与 contentHash）接管归属且不重读', async () => {
+test('buildIndex：相同元数据跨源重读，同源可按 hash 跳过', async () => {
   const { dir, file: dbFile } = tempDb();
   const uri = 'viking://kb/A.md';
   const files = [file(uri, DOC_A)];
@@ -355,16 +356,16 @@ test('buildIndex：skip 分支（modTime/size 与 contentHash）接管归属且�
   try {
     const first = await buildIndex(fakeClient({ files, contents }), store, { sourceId: 'a', project: 'p1' });
     assert.equal(first.indexed, 1);
-    assert.equal(store.getDocument(uri)?.sourceId, 'a');
+    assert.equal(store.getDocument(uri, 'a')?.sourceId, 'a');
 
     // modTime/size 未变：完全 skip，不读正文；归属从 a/p1 接管到 b/p2。
     const sameClient = fakeClient({ files, contents });
     const second = await buildIndex(sameClient, store, { sourceId: 'b', project: 'p2' });
-    assert.equal(second.skipped, 1);
-    assert.equal(second.indexed, 0);
-    assert.equal(sameClient.readCalls.length, 0);
-    assert.equal(store.getDocument(uri)?.sourceId, 'b');
-    assert.equal(store.getDocument(uri)?.project, 'p2');
+    assert.equal(second.skipped, 0);
+    assert.equal(second.indexed, 1);
+    assert.equal(sameClient.readCalls.length, 1);
+    assert.equal(store.getDocument(uri, 'b')?.sourceId, 'b');
+    assert.equal(store.getDocument(uri, 'b')?.project, 'p2');
 
     // size 变化触发读正文，但 contentHash 未变：仍 skip；归属再接管回 a/p1。
     const changedFile: KbFileRef = { uri, modTime: '2026-12-05T01:00:00Z', size: DOC_A.length + 5 };
@@ -372,8 +373,8 @@ test('buildIndex：skip 分支（modTime/size 与 contentHash）接管归属且�
     const third = await buildIndex(hashClient, store, { sourceId: 'a', project: 'p1' });
     assert.equal(third.skipped, 1);
     assert.equal(hashClient.readCalls.length, 1);
-    assert.equal(store.getDocument(uri)?.sourceId, 'a');
-    assert.equal(store.getDocument(uri)?.project, 'p1');
+    assert.equal(store.getDocument(uri, 'a')?.sourceId, 'a');
+    assert.equal(store.getDocument(uri, 'a')?.project, 'p1');
   } finally {
     store.close();
     cleanupTempDir(dir);
@@ -423,7 +424,7 @@ test('buildIndex：多 source 逐 source 计数，deleteMissing 不误删其他 
   }
 });
 
-test('buildIndex：改配置后旧 default 文档被新 source 接管（不新增行）', async () => {
+test('buildIndex：改配置后新 source 独立建行', async () => {
   const { dir, file: dbFile } = tempDb();
   const uri = 'viking://kb/A.md';
   const files = [file(uri, DOC_A)];
@@ -433,11 +434,11 @@ test('buildIndex：改配置后旧 default 文档被新 source 接管（不新�
     await buildIndex(fakeClient({ files, contents }), store);
     assert.deepEqual(store.countsBySource().map((item) => item.sourceId), ['default']);
     const migrated = await buildIndex(fakeClient({ files, contents }), store, { sourceId: 'mlbb', project: 'mltrunk' });
-    assert.equal(migrated.skipped, 1);
-    assert.equal(migrated.indexed, 0);
-    assert.deepEqual(store.countsBySource(), [{ sourceId: 'mlbb', documents: 1, sections: 2 }]);
-    assert.equal(store.getDocument(uri)?.project, 'mltrunk');
-    assert.equal(store.counts().documents, 1);
+    assert.equal(migrated.skipped, 0);
+    assert.equal(migrated.indexed, 1);
+    assert.deepEqual(store.countsBySource().map(row => row.sourceId), ['default','mlbb']);
+    assert.equal(store.getDocument(uri, 'mlbb')?.project, 'mltrunk');
+    assert.equal(store.counts().documents, 2);
   } finally {
     store.close();
     cleanupTempDir(dir);

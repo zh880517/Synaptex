@@ -61,7 +61,7 @@ function makeFakeTarget(options: FakeTargetOptions): FakeTarget {
         : { ...(current.answer ?? ({} as NonNullable<AppConfig['answer']>)), ...patch.sections.answer };
       const noop = JSON.stringify(nextLlm) === JSON.stringify(current.llm)
         && JSON.stringify(nextAnswer) === JSON.stringify(current.answer);
-      if (noop) {
+      if (noop && !runOptions.refreshRuntime) {
         return {
           applied: true,
           noop: true,
@@ -376,7 +376,7 @@ describe('LlmSettings.save：校验与密钥', () => {
     }
   });
 
-  it('配置无变化但带 apiKey：只写密钥（noop 路径）', async () => {
+  it('配置无变化但带 apiKey：刷新组件并写密钥', async () => {
     const same = baseConfig({ llm: { ...BASE_LLM } });
     const harness = makeHarness({ config: same });
     try {
@@ -387,8 +387,8 @@ describe('LlmSettings.save：校验与密钥', () => {
         apiKeyEnv: KEY_ENV,
         apiKey: CANARY,
       });
-      assert.equal(result.noop, true);
-      assert.equal(await harness.secret.get(), CANARY, 'noop 也必须落密钥');
+      assert.equal(result.noop, false);
+      assert.equal(await harness.secret.get(), CANARY, '必须落密钥');
       assert.equal(harness.env[KEY_ENV], CANARY);
       assert.equal(result.keySource, 'dpapi');
     } finally {

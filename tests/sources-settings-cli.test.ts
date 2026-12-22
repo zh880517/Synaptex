@@ -72,7 +72,7 @@ describe('cli index：单源输出 golden（逐字）', () => {
         '索引文件: <HOME>\\index.db',
         'KB: viking://kb/a',
         '[1/1] indexed viking://kb/a/A.md',
-        '索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=1',
+        '索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=2',
       ]);
       assert.equal(normalize(run.stderr, home), '');
     } finally {
@@ -93,7 +93,7 @@ describe('cli index：单源输出 golden（逐字）', () => {
         '索引文件: <HOME>\\index.db',
         'KB: viking://kb/a',
         '[1/1] skip viking://kb/a/A.md',
-        '索引完成: total=1 indexed=0 skipped=1 removed=0 failed=0 documents=1 sections=1',
+        '索引完成: total=1 indexed=0 skipped=1 removed=0 failed=0 documents=1 sections=2',
       ]);
     } finally {
       cleanupTempDir(home);
@@ -127,7 +127,7 @@ describe('cli index：多源输出 golden（逐字）', () => {
         'sources: sa(viking://kb/a, project=p1, scope=project) | sb(viking://kb/b, project=p2, scope=global)',
         `[sa] 开始: ${base} kbUri=viking://kb/a project=p1 scope=project`,
         '[sa] [1/1] indexed viking://kb/a/A.md',
-        '[sa] 索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=1',
+        '[sa] 索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=2',
         `[sb] 开始: ${base} kbUri=viking://kb/b project=p2 scope=global`,
         '[sb] [1/1] indexed viking://kb/b/B.md',
         '[sb] 索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=1',

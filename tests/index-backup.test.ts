@@ -1,7 +1,7 @@
 /**
  * M1.4-T5a：索引迁移前自动备份回归。
  *
- * 覆盖真实行为：v0 旧库在迁移前产出逐字节快照（含旧数据、无 v2 新列）；已是 v2 / 新建空库不备份；
+ * 覆盖真实行为：v0 旧库在迁移前产出逐字节快照（含旧数据、无 v2 新列）；已是 v3 / 新建空库不备份；
  * 备份命名（UTC yyyyMMddHHmmss）与同秒唯一序号；备份失败 fail fast 不迁移；WAL 旧库先 checkpoint
  * 再复制，备份包含仍留在 -wal 里的已提交数据。
  */
@@ -136,7 +136,7 @@ test('IndexStore：v0 旧库在迁移前自动备份，备份是迁移前字节�
       assert.equal(doc.content, LEGACY_CONTENT);
       assert.equal(doc.sourceId, 'default', '迁移后旧文档归属 default source');
       assert.equal(doc.project, '');
-      assert.equal(store.getSections(LEGACY_URI)?.length, 1);
+      assert.equal(store.getSections(LEGACY_URI), null);
     } finally {
       store.close();
     }
@@ -171,7 +171,7 @@ test('IndexStore：v0 旧库在迁移前自动备份，备份是迁移前字节�
 
     const migrated = new DatabaseSync(dbFile);
     try {
-      assert.equal(userVersion(migrated), 2, '主库应已迁移到 v2');
+      assert.equal(userVersion(migrated), 3, '主库应已迁移到 v3');
       assert.ok(tableColumns(migrated, 'documents').includes('source_id'));
       assert.ok(tableColumns(migrated, 'retrieval_log').includes('scopes_json'));
     } finally {
@@ -182,7 +182,7 @@ test('IndexStore：v0 旧库在迁移前自动备份，备份是迁移前字节�
   }
 });
 
-test('IndexStore：已是 v2 的库再次打开不新增备份', () => {
+test('IndexStore：已是 v3 的库再次打开不新增备份', () => {
   const { dir, file: dbFile } = tempDb();
   try {
     createV0LegacyDb(dbFile);
@@ -194,7 +194,7 @@ test('IndexStore：已是 v2 的库再次打开不新增备份', () => {
 
     new IndexStore(dbFile).close();
     new IndexStore(dbFile).close();
-    assert.deepEqual(backupNames(dir), first, 'v2 再打开不应新增备份');
+    assert.deepEqual(backupNames(dir), first, 'v3 再打开不应新增备份');
     assert.ok(readFileSync(firstBackup).equals(firstBytes), '既有备份不应被改写');
   } finally {
     cleanupTempDir(dir);
@@ -210,7 +210,7 @@ test('IndexStore：新建空库不产生备份', () => {
 
     const db = new DatabaseSync(dbFile);
     try {
-      assert.equal(userVersion(db), 2);
+      assert.equal(userVersion(db), 3);
     } finally {
       db.close();
     }
@@ -341,4 +341,40 @@ test('IndexStore：WAL 旧库先 checkpoint 再备份，备份包含仍在 -wal 
   } finally {
     cleanupTempDir(dir);
   }
+});
+
+test('v2 migration rollback, retry and offline restore retain feedback and logs', () => {
+  const { dir, file } = tempDb();
+  try {
+    createV0LegacyDb(file);
+    const old = new DatabaseSync(file);
+    old.exec(`
+      ALTER TABLE documents ADD COLUMN source_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE documents ADD COLUMN project TEXT NOT NULL DEFAULT '';
+      INSERT INTO feedback(query_id,used_json,negative,created_at) VALUES(1,'[]',0,1);
+      CREATE TABLE sections_v3(block_migration);
+      PRAGMA user_version = 2;
+    `);
+    old.close();
+    assert.throws(() => new IndexStore(file), /sections_v3/);
+    const retry = new DatabaseSync(file);
+    assert.equal(userVersion(retry), 2);
+    assert.equal(countRows(retry, 'SELECT count(*) AS n FROM documents'), 1);
+    retry.exec('DROP TABLE sections_v3');
+    retry.close();
+    const next = new IndexStore(file);
+    try {
+      assert.equal(next.getSections(LEGACY_URI), null);
+      assert.equal(next.feedbackCounts().count, 1);
+      assert.equal(next.retrievalStats().count, 1);
+    } finally { next.close(); }
+    const restored = path.join(dir, 'restore.db');
+    writeFileSync(restored, readFileSync(path.join(dir, backupNames(dir).sort().at(-1)!)));
+    const previous = new DatabaseSync(restored, { readOnly: true });
+    try {
+      assert.equal(userVersion(previous), 2);
+      assert.equal(previous.prepare('SELECT content FROM documents WHERE uri=?').get(LEGACY_URI)?.content, LEGACY_CONTENT);
+      for (const table of ['retrieval_log', 'feedback']) assert.equal(countRows(previous, 'SELECT count(*) AS n FROM ' + table), 1);
+    } finally { previous.close(); }
+  } finally { cleanupTempDir(dir); }
 });

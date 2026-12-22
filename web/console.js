@@ -49,7 +49,6 @@
 
   var state = {
     configDigest: '',
-    sourcesDigest: '',
     defaultProject: '',
     mode: 'single',
     llm: null,
@@ -631,6 +630,12 @@
       li.append(el('h3', null, String(hit.heading || hit.uri || '未命名章节')));
       if (hit.uri) li.append(el('p', 'syn-hint', String(hit.uri)));
       if (hit.snippet) li.append(el('p', null, String(hit.snippet)));
+      if (hit.sectionId && hit.indexed !== false) {
+        var link = el('a', null, '查看章节原文');
+        link.href = '/api/section?' + new URLSearchParams({ uri: hit.uri, heading: hit.heading, sectionId: hit.sectionId });
+        link.target = '_blank';
+        li.append(link);
+      }
       list.append(li);
     }
   }
@@ -1275,6 +1280,10 @@
     setValue('llm-answer-topk', answer.candidateTopK);
     setValue('llm-answer-timeout', answer.timeoutMs);
     setValue('llm-answer-citation', answer.citationCheck);
+    renderLlmTest(view);
+  }
+
+  function renderLlmTest(view) {
     var lastTest = byId('llm-last-test');
     if (lastTest) {
       if (view.lastTest) {
@@ -1344,12 +1353,15 @@
           '测试连接' + (result && result.ok ? '成功' : '失败')
             + ' · ' + String(result && result.latencyMs !== undefined ? result.latencyMs : '-') + ' ms' + detail
         ]);
-        clearKeyInput();
-        await reloadLlm();
+        renderLlmTest({ lastTest: Object.assign({ at: new Date().toLocaleString() }, result) });
       } catch (err) {
         // F8：请求结束（含失败）先清空密钥输入，避免明文留在 DOM 里。
-        clearKeyInput();
+        renderLlmTest({ lastTest: { ok: false, at: new Date().toLocaleString() } });
         showRequestError(err);
+      } finally {
+        clearKeyInput();
+        var last = byId('llm-last-test');
+        if (last) last.textContent += ' · 已清空密钥输入，保存新密钥前请重新填写。';
       }
     });
   }
@@ -1401,15 +1413,6 @@
         showRequestError(err);
       }
     });
-  }
-
-  async function reloadLlm() {
-    try {
-      state.llm = await api('GET', '/api/settings/llm');
-      renderLlm();
-    } catch (err) {
-      showRequestError(err);
-    }
   }
 
   async function reloadLlmAndOverview() {
@@ -1607,7 +1610,7 @@
           };
         }),
         defaultProject: state.defaultProject === '' ? null : state.defaultProject,
-        expectedDigest: state.sourcesDigest
+        expectedDigest: state.configDigest
       };
     }
     return {
@@ -1617,7 +1620,7 @@
         kbUri: llmFormValue('source-kb-uri'),
         project: llmFormValue('source-project')
       },
-      expectedDigest: state.sourcesDigest
+      expectedDigest: state.configDigest
     };
   }
 
@@ -1627,9 +1630,11 @@
     await request(async function () {
       try {
         var result = await api('PUT', '/api/settings/sources', sourcesSaveBody());
-        if (result && typeof result.digest === 'string') state.sourcesDigest = result.digest;
+        if (result && typeof result.digest === 'string') state.configDigest = result.digest;
         if (result && result.view) state.sources = result.view;
         renderSources();
+        state.overview = await api('GET', '/api/settings/overview');
+        renderStatus();
         var lines = [result && result.noop ? '源配置未变化（noop）。' : '源配置已保存并热应用。'];
         if (result && result.requiresIndexRebuild) {
           lines.push('生效形态已改变：建议点击“重建索引”让检索与新配置一致。');
@@ -2236,11 +2241,9 @@
           ? state.workspaces.digest
           : '';
         state.sources = results[1];
-        state.sourcesDigest = state.sources && typeof state.sources.digest === 'string'
-          ? state.sources.digest
-          : '';
+        if (!state.configDigest && state.sources) state.configDigest = state.sources.digest;
         state.workspaceRows = workspaceRowsFromView(state.workspaces);
-        renderSources();
+        renderWorkspaces();
         workspaceError('');
       } catch (err) {
         workspaceError('工作区映射读取失败：' + describeError(err));
@@ -2607,14 +2610,21 @@
       if (results[1].error) failures.push('LLM 设置：' + describeError(results[1].error));
       else {
         state.llm = results[1].value;
+        if (!state.configDigest) state.configDigest = state.llm.digest;
+        if (state.llm.digest && state.llm.digest !== state.configDigest) {
+          failures.push('加载期间配置已变更，请刷新后再保存。');
+          state.configDigest = 'conflict';
+        }
         renderLlm();
       }
       if (results[2].error) failures.push('OpenViking 源：' + describeError(results[2].error));
       else {
         state.sources = results[2].value;
-        state.sourcesDigest = state.sources && typeof state.sources.digest === 'string'
-          ? state.sources.digest
-          : '';
+        if (!state.configDigest && state.sources) state.configDigest = state.sources.digest;
+        if (state.sources && state.sources.digest !== state.configDigest) {
+          failures.push('加载期间配置已变更，请刷新后再保存。');
+          state.configDigest = 'conflict';
+        }
         renderSources();
       }
       // 记忆查询区块失败只在本区块显示，不把整页刷成错误（plan §7.2-1）。

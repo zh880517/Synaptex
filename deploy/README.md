@@ -8,10 +8,12 @@
 
 * Windows 10/11，PowerShell 5.1（系统自带 `powershell.exe`）或更高。
 * **Node.js 24.x**：`>=24.9.0 <25`（与 `package.json#engines` 一致），`node.exe` 在 `PATH` 首位；`npm.cmd` 可用。用 Node 26 运行 `npm run build`/`npm test` 可以，但部署工具会明确拒绝 Node 26 并提示切换到 Node 24。
-* 发布包 `.tgz`（仓库根 `npm pack` 产生，文件名形如 `synaptex-cli-0.2.0.tgz`）。包内已含 `dist/`、`profiles/`、`web/`、`tray-host/`、`deploy/`。
+* 发布包 `.tgz`（干净检出后依次执行 `npm ci`、`npm run build`、`npm test`、`node scripts/cli-probe.mjs --self-test`、`npm run release:check`，通过后再用 `npm pack` 产生，文件名形如 `synaptex-cli-0.2.0.tgz`）。包内已含 `dist/`、`profiles/`、`web/`、`tray-host/`、`deploy/`。
 * 安装/更新暂存会调用 `npm install --omit=dev`，需要能访问 npm registry（或已有可用缓存/镜像）；**健康检查不访问外网**，只连本机回环端口。
 
 ## 安装
+
+安装目录、更新备份目录与数据目录需彼此独立。传入文件、重解析路径或相互包含的目录会在操作前报错。安装、更新和显式清理对非空数据目录检查 `dsh-profile/package.json` 中的 `synaptex-dsh-profile` 标记。旧数据若缺少此标记，请先保留独立副本并核对数据目录归属。
 
 在仓库根或解压后的包目录执行（`-Package` 与 `-InstallDir` 必须是绝对路径）：
 
@@ -77,15 +79,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\update.ps1 -Pac
 更新流程（`update.ps1`，退出码 0 成功 / 1 失败）：
 
 1. **预检**：校验当前安装标记；在新 staging 里安装新版依赖并用**隔离数据目录**真实启停（同安装的健康检查）。版本必须与当前安装不同。
-2. **停服**：先停命令行指向本安装 `tray-host\synaptex-tray.ps1` 的托盘进程（只认该绝对路径的 PowerShell/wscript）；然后通过 `<DataDir>\synaptex.lock` 的 url 发 `POST /api/shutdown`（JSON + `X-Synaptex-Request: 1`，不带 Origin）等旧服务退出。15s 未退时才强杀经 CIM 复核命令行仍指向 `dist/src/server/main.js` 的旧 PID。找不到锁/无法优雅停服时**不改任何文件**并报错。
+2. **停服**前校验安装入口绝对路径、进程创建时间、数据目录锁、回环地址和监听 PID。证据不一致时中止，请核对目录并手动退出旧实例。匹配后先停本安装托盘，再请求服务优雅退出。等待 15 秒后仍未退出，只有再次核验通过才允许强制停止。
 3. **备份**：`<InstallDir 的父目录>\<InstallDir 名>.backups\<yyyyMMdd-HHmmss>-<旧版本>-to-<新版本>\`
    * `install\`：旧安装目录（原样移入）；
    * `data\`：更新前数据目录的完整副本（若数据目录存在）。数据目录不存在时记录“无需备份”。
 4. **替换**：新版 staging 移入安装目录，用**实际数据目录**启动做健康检查（`/health` 200 → `/api/shutdown` 202 → 退出码 0；首次启动新版可能在这里自动迁移 `index.db`，迁移前自动 `index.db.bak-*`）。
-5. **失败回滚**：替换/实际数据健康检查任何失败 → 停止失败的新进程 → 移回旧安装目录 → 用 `data\` 恢复更新前数据目录（更新前不存在则删除本次失败产生的数据目录）→ 退出码 1。备份目录保留。回滚本身不完整时错误会明确列出并给出备份路径。
+5. **失败回滚**：替换/实际数据健康检查任何失败 → 停止失败的新进程 → 移回旧安装目录 → 将失败现场移到相邻的 `.failed-<随机值>` 目录，再用 `data\` 恢复更新前数据目录（更新前不存在则删除本次失败产生的数据目录）→ 退出码 1。备份目录保留。回滚本身不完整时错误会明确列出并给出备份路径。
 6. **成功**：打印 `旧版本 → 新版本` 和备份目录。**不会自动重启托盘/服务**（避免在无人桌面环境弹窗）；更新前若正在运行，工具会打印“请从开始菜单重新启动”。
 
-成功更新不自动删除备份；请按磁盘策略人工清理 `<InstallDir>.backups`。成功后的手工回滚可把 `install\` + `data\` 两份备份复制回原位（先退出托盘/停服务）；或拿旧 tgz 再跑一次 `update.ps1`（注意数据库若已被新版迁移，应同时恢复 `data\`）。
+成功更新会保留备份。手工回退前请退出托盘并停服，另存当前安装与数据，再成对恢复备份中的 `install\` 和 `data\`。旧程序不得直接打开已迁移到 v3 的数据库。
 
 ## 卸载
 

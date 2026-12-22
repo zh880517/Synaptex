@@ -1,3 +1,4 @@
+import { sourceOrigin } from './pointer.js';
 import type { KbClient, KbDoc, KbFileRef } from '../types.js';
 
 /**
@@ -56,6 +57,7 @@ interface LsEntry {
 }
 
 export class OpenVikingClient implements KbClient {
+  readonly origin: string;
   private readonly baseUrl: string;
   private readonly kbUri: string;
   private readonly fetchImpl: typeof fetch;
@@ -64,6 +66,7 @@ export class OpenVikingClient implements KbClient {
   constructor(options: OpenVikingClientOptions) {
     this.baseUrl = String(options.baseUrl ?? '').replace(/\/+$/, '');
     this.kbUri = String(options.kbUri ?? '');
+    this.origin = sourceOrigin({ baseUrl: this.baseUrl, kbUri: this.kbUri });
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     const timeout = options.timeoutMs;
     this.timeoutMs = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
@@ -71,7 +74,7 @@ export class OpenVikingClient implements KbClient {
       : DEFAULT_TIMEOUT_MS;
   }
 
-  async find(query: string, options: { limit: number; readContent: boolean }): Promise<KbDoc[]> {
+  async find(query: string, options: { limit: number; readContent: boolean; signal?: AbortSignal }): Promise<KbDoc[]> {
     const body = {
       query,
       target_uri: this.kbUri,
@@ -80,15 +83,18 @@ export class OpenVikingClient implements KbClient {
     };
     const payload = await this.requestJson(FIND_PATH, {
       method: 'POST',
+      signal: options.signal,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
-    return parseFindResponse(payload, options.readContent);
+    const prefix = this.kbUri.replace(/\/+$/, '') + '/';
+    return parseFindResponse(payload, options.readContent).filter(doc => doc.uri.startsWith(prefix));
   }
 
   /** 递归列 KB 下的真实 .md 文件（过滤目录与虚拟节点）。 */
   async listFiles(): Promise<KbFileRef[]> {
     const files = new Map<string, KbFileRef>();
+    const seen = new Set<string>();
     let offset = 0;
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const url = new URL(`${this.baseUrl}${LS_PATH}`);
@@ -99,31 +105,39 @@ export class OpenVikingClient implements KbClient {
       url.searchParams.set('limit', String(PAGE_LIMIT));
       url.searchParams.set('offset', String(offset));
       const payload = await this.requestJson(`${LS_PATH}?${url.searchParams.toString()}`, { method: 'GET' });
-      const result = payload?.result;
-      const rows = Array.isArray(result) ? result : [];
-      const hasMore = payload?.has_more === true;
+      const fail = (reason: string) => new Error(`OpenViking 清单不完整 (offset=${offset}): ${reason}`);
+      if (payload?.status !== 'ok' || !Array.isArray(payload.result) || typeof payload.has_more !== 'boolean') {
+        throw fail('无效的状态、结果或分页标志');
+      }
+      const rows = payload.result;
+      if (rows.length > PAGE_LIMIT) throw fail('页长超过请求上限');
+      const hasMore = payload.has_more;
       for (const row of rows) {
-        if (typeof row !== 'object' || row === null) continue;
+        if (!row || typeof row.uri !== 'string' || !row.uri.trim() || row.uri !== row.uri.trim()
+          || (row.isDir !== undefined && typeof row.isDir !== 'boolean')) throw fail('无效条目');
+        if (seen.has(row.uri)) throw fail('重复条目或分页未推进');
+        seen.add(row.uri);
         const entry = row as LsEntry;
         if (entry.isDir === true) continue;
-        if (typeof entry.uri !== 'string' || entry.uri.trim() === '') continue;
+        if (typeof entry.uri !== 'string' || !entry.uri.startsWith(this.kbUri.replace(/\/+$/, '') + '/')) throw fail('条目超出知识库根目录');
         if (VIRTUAL_NODE.test(entry.uri)) continue;
         if (!entry.uri.toLowerCase().endsWith('.md')) continue;
         const modTime = typeof entry.modTime === 'string' ? entry.modTime : null;
         const size = typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : 0;
         files.set(entry.uri, { uri: entry.uri, modTime, size });
       }
-      if (!hasMore || rows.length === 0) break;
+      if (!hasMore) break;
+      if (!rows.length || page + 1 === MAX_PAGES) throw fail('分页无进展或达到页数上限');
       offset += rows.length;
     }
     return [...files.values()].sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0));
   }
 
   /** 按 uri 读取文档正文。 */
-  async readContent(uri: string): Promise<string> {
+  async readContent(uri: string, signal?: AbortSignal): Promise<string> {
     const url = new URL(`${this.baseUrl}${CONTENT_PATH}`);
     url.searchParams.set('uri', uri);
-    const payload = await this.requestJson(`${CONTENT_PATH}?${url.searchParams.toString()}`, { method: 'GET' });
+    const payload = await this.requestJson(`${CONTENT_PATH}?${url.searchParams.toString()}`, { method: 'GET', signal });
     if (payload?.status !== 'ok' || typeof payload.result !== 'string') {
       throw new Error(`OpenViking content read failed for ${uri}`);
     }
@@ -137,12 +151,14 @@ export class OpenVikingClient implements KbClient {
     }, this.timeoutMs);
     timer.unref();
     let response: Response;
+    let text: string;
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${pathname}`, { ...init, signal: controller.signal });
+      const signal = init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal;
+      response = await this.fetchImpl(`${this.baseUrl}${pathname}`, { ...init, signal });
+      text = await response.text();
     } finally {
       clearTimeout(timer);
     }
-    const text = await response.text();
     if (!response.ok) {
       throw new Error(`OpenViking HTTP ${response.status}: ${text.slice(0, ERROR_BODY_LIMIT)}`);
     }

@@ -1,3 +1,5 @@
+import { matches, scopedSections, sourceOrigin } from '../kb/pointer.js';
+import { resolveSources, resolveDefaultProject } from '../config.js';
 /**
  * HTTP 路由表 + 兜底错误处理（拆分自 `src/http.ts` 的 `handleRequest`）。
  *
@@ -13,6 +15,7 @@ import {
   parseAnswerMode,
   parseFeedbackRequest,
   parseSearchRequest,
+  parseScopes,
   parseSinceMs,
   readJsonObject,
 } from './request.js';
@@ -84,7 +87,14 @@ export async function handleRequest(
       const uri = url.searchParams.get('uri') ?? '';
       const heading = url.searchParams.get('heading') ?? '';
       if (!uri || !heading) throw new HttpError(400, 'uri and heading are required');
-      const section = index.getSections(uri)?.find((item) => item.heading === heading);
+      const project = url.searchParams.get('project') ?? options.defaultProject ?? resolveDefaultProject(config).project;
+      const scopes = url.searchParams.has('scopes') ? parseScopes(url.searchParams.getAll('scopes')) : undefined;
+      const sources = resolveSources(config)
+        .filter(s => s.enabled && (!scopes || scopes.includes(s.scope)) && (s.scope === 'global' || s.project === project))
+        .map(s => ({ id: s.id, origin: sourceOrigin(s) }));
+      const found = matches(scopedSections(index, sources), uri, heading, url.searchParams.get('sectionId') ?? undefined);
+      if (found.length > 1) throw new HttpError(409, 'ambiguous section; supply sectionId');
+      const section = found[0];
       if (!section) throw new HttpError(404, 'section not found');
       sendJson(res, 200, section);
       return;

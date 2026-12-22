@@ -382,7 +382,10 @@ function Test-PortFree {
     if ($null -eq (Get-Command -Name 'Get-NetTCPConnection' -ErrorAction SilentlyContinue)) { return $true }
     try {
         $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-        return (-not $listeners)
+        $address = ([uri]$script:ProbeUrl).DnsSafeHost
+        $addresses = if ($address -eq 'localhost') { @('127.0.0.1','::1','0.0.0.0','::') }
+            elseif ($address -eq '::1') { @('::1','::') } else { @('127.0.0.1','0.0.0.0','::') }
+        return (@($listeners | Where-Object { $addresses -contains $_.LocalAddress }).Count -eq 0)
     } catch {
         return $true
     }
@@ -399,14 +402,13 @@ function Test-ServiceHealth {
     $timeoutSec = [int][Math]::Ceiling($TimeoutMs / 1000.0)
     if ($timeoutSec -lt 1) { $timeoutSec = 1 }
     try {
-        $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $timeoutSec -ErrorAction Stop
+        if ($Url -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}/?$') { return $false }
+        $response = Invoke-WebRequest -Uri ($Url.TrimEnd('/') + '/health') -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $timeoutSec -ErrorAction Stop
         if ([int]$response.StatusCode -ne 200) { return $false }
-        $content = [string]$response.Content
-        if ([string]::IsNullOrWhiteSpace($content)) { return $true }
-        try { $payload = $content | ConvertFrom-Json } catch { return $true }
-        $statusProperty = $payload.PSObject.Properties['status']
-        if ($null -eq $statusProperty) { return $true }
-        return ([string]$statusProperty.Value -eq 'ok')
+        $payload = $response.Content | ConvertFrom-Json -ErrorAction Stop
+        return ($payload.status -ceq 'ok' -and $payload.project -is [string] -and
+            $payload.kbUri -is [string] -and $payload.serverTime -is [string] -and
+            $payload.serverTime -match '^\d{4}-\d{2}-\d{2}T')
     } catch {
         return $false
     }
@@ -676,6 +678,8 @@ function Start-ServiceChild {
         return $false
     }
 
+    $script:ServicePort = Resolve-ServicePort -DataDir $script:DataDir
+    $script:ProbeUrl = Resolve-ProbeUrl -DataDir $script:DataDir -Port $script:ServicePort
     if (-not (Test-PortFree -Port $script:ServicePort)) {
         $script:LastStartFailureKind = 'port-busy'
         $script:LastStartFailureHint = ('端口 {0} 已被占用：改 config.json#server.port 或 SYNAPTEX_PORT（见 tray.log）' -f $script:ServicePort)
@@ -706,7 +710,7 @@ function Start-ServiceChild {
         [System.IO.File]::WriteAllText($outLogPath, '', $script:LogEncoding)
         [System.IO.File]::WriteAllText($errLogPath, '', $script:LogEncoding)
         $script:Child = Start-Process -FilePath $nodeExe `
-            -ArgumentList @($script:EntryRel) `
+            -ArgumentList @(('"' + $entryPath + '"')) `
             -WorkingDirectory $script:RepoRoot `
             -WindowStyle Hidden `
             -RedirectStandardOutput $outLogPath `
@@ -744,7 +748,14 @@ function Request-ServiceShutdown {
     if ($null -ne $script:ShutdownTask) { return $true }
     $script:ShutdownStatus = $null
     try {
-        $client = New-Object System.Net.Http.HttpClient
+        $lock = Read-ServiceLock -DataDir $script:DataDir
+        if (!$script:OwnChild -or !(Test-ChildAlive) -or !$lock -or $lock.pid -ne $script:Child.Id -or
+            $lock.url -ne $Url -or $Url -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$') {
+            throw '服务归属已变化，拒绝发送停服请求'
+        }
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.AllowAutoRedirect = $false
+        $client = New-Object System.Net.Http.HttpClient -ArgumentList $handler
         $client.Timeout = [TimeSpan]::FromSeconds($script:ShutdownRequestTimeoutSec)
         $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, "$Url/api/shutdown")
         $request.Content = New-Object System.Net.Http.StringContent('{}', [System.Text.Encoding]::UTF8, 'application/json')
@@ -824,10 +835,11 @@ function Stop-ServiceChildForced {
             $allowed = $false
         } else {
             $commandLine = [string]$process.CommandLine
-            $allowed = $commandLine.Contains($script:ServiceMarker)
+            $expected = [IO.Path]::GetFullPath((Join-Path $script:RepoRoot $script:EntryRel))
+            $allowed = $commandLine.Replace('/', '\') -match ('^\s*(?:"[^"]+"|\S+)\s+"?' + [regex]::Escape($expected) + '"?\s*$')
         }
     } catch {
-        $allowed = $true
+        $allowed = $false
         Write-TrayLog -Level WARN -Event 'service-killed' -Data @{
             pid = $childPid
             status = 'cim-unavailable'
@@ -862,6 +874,8 @@ function Stop-ServiceChildForced {
     }
 
     try {
+        $current = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $childPid) -ErrorAction Stop
+        if (!$current -or $current.CreationDate -ne $process.CreationDate -or $current.CommandLine -cne $commandLine) { return }
         Stop-Process -Id $childPid -Force -ErrorAction Stop
         Write-TrayLog -Level WARN -Event 'service-killed' -Data @{ pid = $childPid; status = 'force-stopped' }
     } catch {

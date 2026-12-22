@@ -170,30 +170,20 @@ export function createLlmKeyManager(options: LlmKeyManagerOptions): LlmKeyManage
     },
     preview(apiKeyEnv: string | undefined, key: string | undefined): EnvInjectionLease | undefined {
       if (apiKeyEnv === undefined) return undefined;
-      // 不同变量：先把旧名的注入还原（同一事务内 preview 只服务一个 apiKeyEnv）。
-      if (injected !== undefined && injected.name !== apiKeyEnv) revoke();
+      const prior = injected;
+      const before = capture(apiKeyEnv);
+      if (injected && injected.name !== apiKeyEnv) revoke();
       const plain = key?.trim();
-      if (plain === undefined || plain === '') {
-        // 显式清除意图：让 build 看到"没有我们注入的 key"（用户自己的变量保持原样）。
-        revoke(apiKeyEnv);
-        return undefined;
-      }
-      const previous = injected !== undefined && owned(apiKeyEnv)
-        ? injected.previous
-        : capture(apiKeyEnv);
-      setOwned(apiKeyEnv, plain);
-      const name = apiKeyEnv;
+      if (plain) setOwned(apiKeyEnv, plain);
+      else revoke(apiKeyEnv);
+      const staged = env[apiKeyEnv];
       return {
-        undo: () => {
-          // 记录仍指向本次注入（或已被 sync 以同值接管）→ 按注入前快照还原并清记录。
-          if (injected !== undefined && injected.name === name && env[name] === plain) {
-            const snapshot = injected.previous;
-            injected = undefined;
-            restore(name, snapshot);
-            return;
+        undo() {
+          if (env[apiKeyEnv] === staged) restore(apiKeyEnv, before);
+          if (prior && prior.name !== apiKeyEnv && env[prior.name] === prior.previous.value) {
+            env[prior.name] = prior.value;
           }
-          // 记录已被别的事务清掉，但值仍是本次注入的明文：至少不能把明文留在 env（I-3）。
-          if (env[name] === plain) restore(name, previous);
+          injected = prior;
         },
       };
     },

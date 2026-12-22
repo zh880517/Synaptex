@@ -260,3 +260,13 @@ test('POST /api/feedback 校验并写入反馈', async () => {
     assert.equal(bad.status, 400);
   });
 });
+
+test('section refuses ambiguous title and stale pointer', async () => {
+  await withServer(async (base, index) => {
+    index.getSections = uri => ['first','second'].map(sectionId => ({ uri, heading: 'same', sectionId, text: sectionId, level: 2 }));
+    const url = base + '/api/section?uri=doc&heading=same';
+    assert.equal((await fetch(url)).status, 409);
+    assert.equal((await fetch(url + '&sectionId=old')).status, 404);
+    assert.equal((await (await fetch(url + '&sectionId=second')).json() as { text: string }).text, 'second');
+  });
+});

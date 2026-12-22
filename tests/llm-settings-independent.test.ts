@@ -1,10 +1,11 @@
+import { createWorkspaceRuntime } from '../src/workspace/runtime.js';
 /**
  * T3 独立测试复核（I-1…I-8）：不采信开发/修复报告的探针，自己构造场景。
  *
  * 与开发侧回归用例的差异：
  * - `build` 走**真实** `assembleComponents` + `buildAnswerService`（不是记录型替身），
  *   因此 I-1 断言的是"真实 AnswerService 是否被建成 undefined"，而不是复刻 env 判定；
- * - I-2 走**真实** `llm.clearKey()`（noop 路径，不重建 AnswerService），再让既有 verifier 真实发请求；
+ * - I-2 走**真实** `llm.clearKey()`（刷新回答能力），再让既有 verifier 真实发请求；
  * - I-3 断言 `process.env` 逐键一致（开发用例用注入的 env 对象）；
  * - I-4 额外覆盖"非 LLM apply 不得消费在途 LLM 保存的意图"与"慢 build 期间第二次 save 排队"；
  * - I-7 在 dispose 窗口内验证 swap 一定发生在 dispose 返回之前、且旧句柄已 dispose。
@@ -260,7 +261,7 @@ describe('I-1（独立）：只改 apiKeyEnv 时真实 buildAnswerService 不得
 });
 
 describe('I-2（独立）：真实 clearKey() 后既有 strict verifier 不再发请求', () => {
-  it('clearKey 走 noop 不重建 answer，但 verifier 惰性读 env → 第二次 verify 零请求', async () => {
+  it('clearKey 重新判断 answer，但 verifier 惰性读 env → 第二次 verify 零请求', async () => {
     scrubProcessEnv();
     const h = await makeHarness({
       secret: createMemorySecretStore(OLD_KEY),
@@ -292,9 +293,9 @@ describe('I-2（独立）：真实 clearKey() 后既有 strict verifier 不再�
       assert.deepEqual(captured.map((c) => c.authorization), [`Bearer ${OLD_KEY}`]);
 
       const result = await h.llm.clearKey();
-      assert.equal(result.noop, true, '配置未变化 → noop');
-      assert.equal(h.builds.length, 0, 'noop 不得重建组件');
-      assert.equal(h.current().answer, answer, 'noop 后仍是同一个 AnswerService（惰性方案）');
+      assert.equal(result.noop, false);
+      assert.equal(h.builds.length, 1);
+      assert.equal(h.current().answer, undefined);
       assert.equal(await h.secret.get(), undefined, 'DPAPI 密钥已清除');
       assert.equal(KEY_ENV in process.env, false, 'env 注入已撤销');
       assert.equal(h.llm.view().keySource, 'none');
@@ -763,4 +764,32 @@ describe('I-8（独立）：isStrictlyInside 行为边界', () => {
     assert.equal(isStrictlyInside('C:\\Repo\\Temp\\Root\\', 'C:\\Repo\\Temp\\Root\\a.json'), true);
     assert.equal(isStrictlyInside('C:\\Repo\\Temp\\Root', 'C:\\Repo\\Temp\\Root2\\a.json'), false);
   });
+});
+
+it('key-only save enables an indexed runtime without rewriting config', async () => {
+  scrubProcessEnv();
+  const h = await makeHarness();
+  try {
+    const before = readFileSync(h.configPath, 'utf8');
+    assert.equal(h.current().answer, undefined);
+    await h.llm.save({ ...BASE_LLM, reasoningEffort: 'auto', apiKey: NEW_KEY });
+    assert.ok(h.current().answer);
+    assert.equal(readFileSync(h.configPath, 'utf8'), before);
+  } finally { h.cleanup(); scrubProcessEnv(); }
+});
+
+it('without an index the workspace DSH path is independent from HTTP answers', async () => {
+  const dir = makeTempDir('code-only-');
+  scrubProcessEnv();
+  process.env[KEY_ENV] = NEW_KEY;
+  try {
+    const handles = assembleComponents(makeConfig(), {
+      dataDir: dir, profileDir: runtimeProfilePaths(dir).dir, sections: undefined, error: () => {},
+      workspace: createWorkspaceRuntime({ dataDir: dir }), createGateway: () => GATEWAY, createMemoryTools: () => [],
+    });
+    assert.equal(handles.answer, undefined);
+    assert.ok(handles.workspaceOnly);
+    assert.equal(handles.workspaceAnswer, handles.workspaceOnly);
+    await handles.workspaceOnly.dispose?.();
+  } finally { scrubProcessEnv(); cleanupTempDir(dir); }
 });

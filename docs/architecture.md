@@ -158,7 +158,7 @@ flowchart LR
 
 `workspaces.json`（2026-12-16，§24.2）结构 `{version:1, workspaces:[{path,group}]}`，由设置页「工作区」分区维护（`GET/HEAD/PUT /api/settings/workspaces`，§24.3）；**不写入 `config.json`，不参与配置导出与备份**（`/api/settings/export` 与 `config.json.bak-*` 列表均不含它）；读取失败（非 ENOENT）映射路由返回 503 `EUNAVAILABLE`。
 
-迁移前备份：旧库（`user_version < 2` 且已有用户表）首次被当前版本打开时，会在迁移写入前生成同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`；已 v2 的库与全新空库不备份。命名、失败策略与回滚步骤见 §14.3。
+迁移前备份：旧库（`user_version < 3` 且已有用户表）首次被当前版本打开时，会在迁移写入前生成同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`；已 v3 的库与全新空库不备份。命名、失败策略与回滚步骤见 §14.3。
 
 关键默认值：
 
@@ -225,12 +225,12 @@ flowchart LR
 
 | 表 | 内容 |
 | :--- | :--- |
-| `documents` | `uri`、`content_hash`、`mod_time`、`size`、正文、抓取时间、`source_id`、`project` |
-| `sections` | `uri`、`ord`、`heading`、`level`、正文；主键 `(uri, ord)` |
+| `documents` | 主键 `(source_id, uri)`、来源指纹 `origin`、`content_hash`、`mod_time`、`size`、正文、抓取时间、`source_id`、`project` |
+| `sections` | `uri`、`ord`、`heading`、`level`、正文；主键 `(source_id, uri, ord)` |
 | `retrieval_log` | 查询、结果 JSON、延迟、`degraded`、`project`、`scopes_json`、时间 |
 | `feedback` | `query_id`、被使用的 id、负反馈、时间 |
 
-索引只存**派生数据**：KB 是唯一事实源，`index.db` 可随时重建。写入按文档单事务；读路径只按 `uri` 取 sections。M1.2 起 schema 版本为 `PRAGMA user_version=2`，旧库打开时自动补 `source_id/project` 等列（见 §10.2）；M1.4 起迁移写入前自动生成 `<db>.bak-<UTC yyyyMMddHHmmss>` 文件级备份（见 §14.3）。
+正文和章节可从 KB 重新获取。检索日志和反馈需随数据库备份保留。见 §10.2 和 §14.3。
 
 ## 5. 核心流程
 
@@ -443,7 +443,7 @@ DSH 只允许输出一个 JSON 对象：
 | `GET /api/index/status` | — | `built / documents / sections`；实际多 source 时附 `sources` |
 | `GET /api/stats` | `?since=`（Unix ms 或 ISO 8601，可选） | `{ since, retrieval: { count, degraded, p50, p95, byProject, byScopes }, feedback: { count, negative, withQuery } }`；只读，无索引返回稳定零值（M1.4，§14.1） |
 | `POST /api/search` | `{ query, topK?, project?, scopes?, federation? }` | section 指针 + `queryId` + 抽取式 `answer`；多 source 时另含 `sources/partial` 与命中归属；联邦开启时另含 `toolRefs`（≥1 条）/`federation`（M1.3，§11.7） |
-| `GET /api/section` | `?uri=&heading=` | 单个 section 正文 |
+| `GET /api/section` | `?uri=&heading=&sectionId=` | 限当前项目和启用源，标题歧义 409，失效指针 404 |
 | `POST /api/answer` | `{ query, topK?, mode?, project?, scopes? }` | `answer.points` + citations + `mode/degraded`；弃权时 `abstain` + 空 points；**不接联邦**（§11.1） |
 | `POST /api/feedback` | `{ queryId?, usedIds?, negative? }` | `{ ok: true }` |
 | `GET /` | — | 本地检索页（`web/index.html`） |
@@ -625,17 +625,12 @@ codegraph explore "answer service fallback"
 
 Gateway 构造时 `client` 与 `sources` 严格二选一：都给、都不给、`sources: []` 均抛错（`src/gateway.ts:70-88`）；运行期 `KbSource` 结构见 `src/types.ts:28-34`。
 
-### 10.2 索引（index.db v2）
+### 10.2 索引（index.db v3）
 
-> 行号口径：2026-12-07 工作区（M1.4-T5a 在 `IndexStore` 构造函数中插入迁移前备份逻辑，`store.ts` 行号整体后移；备份见 §14.3）。
-
-* 列：`documents.source_id`（默认 `'default'`）与 `documents.project`（默认 `''`）（建表 `src/index/store.ts:168-169`、补列 `:250-251`）；`retrieval_log.project`/`scopes_json`（`src/index/store.ts:187-188, 252-253`）。
-* 迁移：打开库时在单事务内用 `PRAGMA table_info` 幂等补列 + `CREATE INDEX IF NOT EXISTS idx_documents_source` + `PRAGMA user_version=2`（`src/index/store.ts:246-257`；`SCHEMA_VERSION=2` 见 `:7`；`user_version` 写入见 `:255`）；迁移失败先关句柄再抛（`src/index/store.ts:199-206`）。
-* 迁移前备份：旧库（`user_version<2` 且已有用户表）在迁移写入前先 WAL checkpoint 再复制 `<db>.bak-<UTC yyyyMMddHHmmss>`（`src/index/store.ts:213-243`，详见 §14.3；`tests/index-backup.test.ts` 7 例）。
-* 写路径：`upsertDocument(..., sourceId='default', project='')`（`src/index/store.ts:319-350`）；`touchOwnership(uri, sourceId, project)` 只改归属、不重读正文（`src/index/store.ts:356-361`）；`buildIndex` 的 skip 分支在归属不一致时用它接管（`src/index/build.ts:74-90, 113-122`）。
-* 读/删路径：`listDocumentUris(sourceId?)`（`src/index/store.ts:363-370`）；`deleteMissing(present, sourceId?)` 只清本 source（`:373-385`）；`deleteSourcesNotIn(ids)` 全部 source 成功后才 prune，空列表 no-op 防误清空（`:388-400`）；`countsBySource()` 按 `source_id` 分组（`:409-424`）。
-* `buildIndex`：options 增加 `sourceId/project`，结果 `documents/sections` 改为本 source 计数（`src/index/build.ts:6-28, 104-108`）；`deleteMissing` 按 source（`:105`）。
-* CLI `index`：**逐 source 构建循环自 T4 起在 `rebuildIndexForSources`**（`src/index/build.ts:237-336`，CLI 与服务端 `POST /api/index/rebuild` 共用）；`src/cli.ts:91-163` 只保留前置检查（无 enabled source exit 1）、旧文案与退出码；全部成功才 `deleteSourcesNotIn`、任一失败 exit 1 且不 prune（`src/index/build.ts:305-323`）。单 source 成功输出与 M1.1 逐字一致，多 source 逐 source 打印（golden 见 `tests/sources-settings-cli.test.ts`）。
+* `src/index/store.ts` 在 WAL checkpoint 和独占备份后，用事务重建文档及章节表，保留日志和反馈。旧行的 `origin` 为 NULL，只供迁移核对。重建前不允许用它们展开或回答。回退见 README。
+* `src/index/build.ts` 按来源和 URI 写入。只有来源地址、根 URI、解析版本均一致，且时间和大小有效并相符时才直接跳过。重建按完整清单执行缺失删除。多源全量重建中任一失败都会跳过缺失清理和来源清理。
+* `src/kb/section.ts` 将首个章节前的有效正文作为单独章节，忽略反引号或波浪线围栏内的标题。文档版本包含解析版本。章节标识包含来源、地址指纹、文档版本和序号。
+* `src/kb/pointer.ts` 按当前项目和范围或工作区组筛选启用源。DSH 工具应原样复制带指针的标题。在线回填内容只在请求内复用，不写入索引。`indexed:false` 表示在线指针，Web 不展示持久化展开链接。旧标题有歧义时拒绝解析。
 
 ### 10.3 Gateway：多 source 扇出
 
@@ -645,9 +640,9 @@ Gateway 构造时 `client` 与 `sources` 严格二选一：都给、都不给、
 2. 选 source：`enabled !== false` 且 `scope ∈ scopes` 且（global 或 `source.project === project`）；旧 `client` 构造不参与过滤（`src/gateway.ts:215-222`）。过滤后为空 → 空结果 + `error='no source for project/scopes: ...'`、`degraded=false`，不发起 find（`:102-112`）。
 3. 并行 `find`，单 source `withTimeout(sourceTimeoutMs)`（`:118-133, 347-355`）；超时只算该 source 失败。
 4. 三态：全部失败 → `degraded=true`；部分失败但有成功 source → `degraded=false + partial=true + error`；单 source 失败沿用旧 `degraded=true`（`:137-147, 192-201`）。
-5. 多 source 候选 annotate `sourceId/project/scope/sourceWeight`；uri 去重时 project 优先、global 重复丢弃（`:228-247, 301-312`）。
+5. 按来源和 URI 去重。缺正文时最多 4 个并发读取共享一次 `sourceTimeoutMs` 预算，失败标记 partial，全部失败标记 degraded。网络计时覆盖响应体，严格引用验证在同一时限内分批检查每条结论的全部引用。
 6. 多 source 先 over-fetch `min(50, topK*3)` 再重排（`:164-166`）；`sourceWeight` 在 `rankSections` 计分后乘最终 score 并参与排序（`src/kb/section.ts:226-233`）；按 `globalQuota` 限额、取 topK 并重排 rank（`src/gateway.ts:180-186, 327-344`）。`globalQuota` 仅在“本次有成功返回的 project source”时施加；只有 global 或 project 全失败时不限额。
-7. 输出：单 source（旧 client 或过滤后实际只剩 1 个）走 `legacyHits`，只保留旧 6 字段、响应无 `sources/partial`（`:113-114, 189-191, 315-324`）；多 source 才在 `SearchHit` 上带 `source/project/scope`，响应带 `sources`（本次尝试的 source，含失败）与可选 `partial`（`src/types.ts:94-98, 180-183`；`src/gateway.ts:192-201`）。
+7. 单源保留基础字段，可增加 sectionId。多源同时带 source/project/scope 和本次尝试的来源列表。
 
 默认值：`globalWeight=0.9`、`globalQuota=2`、`sourceTimeoutMs=5000`（`src/config.ts:28-32`；Gateway 侧对缺省/非法值同值兜底 `src/gateway.ts:50-52, 270-281`）。
 
@@ -898,18 +893,18 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 实现：`src/index/store.ts:213-243`（`needsMigrationBackup` / `backupBeforeMigration`）、`:29-48`（`backupDatabaseFile`）、`:9-14`（`formatBackupTimestamp`）；测试 `tests/index-backup.test.ts` 7 例；`.gitignore` 忽略 `*.db.bak-*`。
 
 * **时机**：`IndexStore` 构造顺序为 open → `busy_timeout` → **判断是否需要备份 → 备份** → `journal_mode=WAL` → `CREATE IF NOT EXISTS` → `migrate()`。备份发生在任何建表/ALTER/迁移写入之前，只读过 PRAGMA 与 WAL checkpoint，因此备份是**旧库迁移前状态**（测试断言与打开前 db 文件逐字节一致）。
-* **是否备份**：`user_version < 2` **且** 已有用户表（排除 `sqlite_%` 内部表）。已 v2 的库不备份；全新空库（打开时无表）不备份。
+* **是否备份**：`user_version < 3` **且** 已有用户表（排除 `sqlite_%` 内部表）。已 v3 的库不备份；全新空库（打开时无表）不备份。
 * **命名**：同目录 `<db>.bak-<UTC yyyyMMddHHmmss>`（如 `index.db.bak-20261207112359`；UTC，定宽，字典序=时间序）；同秒冲突用 `COPYFILE_EXCL` 触发 EEXIST 后追加 `-2`、`-3`…（上限 100，绝不覆盖既有备份）。
 * **WAL 处理**：WAL 库先 `PRAGMA wal_checkpoint(TRUNCATE)` 把已提交页写回主文件并清空 WAL，再只复制主文件 → 备份是自洽单文件（不复制易失的 `-wal`/`-shm`）。checkpoint `busy != 0` 时**不复制、直接抛错**（宁可不启动也不产出缺数据备份）。
 * **失败策略**：备份失败（复制异常 / 命名 100 次冲突 / checkpoint busy）→ 构造抛错，不执行任何迁移写入；迁移事务失败 → 关句柄、**保留备份**，错误消息追加“（迁移前备份保留在 <path>）”。
-* **回滚**：人工步骤（README「回滚」）：停服务 → 把备份复制回 `index.db` → 删除 `index.db-wal`/`-shm` → 打开 `/settings` 概览 + 小样本 `POST /api/search` 验证。不做自动回滚代码；迁移反复失败会每次生成新备份（不覆盖），需人工清理。
+* **回滚**按 README 步骤停服、另存新库和日志、成对恢复旧程序与备份，核对日志、反馈和样本查询。
 
 ### 14.4 发布检查 / CI 脚本职责
 
 | 脚本 | 职责 | 边界 |
 | :--- | :--- | :--- |
 | `scripts/release.mjs`（`npm run release:check` / `prepublishOnly`） | 发布前 12 项检查：package.json 合法 JSON、version semver、`private !== true`、`license` 字段、`files` 白名单 7 项、`LICENSE`/`NOTICE` 存在、CHANGELOG 可发布性（规则 A 已发版段 / B Unreleased 有变更；语义需人工确认）、`npm pack --dry-run --json` 清单（必需项 + 禁止 `src/tests/scripts/docs/.github/.tmp/.teamagents/node_modules/dist/tests` 与点文件）、git 状态（dirty WARN，`--strict` FAIL）、build（`--skip-build` 跳过）。`--dry-run` 只打印发布步骤。exit 0 全 PASS / 1 FAIL / 2 参数错误 | **不执行 publish**、不联网（npm 子进程 cache 固定 `<repo>/.tmp/npm-cache`）、递归防护 `SYNAPTEX_RELEASE_ACTIVE`。spawn 的 npm 子进程带该变量；嵌套调用跳过 build/pack |
-| `.github/workflows/ci.yml` | Node 24.x：`npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → `$RUNNER_TEMP` 干净目录安装 tgz 冒烟（断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、无 `node_modules/.bin/synaptex`、启动服务入口后 `/health` 200、SIGTERM 退出码 0、端口可重绑） | 不引用 secrets、不 publish、不写用户目录（写路径仅 `$RUNNER_TEMP` 与 `SYNAPTEX_HOME=$RUNNER_TEMP/...`）；**不跑需要 live OpenViking/KB 的任何命令**（走发布前人工门禁） |
+| `.github/workflows/ci.yml` | Node 24.x：`npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → `<repo>/.tmp/ci-XXXXXXXX` 干净目录安装 tgz 冒烟（断言 `dist/src/server/main.js` 与 `dist/src/cli.js` 存在、无 `node_modules/.bin/synaptex`、启动服务入口后 `/health` 200、SIGTERM 退出码 0、端口可重绑） | 不引用 secrets、不 publish、不写用户目录（写路径仅 `<repo>/.tmp/ci-XXXXXXXX` 与 `SYNAPTEX_HOME=<repo>/.tmp/ci-XXXXXXXX/...`）；**不跑需要 live OpenViking/KB 的任何命令**（走发布前人工门禁） |
 
 环境要求：Node `>=24.9.0 <25`（发布目标）；开发机 Node 26 可构建/测试，但 npm 会输出 `EBADENGINE` warning。安装冒烟依赖公共 registry（`@deepseek-ai/dsh-* 0.2.2-rc.5` rc 依赖），隔离环境需镜像/内网 registry。
 
@@ -926,7 +921,7 @@ MCP 连接/子进程在服务入口（`npm run serve`）的 shutdown、stdio（�
 | `src/settings/llm-key.ts` | key 来源判定（dpapi > env > none）与进程内 `process.env[apiKeyEnv]` 注入/精确撤销（**env 租约**：记录注入前状态，失败精确还原） | 打变量名/值 |
 | `src/settings/llm-profile.ts` | 运行时 profile 生成（复制种子 + 渲染 `cordis.patch.yml`）+ **每次渲染产出都过 `dsh-llm-pi-ai` 的 `Config()`** + `resolveDshLlmOptions`/`prepareDshRuntime` | 直接把配置对象序列化进 YAML |
 | `src/settings/llm-test.ts` | 测试连接（`/models` 优先 → 回退最小 chat completion，10s）+ `redactLlmDetail` 脱敏 | 返回请求头/完整 body |
-| `src/settings/llm.ts` | 门面 `view/save/clearKey/test` + `LlmCompanion`（**per-call 事务**：`beforeBuild`/`beforePersist`/`afterRollback`/`commitStandalone`，无构造期全局意图状态） | 自己写 config.json（只经 T2 服务）、跨事务共享意图 |
+| `src/settings/llm.ts` | 门面 `view/save/clearKey/test` + `LlmCompanion`（**per-call 事务**：`beforeBuild`/`beforePersist`/`afterRollback`，无构造期全局意图状态） | 自己写 config.json（只经 T2 服务）、跨事务共享意图 |
 
 ### 15.2 运行时 profile（`<dataDir>/dsh-profile/`）
 
@@ -979,20 +974,18 @@ userinfo，截断 300）。
 
 ### 15.6 热应用接线
 
-* `startService` 启动阶段：`await ensureRuntimeProfile`（含 `Config()` 校验）→ `keys.sync(config.llm)`（DPAPI 注入 env）→
+* `startService` 先取得单实例锁，再执行 `await ensureRuntimeProfile`（含 `Config()` 校验）→ `keys.sync(config.llm)`（DPAPI 注入 env）→
   `assembleComponents` → `createSettingsService`（`build` = `assembleComponents`，`dispose` = 排空 + 释放）→ `createLlmSettings`。
 * 一次保存的意图是**per-call hooks**（`settings.apply(patch, { hooks })`），T2 不持有任何全局钩子/意图状态：
   1. `beforeBuild`：把"本次待保存 key / 当前 DPAPI key"临时注入**新** `apiKeyEnv`（env 租约），
      保证只改 `apiKeyEnv` 时 build 期也能判定 answer 可用；返回的 undo 在失败时精确还原 env；
   2. `build`：`assembleComponents`（此时 `buildAnswerService` 能读到 key）；
   3. `beforePersist`：写 DPAPI 密钥 → 渲染并校验运行时 profile → 同步 env；
-  4. 备份 → 原子写 config → 读回校验 → swap → drain/dispose 旧件。
+  4. 备份 → 原子写 config → 读回校验 → 同步切换配置、摘要和组件 → drain/dispose 旧件。
 * 失败语义：任一步失败 → `undo`（撤销 env）→ `afterRollback`（恢复旧密钥 → 旧 patch 文本 → 旧 env，
   每步独立 try，失败只记日志）；build 失败由 T2 catch 补齐 rollback（不会漏撤销 env）。
-* 配置无变化但带 key（`noop`）：T2 不写盘也不调 hooks 的 `beforeBuild`/`beforePersist`，门面走
-  `commitStandalone()` 单独落密钥；noop 路径失败不会改动 env。
-* `CitationVerifier` 通过 `apiKeyProvider` **惰性**读 env：`clearKey()` 后旧 key 立即失效（无 key 时
-  不发请求、原样保留答案），不需要重建 AnswerService。
+* 仅写入或清除密钥也进入事务，构建新组件，配置内容相同则跳过文件写入。清除后按实际环境变量判定回答能力。磁盘被外部改写时保留生效版本并报告冲突，导出仍读取磁盘。
+* 工作区在有密钥且未建库时可走纯代码流程。普通 HTTP 回答仍要求索引。内置 grep 分批遍历和读取，检查工具 8 秒与工作区 55 秒两个截止时间中更早的一项。
 * 内部命令面（I-6）：`node dist/src/cli.js {answer|mcp|dsh-check}` 与 `startService` 共用
   `prepareDshRuntime()` 渲染的 `<dataDir>/dsh-profile/`（`checkDsh(options)` 接受 `profileDir`/`dshHome`，
   `dsh-check` 输出如实打印使用的渲染目录）；包内 `profiles/synaptex` 只有 `package.json` + `cordis.yml` 种子，
@@ -1098,7 +1091,7 @@ preflight（sources-validate）→ patch
 
 | # | 限制 | 影响/处置 |
 | :-- | :--- | :--- |
-| L1 | 启动时无库、重建新建库后，章节富化要等下一次热应用/重启 | 返回体 `created`/`sectionsVisible` 如实标注；不引入 live 代理（会改 answer 开关与补读行为） |
+| L1 | 首次成功建库后通过设置事务刷新组件 | `sectionsVisible` 表示当前组件是否已绑定索引 |
 | L2 | 视图 `mode`（`sources.length>0`）与 CLI `multi`（`>1`）是两个判定 | 单元素 `sources[]` 在 CLI 输出上仍单源；文档并列表述，不合并 |
 | L3 | 不支持强制全量重建/单文档重建/重建历史 | Phase 2 高级操作 |
 | L4 | 重建期间不要并行触发重建（页面或 `POST /api/index/rebuild`） | `SQLITE_BUSY` 映射成可读 `EINDEX` |

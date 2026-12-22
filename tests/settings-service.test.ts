@@ -462,14 +462,14 @@ test('apply：原子写 rename 恒失败 → EWRITE + rolledBack=true，文件/�
 });
 
 test('apply：写后读回被截断 → EWRITE + rolledBack=true，用内存快照恢复旧字节', async () => {
-  let reads = 0;
+  let truncated = false;
   const fs: FileOps = {
     ...nodeFileOps,
     readText: (file) => {
-      reads += 1;
       const text = nodeFileOps.readText(file);
-      // 第 3 次读 = 写后读回校验（前两次：事务快照 + 写前复核）：故意截断。
-      return reads === 3 ? text.slice(0, 5) : text;
+      if (truncated || !text.includes('"reasoningEffort": "high"')) return text;
+      truncated = true;
+      return text.slice(0, 5);
     },
   };
   const harness = createHarness({ fs });
@@ -1086,4 +1086,27 @@ test('dispose：在途事务超过 disposeTimeoutMs → 记录超时并返回（
   } finally {
     harness.cleanup();
   }
+});
+
+test('published digest and config switch together before drain; external edits conflict', async () => {
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { resolve, promise };
+  }
+  const drain = deferred();
+  const swapped = deferred();
+  const h = createHarness({ dispose: () => { swapped.resolve(); return drain.promise; } });
+  const pending = h.service.apply(EFFORT_HIGH);
+  try {
+    await swapped.promise;
+    const snapshot = h.service.snapshot();
+    assert.equal(h.current().config, h.service.config());
+    assert.equal(snapshot.digest, digestOf(readFileSync(h.file, 'utf8')));
+    drain.resolve();
+    await pending;
+    writeFileSync(h.file, serializeConfig(BASE_RAW));
+    assert.equal(h.service.snapshot().digest, snapshot.digest);
+    await assert.rejects(h.service.apply(EFFORT_HIGH), { code: 'ECONFLICT' });
+  } finally { drain.resolve(); await pending; h.cleanup(); }
 });

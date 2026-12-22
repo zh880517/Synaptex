@@ -30,7 +30,7 @@
 
 ### Windows 本地部署（推荐）
 
-前置：Windows 10/11、**Node 24.x**（`>=24.9.0 <25`）`node.exe` 在 `PATH` 首位、`npm.cmd` 可用。先拿到发布包 `synaptex-cli-0.2.0.tgz`（仓库根 `npm pack`，或包管理方提供）。
+前置：Windows 10/11、**Node 24.x**（`>=24.9.0 <25`）`node.exe` 在 `PATH` 首位、`npm.cmd` 可用。先拿到发布包 `synaptex-cli-0.2.0.tgz`（由维护者按下文构建和检查后打包，或包管理方提供）。
 
 ```powershell
 $pkg = (Resolve-Path .\synaptex-cli-0.2.0.tgz).Path
@@ -63,8 +63,12 @@ npm run serve       # 启动服务入口 http://127.0.0.1:4318（= node dist/src
 发布形态是 `@synaptex/cli` 的 npm 包（**包内无用户可执行入口**：`package.json` 不声明 `bin`）。内网 registry 与凭据由发布方持有，安装/发布动作不在本仓库执行：
 
 ```powershell
-npm pack             # 生成 tgz（不安装、不发布）
-npm pack --dry-run   # 只看清单
+npm ci
+npm run build
+npm test
+node scripts/cli-probe.mjs --self-test
+npm run release:check  # 检查当前构建的包清单，必须含 dist/src/server/main.js
+npm pack               # 门禁通过后生成 tgz，不发布
 ```
 
 包内只含 `dist/`（不含 `dist/tests/`）、`profiles/`、`web/`、`tray-host/`、`deploy/`、`README.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`（清单项数与字节数以 `node scripts/release.mjs --check --skip-build` 实测为准）。**没有** `synaptex` 可执行入口；服务入口是包内 `dist/src/server/main.js`（`node dist/src/server/main.js`）；`dist/src/cli.js` 仅为内部维护产物。`tray-host/` 随包发布，供 `deploy/install.ps1` 从包内安装托盘入口。
@@ -101,12 +105,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\update.ps1 -Pac
 
 ### 手工升级（源码/高级）
 
-`index.db` 跨版本向前迁移（当前 schema v2）。手工步骤：
+`index.db` 跨版本向前迁移（当前 schema v3）。手工步骤：
 
 1. 停服务：关闭服务进程（终端 Ctrl+C / 托盘退出；SIGINT/SIGTERM 会关闭 DB/DSH）。
 2. 备份数据目录（整目录复制到仓库外备份位置；至少 `config.json` + `index.db`）。
 3. 替换发布物：优先用上面的 `deploy\update.ps1`；手工时换入新 tgz / 重新执行 `deploy\install.ps1` 前必须先卸载旧安装（或直接更新 `node_modules\@synaptex\cli` 并核对包内布局）。
-4. 首次打开旧库时**自动迁移**：迁移写入前在同目录生成 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒冲突追加 `-2`、`-3`…）；备份失败则启动失败、**不迁移**（不会写入半迁移库）；迁移失败时备份保留、错误消息含备份路径。已 v2 的库与全新空库不生成备份。
+4. 首次打开旧库时**自动迁移**：迁移写入前在同目录生成 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒冲突追加 `-2`、`-3`…）；备份失败则**不迁移**，服务可降级到无索引模式（不会写入半迁移库）；迁移失败时备份保留、错误消息含备份路径。已 v3 的库与全新空库不生成备份。迁移保留检索日志和反馈。旧正文无法证明来源，首次升级后请重建索引，重新读取各源。
 5. 服务启动后看 `/settings` 概览 + `GET /api/stats`（检索量/延迟/degraded/反馈是否正常）；需要刷新索引时在页面点「重建索引」。
 6. 跑人工回归清单；任一失败按「回滚」处理。
 
@@ -122,17 +126,15 @@ node dist/src/cli.js answer 技能施法主链路 --mode fast  # 答案与 citat
 
 ## 回滚
 
-**更新工具备份**：成功的 `update.ps1` 会在 `<InstallDir 父目录>\<InstallDir 名>.backups\<时间>-<旧版本>-to-<新版本>\` 保留 `install\`（旧安装目录）与 `data\`（更新前数据目录副本）。需要手工回退时先退出托盘/停服务，再把 `install\` 移回 `<InstallDir>`、把 `data\` 复制回数据目录（或先删除现数据目录再整目录复制）；失败自动回滚的证据也在同一目录。备份不会自动删除。
+**更新工具备份**：成功的 `update.ps1` 会在 `<InstallDir 父目录>\<InstallDir 名>.backups\<时间>-<旧版本>-to-<新版本>\` 保留 `install\`（旧安装目录）与 `data\`（更新前数据目录副本）。需要手工回退时先退出托盘/停服务，再把 `install\` 移回 `<InstallDir>`、把 `data\` 复制回数据目录（先把现数据目录另存为独立副本）；失败自动回滚的证据也在同一目录。备份不会自动删除。
 
 **数据回滚**（迁移后检索异常、计数不对时）：
 
 1. 停服务。
-2. 把迁移前备份复制回 `index.db`：`Copy-Item <dataDir>\index.db.bak-<UTC> <dataDir>\index.db -Force`。
-3. 删除 `index.db-wal` / `index.db-shm`（备份是 checkpoint 后的自洽单文件；残留 WAL 会让 SQLite 读到不一致页）。
-4. 打开 `/settings` 概览 + 小样本 `POST /api/search` 抽检验证；需要时在页面点「重建索引」重建派生索引。
-5. 保留备份文件供复查，确认无误后再清理。迁移反复失败会累积多个备份（同秒 `-2`…），需人工清理。
-
-**版本回滚**：按部署方式回退发布物（换回旧版本或旧 tgz）。旧版本不认识新库 schema（v2 列），因此版本回滚要**同时做数据回滚**；`config.json` 新旧版本通常兼容，但改字段前请先备份。也可直接拿旧 tgz 再跑 `deploy\update.ps1`（版本号不同即可），但若新版已经迁移过 `index.db`，应同时用备份的 `data\` 恢复数据。
+2. 将当前数据目录完整留存，包含新库及其 WAL、SHM 和日志，记录当前检索量和反馈数。
+3. 在独立恢复目录中还原更新前的完整数据备份。只恢复数据库时，使用迁移前 checkpoint 后的 `index.db.bak-*` 作为 `index.db`，不要混用新库的 WAL 和 SHM。
+4. 恢复匹配的旧程序，确认它指向恢复目录后再启动。**不能让旧程序直接打开 v3 库。**
+5. 对照备份核对 `/api/stats` 的检索日志和反馈、各源文档数、代表性查询及引用正文。保留新旧副本，回退后新增的日志不会自动合并。
 
 ## 发布
 
@@ -236,6 +238,8 @@ CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build
 * 同一 `(baseUrl, kbUri)` 不能配两次；`sources` 非数组、字段缺失、`scope` 非 `project|global`、`enabled` 非布尔均启动 fail fast。
 * `defaultProject` 缺省按 `openviking.project`（匹配时）→ 首个 enabled project source 派生；显式值不匹配任何 enabled project source 会启动报错。
 * 只有 global source 时没有默认项目，检索只查 global。
+* 文档以 `(sourceId, uri)` 区分。同名章节通过来源、正文版本和章节序号定位。`indexed:false` 表示仅当前请求可用的在线指针，需建库后再从 Web 展开。地址或知识库根变化后请重建。清单异常或超过 50 页仍有下一页时会报错，本轮保留缺失行。
+* LLM 和知识源共用配置摘要，外部更改可能触发 409。只补密钥或首次成功建库都会刷新回答能力。连接测试会清空密钥输入，保存新密钥前请重新填写。
 * 索引/检索按 source 归属：重建索引（`/settings` 或 `POST /api/index/rebuild`）逐个 source 构建，全部成功后才清理未配置 source 的旧文档。
 
 ### 记忆工具联邦（可选，默认关闭）
@@ -284,7 +288,7 @@ HTTP：
 | :--- | :--- |
 | `GET /health`、`GET /api/config`、`GET /api/index/status` | 健康、非敏感配置、索引状态（多 source 时后两者附带 `sources`） |
 | `POST /api/search` | `{query, topK?, project?, scopes?, federation?}` → section 指针 + `queryId`（联邦开启时尾部追加 `toolRefs`（≤3 条）/`federation` 状态） |
-| `GET /api/section?uri=&heading=` | 单个 section 正文 |
+| `GET /api/section?uri=&heading=&sectionId=` | 传搜索结果中的原始标题和精确指针，可带 `project` 和重复的 `scopes`。旧请求仅在唯一命中时兼容，歧义返回 409，指针失效返回 404，未建库返回 503 |
 | `POST /api/answer` | `{query, topK?, mode?, project?, scopes?}` → 1~5 条关键点 + citations |
 | `POST /api/feedback` | `{queryId?, usedIds?, negative?}` |
 | `GET /api/stats?since=` | 只读汇总检索量 / p50 / p95 / degraded / 反馈计数；`since` 可选（Unix ms 或 ISO 8601，含边界），无索引返回稳定零值 |
@@ -299,7 +303,7 @@ HTTP：
 
 `/api/search`、`/api/answer` 成功请求各向 stderr 输出一条单行 JSON 结构化日志（`event/query/queryChars/project/scopes/degraded/latencyMs/resultCount`，answer 另含 `mode/answerChars/citations/abstain`；query 截断到 120 字符，不打印请求头/密钥），可用 `createHttpServer({log:null})` 关闭。字段与口径见架构文档 §14。
 
-`project` 为非空字符串；`scopes` 为 `["project","global"]` 子集（去重，空数组 400）。多 source 时响应追加 `sources`/`partial` 与命中归属 `source/project/scope`；单 source 输出与旧版一致。`federation` 为可选布尔（非布尔 400）：缺省跟 `config.federation.enabled`，显式 true/false 只影响本次请求；关闭态响应不出现 `toolRefs`/`federation` 键。
+`project` 为非空字符串；`scopes` 为 `["project","global"]` 子集（去重，空数组 400）。多 source 时响应追加 `sources`/`partial` 与命中归属 `source/project/scope`；单源省略归属字段，可附带 `sectionId`。`federation` 为可选布尔（非布尔 400）：缺省跟 `config.federation.enabled`，显式 true/false 只影响本次请求；关闭态响应不出现 `toolRefs`/`federation` 键。
 
 `/api/answer` 与 MCP `synaptex_answer` **不接联邦**（答案/citation 仍以 KB 为准；MCP 工具面已收窄为仅 `synaptex_answer`）。
 
@@ -328,7 +332,7 @@ M1.2 新增：
 * 多 KB / 项目范围：`sources[]` 配置 + `defaultProject`，`scope` 支持 `project` / `global`；
 * index.db v2（`documents.source_id/project`、`retrieval_log.project/scopes_json`、自动迁移）；
 * Gateway 多 source 扇出（global 权重/配额、单源 5s 超时、部分失败 `partial` 降级）；
-* HTTP/MCP/CLI 的 `project` / `scopes`（HTTP 空数组 400）；单 source 输出与旧版一致；
+* HTTP/MCP/CLI 的 `project` / `scopes`（HTTP 空数组 400）；单源省略归属字段，可附带 `sectionId`；
 * 真实旧库自动迁移 v2 + 真实 OpenViking 的单 source 检索回归已跑通（2026-12-06，结论见 git 历史）。
 
 M1.3 新增（默认关闭；历史口径：下列 MCP `synaptex_search` 已于 2026-12-16 从 MCP 撤下，现 MCP 仅 `synaptex_answer`，见下文「工作区代码增强」与 [架构说明 §24](docs/architecture.md)）：
@@ -344,7 +348,7 @@ M1.4 新增（发布与运维，2026-12-07）：
 * 发布面：`package.json` `private:false` / `license:UNLICENSED` / `repository` / `homepage` / `bugs` / `files` 白名单（排除 `dist/tests`），新增 `LICENSE`、`NOTICE`；`npm pack` 实测 **162 项 / ≈346173 B（2026-12-09 P4 收口实测；P3 收口 158 项 / 321354 B、P2 收口 156 项 / 303496 B、T9 收口 154 项 / 278798 B、T7 收口 154 项 / 274329 B）**。
 * 发布检查 `scripts/release.mjs`（`npm run release:check`，12 项 PASS/WARN/SKIP；`prepublishOnly` 复用同一检查、不 publish）+ GitHub Actions CI（Node 24.x：`npm ci`/build/release-check/test/probe/pack/干净目录安装冒烟（服务入口 + `/health`），不跑 live OpenViking 探针）。
 * 升级/发布前人工回归清单：build/test → dsh-check → 检索抽检（project/scopes）→ 答案与 citation 抽检 → 迁移前备份 → 迁移后核对 → 发布 dry-run；自动门禁脚本已随阶段产物移除。
-* 索引迁移前自动备份：旧库（`user_version<2` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
+* 索引迁移前自动备份：旧库（`user_version<3` 且已有表）在迁移写入前复制 `index.db.bak-<UTC yyyyMMddHHmmss>`（同秒 `-2`；备份失败不迁移；迁移失败保留备份）。
 * 可观测性：`GET /api/stats`（检索量 / p50 / p95 / degraded / 反馈，`?since=` 窗口）+ `/api/search`、`/api/answer` 单行 JSON 结构化日志（stderr，query ≤120 字符，不打印密钥）。
 * 安装 / 升级 / 回滚 / 发布文档（本 README 新增章节）。
 

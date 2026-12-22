@@ -513,7 +513,7 @@ async function handleExport(
     ]);
     return true;
   }
-  const snapshot = deps.settings.snapshot();
+  const snapshot = deps.settings.snapshot('disk');
   const view = deps.logs.exportConfig({
     exists: snapshot.exists,
     invalid: snapshot.invalid,

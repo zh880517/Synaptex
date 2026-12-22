@@ -10,6 +10,7 @@
  * （禁止出现第二套 provider/answer 装配）。
  */
 import { resolveDefaultProject, resolveSources } from '../config.js';
+import { sourceOrigin } from '../kb/pointer.js';
 import { AnswerService } from '../answer/service.js';
 import { WorkspaceAnswerService } from '../answer/workspace.js';
 import { CitationVerifier } from '../answer/citation-verifier.js';
@@ -71,6 +72,7 @@ export function resolveGatewayScope(
   return {
     sources: configured.map((source) => ({
       id: source.id,
+      origin: sourceOrigin(source),
       project: source.project,
       scope: source.scope,
       client: createOpenVikingClient(source),
@@ -92,7 +94,7 @@ export function buildGateway(config: AppConfig, scope: GatewayScope, sections?: 
 
 /**
  * 构造 AnswerService（fast/deep + 可选 citation verifier）。
- * - 无 `sections` 或无 `config.llm` → undefined（answer 关闭，/api/answer 503）；
+ * - 无索引时只向工作区提供 DSH，普通 /api/answer 保持 503。
  * - 对应 `apiKeyEnv` 环境变量为空 → undefined（不触发 DSH boot）；
  * - `logLine` 收到整行（含 `[answer] ` 前缀），缺省写 stderr → 行为与 CLI 原实现一致。
  * - `llmRuntime`（T3）：provider/model/思考强度/运行时 profile 目录；key 仍经 `apiKeyEnv` 从 env 读取。
@@ -113,7 +115,7 @@ export function buildAnswerService(
   /** T6/T7：workspace 运行期装配（由 startService 构造一次并跨热应用复用）。 */
   workspace?: WorkspaceRuntime,
 ): AnswerService | undefined {
-  if (!sections || !config.llm) return undefined;
+  if ((!sections && !workspace) || !config.llm) return undefined;
   const llm = config.llm;
   // I-2：key 必须**惰性**读取（同一实例在 clearKey / apiKeyEnv 变化后立即生效，无需重建）。
   // 构建期仍按同一条件判定 answer 是否可用（无 key → answer 关闭，/api/answer 503）。
@@ -191,7 +193,7 @@ export function buildAnswerService(
     });
   return new AnswerService({
     gateway,
-    sections,
+    sections: sections ?? { getSections: () => null },
     fastAnswerer,
     deepAnswerer,
     verifier,
@@ -225,6 +227,8 @@ export interface ServiceHandles extends ServiceComponents<DisposableAnswer> {
    * 诚实字段：`false` 时 answer 关闭、`Gateway.fillMissingContent` 不补读（行为与 M1.1 一致）。
    */
   sectionsBound: boolean;
+  /** Workspace-only DSH still participates in draining and disposal. */
+  workspaceOnly?: ServiceHandles['answer'];
 }
 
 export interface AssembleComponentsDeps {
@@ -299,7 +303,7 @@ export function assembleComponents(
   return {
     config,
     gateway,
-    ...(answer === undefined ? {} : { answer }),
+    ...(answer === undefined ? {} : (!deps.createAnswer && !input.sections ? { workspaceOnly: answer } : { answer })),
     memoryTools,
     ...(scope.defaultProject === undefined ? {} : { defaultProject: scope.defaultProject }),
     ...(workspaceAnswer === undefined ? {} : { workspaceAnswer }),

@@ -3,8 +3,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { KbSection, SearchContext, SectionStore, SourceScope } from '../types.js';
 
-/** 最新 schema 版本，记录在 PRAGMA user_version；v2 = 多 source（documents.source_id/project）。 */
-const SCHEMA_VERSION = 2;
+import { sectionId } from '../kb/pointer.js';
+
+const SCHEMA_VERSION = 3;
 
 /** 备份文件名时间戳：UTC `yyyyMMddHHmmss`（定宽，字典序即时间序）。 */
 export function formatBackupTimestamp(date: Date): string {
@@ -56,6 +57,7 @@ export interface IndexStoreOptions {
 }
 
 export interface DocumentRecord {
+  origin: string | null;
   contentHash: string;
   content: string;
   modTime: string | null;
@@ -148,8 +150,8 @@ function compareNullableKey(a: string | null, b: string | null): number {
  *
  * 只做本地派生索引：文档正文 + 章节；检索候选仍由 OpenViking find 提供。
  * 写入按文档单事务；读路径只查 sections，供 Gateway 的 sectionResolver 使用。
- * v2 起 documents 带 source_id/project：单 index.db 支持多 KB source，旧库启动时事务内补列。
- * 旧库（user_version < 2 且已有表）在 ALTER/迁移前自动备份 db 文件，备份失败则不迁移（fail fast）。
+ * v3 同时用 source_id 和 uri 标识文档，隔离旧版归属不可靠的正文。
+ * 旧库（user_version < 3 且已有表）在 ALTER/迁移前自动备份 db 文件，备份失败则不迁移（fail fast）。
  */
 export class IndexStore implements SectionStore {
   private readonly db: DatabaseSync;
@@ -165,8 +167,9 @@ export class IndexStore implements SectionStore {
       // 旧库迁移前先做文件级备份（含 WAL checkpoint）；这一步不写 schema，备份失败就不进入任何迁移写入。
       if (this.needsMigrationBackup()) this.backupBeforeMigration(file, options);
       this.db.exec('PRAGMA journal_mode = WAL;');
-      // 新库直接按 v2 schema 建表；旧库 CREATE IF NOT EXISTS 不动已有表，随后 migrate 补列。
-      this.db.exec(`
+      // 建立兼容旧库的基础表，并在同一事务内迁移至当前结构。
+      this.transaction(() => {
+        this.db.exec(`
         CREATE TABLE IF NOT EXISTS documents (
           uri TEXT PRIMARY KEY,
           content_hash TEXT NOT NULL,
@@ -204,7 +207,8 @@ export class IndexStore implements SectionStore {
           created_at INTEGER NOT NULL
         );
       `);
-      this.migrate();
+        this.migrate();
+      });
     } catch (error) {
       // 建表/迁移失败 fail fast：先关句柄再抛，避免构造失败泄漏连接；备份文件保留供人工回滚。
       try { this.db.close(); } catch { /* ignore */ }
@@ -216,8 +220,8 @@ export class IndexStore implements SectionStore {
   }
 
   /**
-   * 是否需要迁移前备份：user_version < 2（v1 及更早）且库里已有表。
-   * 全新空库（无任何用户表）不备份；已是 v2 的库不备份。
+   * 是否需要迁移前备份：user_version < 3（v2 及更早）且库里已有表。
+   * 全新空库（无任何用户表）不备份；已是 v3 的库不备份。
    */
   private needsMigrationBackup(): boolean {
     const versionRow = this.db.prepare('PRAGMA user_version').get() as
@@ -255,14 +259,39 @@ export class IndexStore implements SectionStore {
   private migrate(): void {
     const row = this.db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined;
     const version = Number(row?.user_version ?? 0);
-    this.transaction(() => {
+    if (version > SCHEMA_VERSION) throw new Error('不支持更高版本的索引');
+    if (version < SCHEMA_VERSION) {
       this.ensureColumn('documents', 'source_id', "TEXT NOT NULL DEFAULT 'default'");
       this.ensureColumn('documents', 'project', "TEXT NOT NULL DEFAULT ''");
       this.ensureColumn('retrieval_log', 'project', 'TEXT');
       this.ensureColumn('retrieval_log', 'scopes_json', 'TEXT');
-      this.db.exec('CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_id)');
-      if (version < SCHEMA_VERSION) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-    });
+      // NULL origin quarantines legacy rows until fetched from the configured endpoint.
+      this.db.exec(`
+        CREATE TABLE documents_v3 (
+          source_id TEXT NOT NULL, uri TEXT NOT NULL, origin TEXT,
+          content_hash TEXT NOT NULL, mod_time TEXT, size INTEGER NOT NULL,
+          content TEXT NOT NULL, fetched_at INTEGER NOT NULL, project TEXT NOT NULL,
+          PRIMARY KEY(source_id, uri)
+        );
+        INSERT INTO documents_v3
+          SELECT source_id, uri, NULL, content_hash, mod_time, size, content, fetched_at, project FROM documents;
+        CREATE TABLE sections_v3 (
+          source_id TEXT NOT NULL, uri TEXT NOT NULL, ord INTEGER NOT NULL,
+          heading TEXT NOT NULL, level INTEGER NOT NULL, text TEXT NOT NULL,
+          PRIMARY KEY(source_id, uri, ord),
+          FOREIGN KEY(source_id, uri) REFERENCES documents_v3(source_id, uri) ON DELETE CASCADE
+        );
+        INSERT INTO sections_v3
+          SELECT d.source_id, s.uri, s.ord, s.heading, s.level, s.text FROM sections s JOIN documents d USING(uri);
+        DROP TABLE sections;
+        DROP TABLE documents;
+        ALTER TABLE documents_v3 RENAME TO documents;
+        ALTER TABLE sections_v3 RENAME TO sections;
+        CREATE INDEX idx_documents_source ON documents(source_id);
+        CREATE INDEX idx_sections_uri ON sections(uri);
+        PRAGMA user_version = ${SCHEMA_VERSION};
+      `);
+    }
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -271,23 +300,28 @@ export class IndexStore implements SectionStore {
     this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 
-  getSections(uri: string): KbSection[] | null {
-    const rows = this.db.prepare(
-      'SELECT uri, heading, level, text FROM sections WHERE uri = ? ORDER BY ord',
-    ).all(uri) as Array<{ uri: string; heading: string; level: number; text: string }>;
-    if (rows.length === 0) return null;
-    return rows.map((row) => ({
-      uri: row.uri,
-      heading: row.heading,
-      level: Number(row.level),
-      text: row.text,
+  getSections(uri: string, sourceId?: string, origin?: string): KbSection[] | null {
+    const rows = this.db.prepare(`
+      SELECT s.*, d.origin, d.content_hash FROM sections s JOIN documents d USING(source_id,uri)
+      WHERE s.uri=? AND d.origin IS NOT NULL AND (? IS NULL OR s.source_id=?)
+        AND (? IS NULL OR d.origin=?) ORDER BY s.source_id, s.ord
+    `).all(uri, sourceId ?? null, sourceId ?? null, origin ?? null, origin ?? null) as Array<{
+      source_id: string; origin: string; content_hash: string; ord: number; heading: string; level: number; text: string;
+    }>;
+    if (!rows.length) return null;
+    return rows.map(row => ({
+      uri, sourceId: row.source_id, sectionId: sectionId(row.source_id, row.origin, row.content_hash, row.ord),
+      heading: row.heading, level: row.level, text: row.text,
     }));
   }
 
-  getDocument(uri: string): DocumentRecord | null {
-    const row = this.db.prepare(
-      'SELECT content_hash, content, mod_time, size, source_id, project FROM documents WHERE uri = ?',
-    ).get(uri) as {
+  getDocument(uri: string, sourceId?: string): DocumentRecord | null {
+    const rows = this.db.prepare(
+      'SELECT * FROM documents WHERE uri=? AND (? IS NULL OR source_id=?) LIMIT 2',
+    ).all(uri, sourceId ?? null, sourceId ?? null);
+    if (rows.length !== 1) return null;
+    const row = rows[0] as {
+      origin: string | null;
       content_hash: string;
       content: string;
       mod_time: string | null;
@@ -297,6 +331,7 @@ export class IndexStore implements SectionStore {
     } | undefined;
     if (!row) return null;
     return {
+      origin: row.origin,
       contentHash: row.content_hash,
       content: row.content,
       modTime: row.mod_time,
@@ -315,12 +350,14 @@ export class IndexStore implements SectionStore {
     sections: readonly KbSection[],
     sourceId = 'default',
     project = '',
+    origin = '',
   ): void {
     this.transaction(() => {
       this.db.prepare(`
-        INSERT INTO documents(uri, content_hash, mod_time, size, content, fetched_at, source_id, project)
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(uri) DO UPDATE SET
+        INSERT INTO documents(uri, content_hash, mod_time, size, content, fetched_at, source_id, project, origin)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_id,uri) DO UPDATE SET
+          origin = excluded.origin,
           content_hash = excluded.content_hash,
           mod_time = excluded.mod_time,
           size = excluded.size,
@@ -328,25 +365,25 @@ export class IndexStore implements SectionStore {
           fetched_at = excluded.fetched_at,
           source_id = excluded.source_id,
           project = excluded.project
-      `).run(uri, contentHash, modTime, size, content, Date.now(), sourceId, project);
-      this.db.prepare('DELETE FROM sections WHERE uri = ?').run(uri);
+      `).run(uri, contentHash, modTime, size, content, Date.now(), sourceId, project, origin);
+      this.db.prepare('DELETE FROM sections WHERE uri = ? AND source_id=?').run(uri, sourceId);
       const insert = this.db.prepare(
-        'INSERT INTO sections(uri, ord, heading, level, text) VALUES(?, ?, ?, ?, ?)',
+        'INSERT INTO sections(source_id, uri, ord, heading, level, text) VALUES(?, ?, ?, ?, ?, ?)',
       );
       sections.forEach((section, index) => {
-        insert.run(uri, index, section.heading, section.level, section.text);
+        insert.run(sourceId, uri, index, section.heading, section.level, section.text);
       });
     });
   }
 
   /**
-   * 只改归属（source/project），不重读正文；index 增量 skip 时用于接管旧行归属。
+   * 只修改同一来源的项目，不允许跨来源接管正文。
    * 返回是否命中该文档。
    */
   touchOwnership(uri: string, sourceId = 'default', project = ''): boolean {
     const info = this.db.prepare(
-      'UPDATE documents SET source_id = ?, project = ? WHERE uri = ?',
-    ).run(sourceId, project, uri);
+      'UPDATE documents SET project = ? WHERE source_id = ? AND uri = ?',
+    ).run(project, sourceId, uri);
     return Number(info.changes) > 0;
   }
 
@@ -364,11 +401,10 @@ export class IndexStore implements SectionStore {
     const all = this.listDocumentUris(sourceId);
     let removed = 0;
     this.transaction(() => {
-      const del = this.db.prepare('DELETE FROM documents WHERE uri = ?');
+      const del = this.db.prepare('DELETE FROM documents WHERE uri = ? AND (? IS NULL OR source_id = ?)');
       for (const uri of all) {
         if (present.has(uri)) continue;
-        del.run(uri);
-        removed += 1;
+        removed += Number(del.run(uri, sourceId ?? null, sourceId ?? null).changes);
       }
     });
     return removed;
@@ -402,7 +438,7 @@ export class IndexStore implements SectionStore {
              count(DISTINCT d.uri) AS documents,
              count(s.uri) AS sections
       FROM documents d
-      LEFT JOIN sections s ON s.uri = d.uri
+      LEFT JOIN sections s ON s.uri = d.uri AND s.source_id = d.source_id
       GROUP BY d.source_id
       ORDER BY d.source_id
     `).all() as Array<{ source_id: string; documents: number; sections: number }>;

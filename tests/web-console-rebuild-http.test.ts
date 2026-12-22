@@ -136,3 +136,62 @@ describe('POST /api/index/rebuild：按 source 失败仍 200（R-50）', () => {
     }
   });
 });
+
+it('first successful rebuild enables indexed answers without restart', async () => {
+  const dir = makeTempDir('first-rebuild-');
+  const mock = await startOpenVikingMock({ docs: [] });
+  let service: ServiceHandle | undefined;
+  try {
+    service = await startService({ config: makeConfig(mock.url), dataDir: dir, port: 0,
+      secretStore: createMemorySecretStore('mock-only'), createMemoryTools: () => [],
+      log: null, info: () => {}, error: () => {} });
+    const body = { query: 'no candidates' };
+    assert.equal((await postJson(service.url, '/api/answer', body)).status, 503);
+    const result = await postJson(service.url, '/api/index/rebuild', {});
+    assert.equal(result.body.sectionsVisible, true);
+    assert.equal((await postJson(service.url, '/api/answer', body)).status, 200);
+  } finally { await service?.close(); await mock.close(); cleanupTempDir(dir); }
+});
+
+it('two mock HTTP sources share URI and titles but expand independently across rebuilds', async () => {
+  const dir = makeTempDir('two-http-');
+  const uri = 'viking://kb/doc.md';
+  const start = (label: string) => startOpenVikingMock({
+    docs: [{ uri, content: '## shared\n' + label + '1\n## shared\n' + label + '2' }],
+  });
+  const a = await start('a');
+  const b = await start('b');
+  let service: ServiceHandle | undefined;
+  try {
+    const sources = [a,b].map((mock,i) => ({
+      id: i ? 'b' : 'a', baseUrl: mock.url, project: 'p', kbUri: 'viking://kb', scope: 'project' as const, enabled: true,
+    }));
+    service = await startService({
+      config: { ...makeConfig(a.url), sources, defaultProject: 'p' }, dataDir: dir, port: 0,
+      secretStore: createMemorySecretStore(), createMemoryTools: () => [], log: null, info: () => {}, error: () => {},
+    });
+    const base = service.url;
+    for (const body of [{}, { sourceId: 'a' }, { sourceId: 'b' }]) {
+      const rebuilt = await postJson(base,'/api/index/rebuild',body);
+      assert.equal(rebuilt.body.ok, true, rebuilt.text);
+      const found = await postJson(base,'/api/search',{query:'shared', topK: 5});
+      assert.equal(found.body.results.length, 4, found.text);
+      const lookup = '/api/section?' + new URLSearchParams({ uri, heading: 'shared' });
+      assert.equal((await getJson(base,lookup)).status, 409);
+      const bodies = [];
+      for (const hit of found.body.results) {
+        const section = await getJson(base, lookup + '&sectionId=' + hit.sectionId);
+        assert.equal(section.status, 200, section.text);
+        assert.equal(section.body.text, hit.snippet);
+        assert.equal(section.body.sourceId, hit.source);
+        bodies.push(section.body.text);
+      }
+      assert.deepEqual(bodies.sort(), ['a1','a2','b1','b2']);
+    }
+    for (const next of [[sources[0]!, { ...sources[1]!, enabled: false }], [sources[0]!]]) {
+      await service.sources.save({ mode: 'multi', defaultProject: 'p', sources: next });
+      const res = await postJson(base, '/api/search', { query: 'shared' });
+      assert.deepEqual(res.body.results.map((hit: {snippet: string}) => hit.snippet), ['a1','a2']);
+    }
+  } finally { await service?.close(); await a.close(); await b.close(); cleanupTempDir(dir); }
+});

@@ -78,7 +78,7 @@ export interface SourcesView {
     total: { documents: number; sections: number };
     bySource: SourcesIndexEntry[];
   };
-  /** 磁盘文档摘要，可原样回传 `expectedDigest` 做乐观锁。 */
+  /** 生效版本摘要，可原样回传 `expectedDigest` 做乐观锁。 */
   digest: string;
   /** 派生告警（如「没有 enabled project source」）；不含密钥/凭据。 */
   warnings: string[];
@@ -154,7 +154,7 @@ export interface SourcesSettingsTarget {
     options?: { reason?: string; expectedDigest?: string },
   ): Promise<ApplySettingsResult>;
   /** 磁盘文档快照（`view.digest` 的乐观锁来源）；假实现可省略。 */
-  snapshot?(): { digest: string };
+  snapshot?(): { digest: string; invalid?: readonly { message: string }[] };
 }
 
 /** 索引句柄面（`service/index-store.ts` 的 `IndexStoreHandle` 结构化兼容）。 */
@@ -168,6 +168,7 @@ export interface SourcesSettingsDeps {
   index: SourcesIndexTarget;
   /** 当前句柄是否已绑定 index（service 注入 `() => components.current().sectionsBound`）。 */
   sectionsActive?: () => boolean;
+  refreshRuntime?: () => Promise<void>;
   /** 缺省 `probeOpenVikingSource`。 */
   probe?: (input: {
     baseUrl: string;
@@ -499,7 +500,11 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
 
     let digest = '';
     try {
-      digest = settings.snapshot?.().digest ?? '';
+      const snapshot = settings.snapshot?.();
+      digest = snapshot?.digest ?? '';
+      for (const field of snapshot?.invalid ?? []) {
+        if (field.message.includes('外部修改')) warnings.push(field.message);
+      }
     } catch {
       digest = '';
     }
@@ -766,6 +771,7 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
         });
       }
       const elapsedMs = Math.max(0, now() - started);
+      if (result.ok && !deps.sectionsActive?.()) await deps.refreshRuntime?.();
       const sectionsVisible = deps.sectionsActive?.() ?? false;
       log(
         `[settings] sources rebuild ok=${String(result.ok)} prune=${result.prune}`

@@ -101,7 +101,7 @@ function parseProject(raw: unknown): string | undefined {
  * 解析可选 scopes：undefined/null 视为未提供；空数组显式 400（否则网关会返回
  * "no source for project/scopes" 的 200，把调用方错误伪装成正常空结果）。
  */
-function parseScopes(raw: unknown): SourceScope[] | undefined {
+export function parseScopes(raw: unknown): SourceScope[] | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (!Array.isArray(raw)) throw new HttpError(400, 'scopes must be an array of project/global');
   if (raw.length === 0) throw new HttpError(400, 'scopes must not be empty');

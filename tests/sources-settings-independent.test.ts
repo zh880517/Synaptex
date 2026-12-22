@@ -34,7 +34,7 @@ const CLI_PATH = path.join(WORKSPACE_ROOT, 'dist', 'src', 'cli.js');
 const CANARY = 's3cr3t-canary-9f1c';
 const LEGACY = { baseUrl: 'http://127.0.0.1:1933', kbUri: 'viking://kb/legacy', project: 'legacy' };
 
-const DOC_A = '# A 标题\n\n正文 A\n\n## A-1\n\n子节 A1\n\n## A-2\n\n子节 A2\n'; // 2 sections
+const DOC_A = '# A 标题\n\n正文 A\n\n## A-1\n\n子节 A1\n\n## A-2\n\n子节 A2\n'; // 3 sections including preface
 const DOC_B = '# B 标题\n\n正文 B\n'; // 无 ## 标题 → 退化为 1 个 section
 
 interface FakeDoc {
@@ -554,7 +554,7 @@ describe('验收 3/4：单源兼容与多源落盘/视图一致', () => {
       assert.equal(view.mode, 'multi');
       assert.equal(view.index.built, true);
       assert.equal(view.index.total.documents, 2);
-      assert.equal(view.index.total.sections, 3);
+      assert.equal(view.index.total.sections, 4);
 
       // 独立取证：关掉句柄，用新连接重开同一个 index.db 读计数。
       harness.index.close();
@@ -570,7 +570,7 @@ describe('验收 3/4：单源兼容与多源落盘/视图一致', () => {
         rows,
         '视图 bySource 必须与磁盘上的真实计数一致',
       );
-      assert.deepEqual(rows, [['sa', 1, 2], ['sb', 1, 1]]);
+      assert.deepEqual(rows, [['sa', 1, 3], ['sb', 1, 1]]);
     } finally {
       await harness.dispose();
     }
@@ -937,7 +937,7 @@ describe('验收 9：CLI commandIndex 单源/多源/失败三态输出', () => {
         `索引文件: <HOME>${path.sep}index.db`,
         'KB: viking://kb/a',
         '[1/1] indexed viking://kb/a/A.md',
-        '索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=2',
+        '索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=3',
       ]);
       assert.equal(normalize(single.stderr, homeSingle), '');
       writeFileSync(
@@ -971,7 +971,7 @@ describe('验收 9：CLI commandIndex 单源/多源/失败三态输出', () => {
         'sources: sa(viking://kb/a, project=p1, scope=project) | sb(viking://kb/b, project=p2, scope=global)',
         `[sa] 开始: ${mock.url} kbUri=viking://kb/a project=p1 scope=project`,
         '[sa] [1/1] indexed viking://kb/a/A.md',
-        '[sa] 索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=2',
+        '[sa] 索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=3',
         `[sb] 开始: ${mock.url} kbUri=viking://kb/b project=p2 scope=global`,
         '[sb] [1/1] indexed viking://kb/b/B.md',
         '[sb] 索引完成: total=1 indexed=1 skipped=0 removed=0 failed=0 documents=1 sections=1',

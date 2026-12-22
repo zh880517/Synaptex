@@ -28,6 +28,7 @@ export interface CodeToolBinding {
   codeGraph?: CodeGraphBackend;
   grep?: GrepBackend;
   toolTimeoutMs?: number;
+  deadlineMs?: number;
   log?: (line: string) => void;
 }
 
@@ -174,7 +175,7 @@ export async function registerCodeTools(
         if (grep === undefined) return codeToolError('grep backend 未配置');
         const input = (args ?? {}) as { pattern: string; path?: string; limit?: number; contextLines?: number };
         const outcome: ToolOutcome = await withToolTimeout(
-          grep.grep(binding.workspace, input),
+          grep.grep(binding.workspace, input, Math.min(Date.now() + timeoutMs, binding.deadlineMs ?? Infinity)),
           timeoutMs,
           'code_grep',
         );

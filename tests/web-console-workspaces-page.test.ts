@@ -349,10 +349,10 @@ function runWorkspaceConsole(
 }
 
 describe('R4 工作区设置页行为级测试（vm 真跑 console.js 函数）', () => {
-  it('loadWorkspaces：写入 workspacesDigest/workspaceRows/sourcesDigest 并触发渲染', async () => {
+  it('loadWorkspaces：写入 workspacesDigest/workspaceRows/configDigest 并触发渲染', async () => {
     const initial = {
       sources: null,
-      sourcesDigest: '',
+      configDigest: '',
       workspaces: null,
       workspacesDigest: '',
       workspaceRows: [],
@@ -376,7 +376,7 @@ describe('R4 工作区设置页行为级测试（vm 真跑 console.js 函数）'
       ['GET /api/settings/sources', 'GET /api/settings/workspaces'],
     );
     assert.equal(harness.state.workspacesDigest, '0123456789abcdef');
-    assert.equal(harness.state.sourcesDigest, 'sources-digest-1');
+    assert.equal(harness.state.configDigest, 'sources-digest-1');
     assert.deepEqual(
       JSON.parse(JSON.stringify(harness.state.workspaceRows)),
       [{ path: 'D:\\GitHub\\mlbb', group: 'mlbb' }],
@@ -566,4 +566,41 @@ describe('T2 工作区页面：真实页面可服务', () => {
     assert.match(js, /function renderWorkspaces\(/);
     assert.match(js, /function workspacesSaveBody\(/);
   });
+});
+
+it('LLM and sources share a digest in both orders, connection tests preserve drafts', async () => {
+  const js = readWeb('console.js');
+  const names = ['onLlmSave','llmFormValue','llmSaveBody','llmTestBody','onLlmTest','renderLlmTest',
+    'clearKeyInput','onSourcesSave','sourcesSaveBody'];
+  const source = names.map(name => extractFunctionSource(js, name)).join('\n');
+  const nodes = new Map<string, FakeNode>();
+  const byId = (id: string) => {
+    if (!nodes.has(id)) nodes.set(id, fakeNode('input'));
+    return nodes.get(id)!;
+  };
+  const state = { configDigest: '0', workspacesDigest: 'separate' };
+  const writes: string[] = [];
+  let ok = true;
+  const scope = {
+    state, byId, KEY_FIELD: 'apiKey', request: (fn: () => Promise<void>) => fn(), confirmAction: () => true,
+    clearFieldErrors() {}, notice() {}, renderStatus() {}, renderSources() {}, reloadLlmAndOverview() {},
+    showRequestError(err: unknown) { throw err; },
+    async api(method: string, route: string, body: {expectedDigest: string}) {
+      if (method === 'POST') return { ok };
+      if (method === 'GET') { assert.match(route, /overview/); return {}; }
+      writes.push(body.expectedDigest);
+      return { digest: String(writes.length) };
+    },
+  };
+  const fns = vm.runInNewContext(source + '\n({onLlmSave,onLlmTest,onSourcesSave})', scope);
+  for (ok of [true, false]) {
+    for (const id of ['llm-base-url','llm-model','llm-answer-topk','llm-api-key']) byId(id).value = 'draft';
+    await fns.onLlmTest();
+    for (const id of ['llm-base-url','llm-model','llm-answer-topk']) assert.equal(byId(id).value, 'draft');
+    assert.equal(byId('llm-api-key').value, '');
+    assert.match(String(byId('llm-last-test').textContent), /重新填写/);
+  }
+  for (const save of [fns.onLlmSave,fns.onSourcesSave,fns.onSourcesSave,fns.onLlmSave]) await save();
+  assert.deepEqual(writes, ['0','1','2','3']);
+  assert.equal(state.workspacesDigest, 'separate');
 });

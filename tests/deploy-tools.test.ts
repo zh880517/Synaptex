@@ -65,6 +65,112 @@ function parseJsonOutput<T>(run: { status: number | null; stdout: string; stderr
 
 const shell = findPowerShell();
 
+it('isolated install, failed swap, retry, default uninstall and purge with injected effects', (t) => {
+  if (!shell || process.platform !== 'win32') return t.skip('Windows');
+  const base = makeTempDir('deploy-matrix-');
+  try {
+    const pkg = path.join(base, 'fixture.tgz');
+    writeFileSync(pkg, 'fixture');
+    const run = runPsDriver(shell, `
+$root = ${psQuote(base)}
+$pkg = ${psQuote(pkg)}
+. ${psQuote(path.join(DEPLOY_DIR,'install.ps1'))} -Package $pkg
+. ${psQuote(path.join(DEPLOY_DIR,'update.ps1'))} -Package $pkg
+. ${psQuote(path.join(DEPLOY_DIR,'uninstall.ps1'))}
+$app = Join-Path $root 'app space'
+$env:SYNAPTEX_HOME = Join-Path $root 'data space'
+$data = $env:SYNAPTEX_HOME
+$links = Join-Path $root 'links'
+$file = Join-Path $data 'original'
+$script:stops = 0
+$script:purges = 0
+function Stop-SynaptexInstalledRuntime { $script:stops++; @{WasRunning=$false} }
+function Find-SynaptexNodeRuntime { @{Path='mock'} }
+function Find-SynaptexNpmCommand { 'mock' }
+function New-SynaptexShortcut {}
+function Initialize-SynaptexStage {
+    param($StageDir)
+    $meta = @{product='synaptex';schemaVersion=1;version=$script:fixture}
+    Write-SynaptexUtf8File (Join-Path $StageDir 'synaptex-install.json') ($meta | ConvertTo-Json)
+    @{PackageRoot=$StageDir;Version=$script:fixture}
+}
+function Test-SynaptexRuntimeHealth {
+    param($DataDir)
+    if ($DataDir -eq $script:data -and $script:inject) {
+        [IO.File]::WriteAllText($script:file,'changed')
+        throw 'injected health failure'
+    }
+    @{ExitCode=0}
+}
+function Remove-Item {
+    param($LiteralPath)
+    $actual = (Resolve-Path -LiteralPath $LiteralPath -ErrorAction Stop).Path
+    Write-Host $actual
+    if (!$actual.StartsWith($script:root + [IO.Path]::DirectorySeparatorChar, 'OrdinalIgnoreCase')) { throw 'outside fixture' }
+    if ($actual -eq $script:data) { $script:purges++ }
+    # Quarantine inside the same test fixture. Only cleanupTempDir removes the tree.
+    Rename-Item -LiteralPath $actual -NewName ([guid]::NewGuid().ToString('N')) -ErrorAction Stop
+}
+$script:fixture='fixture-a'
+$script:inject=$false
+$out=[ordered]@{}
+$out.install=Invoke-SynaptexInstallMain -Package $pkg -InstallDir $app -StartMenuDir $links
+$profileDir = Join-Path $data 'dsh-profile'
+[void][IO.Directory]::CreateDirectory($profileDir)
+Write-SynaptexUtf8File (Join-Path $profileDir 'package.json') '{"name":"synaptex-dsh-profile"}'
+Write-SynaptexUtf8File $file 'original'
+$script:fixture='fixture-b'
+$out.invalid=Invoke-SynaptexUpdateMain -Package $pkg -InstallDir $app -DataDir $file
+$out.before=$script:stops
+$script:inject=$true
+$out.failed=Invoke-SynaptexUpdateMain -Package $pkg -InstallDir $app -DataDir $data
+$out.restored=(Get-SynaptexInstallMarker $app).Version
+$out.bytes=[IO.File]::ReadAllText($file)
+$script:inject=$false
+$out.retry=Invoke-SynaptexUpdateMain -Package $pkg -InstallDir $app -DataDir $data
+$out.updated=(Get-SynaptexInstallMarker $app).Version
+$out.keep=Invoke-SynaptexUninstallMain -InstallDir $app -DataDir $data
+$out.kept=Test-Path -LiteralPath $file
+$out.reinstall=Invoke-SynaptexInstallMain -Package $pkg -InstallDir $app -StartMenuDir $links
+$out.clean=Invoke-SynaptexUninstallMain -InstallDir $app -DataDir $data -PurgeData
+$out.purges=$script:purges
+$out | ConvertTo-Json -Compress
+`);
+    assert.deepEqual(parseJsonOutput(run), {
+      install: 0, invalid: 1, before: 0, failed: 1, restored: 'fixture-a', bytes: 'original',
+      retry: 0, updated: 'fixture-b', keep: 0, kept: true, reinstall: 0, clean: 0, purges: 1,
+    }, run.stdout);
+  } finally { cleanupTempDir(base); }
+});
+
+it('tray rejects a web page and reloads IPv6 address and port before launch', (t) => {
+  if (!shell || process.platform !== 'win32') return t.skip('Windows');
+  const base = makeTempDir('tray-address-');
+  try {
+    writeFileSync(path.join(base,'config.json'), JSON.stringify({ server: { host: '::1', port: 5321 } }));
+    const result = parseJsonOutput(runPsDriver(shell, `
+. ${psQuote(path.join(WORKSPACE_ROOT,'tray-host','synaptex-tray.ps1'))}
+$script:DataDir = ${psQuote(base)}
+$script:ServicePort = 4318
+$script:ProbeUrl = 'http://127.0.0.1:4318'
+$env:SYNAPTEX_PORT = ''
+function Invoke-WebRequest { param($Uri) $script:visited=$Uri; @{StatusCode=200;Content=$script:body} }
+function Test-PortFree { return $false }
+function Write-TrayLog {}
+function Start-Process { throw 'must not start' }
+$script:body='<html>unrelated</html>'
+$html=Test-ServiceHealth $script:ProbeUrl 500
+$script:body='{"status":"ok"}'
+$other=Test-ServiceHealth $script:ProbeUrl 500
+$script:body='{"status":"ok","project":"p","kbUri":"viking://kb","serverTime":"2026-01-01T00:00:00Z"}'
+$valid=Test-ServiceHealth $script:ProbeUrl 500
+[void](Start-ServiceChild)
+@{html=$html;other=$other;valid=$valid;path=$script:visited;url=$script:ProbeUrl} | ConvertTo-Json -Compress
+`));
+    assert.deepEqual(result, { html: false, other: false, valid: true, path: 'http://127.0.0.1:4318/health', url: 'http://[::1]:5321' });
+  } finally { cleanupTempDir(base); }
+});
+
 describe('deploy 工具静态契约', () => {
   it('五份脚本 + deploy/README.md 存在且非空', () => {
     for (const name of SCRIPTS) {
@@ -289,4 +395,87 @@ describe('deploy 工具函数级行为（仅 Windows + PowerShell）', () => {
       cleanupTempDir(base);
     }
   });
+});
+
+it('F1 invalid data and shared lock never reach uninstall or shutdown', (t) => {
+  if (!shell || process.platform !== 'win32') return t.skip('Windows');
+  const base = makeTempDir('deploy-guard-');
+  try {
+    const file = path.join(base, 'original');
+    writeFileSync(file, 'original');
+    const result = parseJsonOutput(runPsDriver(shell, `
+. ${psQuote(path.join(DEPLOY_DIR,'uninstall.ps1'))}
+$root = ${psQuote(base)}
+$app = Join-Path $root 'app'
+function Get-SynaptexInstallMarker { @{Version='1'} }
+function Remove-Item { throw 'unexpected delete' }
+function Remove-SynaptexOwnedInstallDir { $script:calls++ }
+function Request-SynaptexShutdown { $script:calls++; return 202 }
+function Stop-Process { $script:calls++ }
+function Get-SynaptexTrayProcesses {}
+function Get-SynaptexLockInfo { @{Pid=42; Url='http://127.0.0.1:4318'} }
+function Get-CimInstance { @{ProcessId=42;Name='node.exe';ParentProcessId=1;CommandLine='node dist/src/server/main.js'} }
+function Get-Process {}
+$script:calls=0
+$refused=$false
+try { [void](Stop-SynaptexInstalledRuntime $app $root) } catch { $refused=$true }
+function Stop-SynaptexInstalledRuntime { $script:calls++; @{WasRunning=$false} }
+foreach ($d in @($root,$app,(Join-Path $app 'data'),(Join-Path $root 'original'))) {
+  [void](Invoke-SynaptexUninstallMain -InstallDir $app -DataDir $d)
+}
+@{calls=$script:calls;refused=$refused} | ConvertTo-Json -Compress
+`));
+    assert.deepEqual(result, { calls: 0, refused: true });
+    assert.equal(readFileSync(file, 'utf8'), 'original');
+  } finally { cleanupTempDir(base); }
+});
+
+it('F1 lock, exact process, creation time and listening PID must agree before shutdown', (t) => {
+  if (!shell || process.platform !== 'win32') return t.skip('Windows');
+  const base = makeTempDir('deploy-process-');
+  try {
+    const result = parseJsonOutput(runPsDriver(shell, `
+. ${psQuote(COMMON)}
+$root = ${psQuote(base)}
+$entry = (Get-SynaptexInstallPaths $root).Entry
+$created = [datetime]::Now
+$original = @{ProcessId=42;Name='node.exe';CreationDate=$created;CommandLine=('node "'+$entry+'"')}
+function Get-SynaptexTrayProcesses {}
+function Get-SynaptexLockInfo { @{Pid=42;Url='http://127.0.0.1:4318';Started=[DateTimeOffset]$created} }
+function Get-CimInstance { $script:original }
+function Get-NetTCPConnection { @{LocalAddress='127.0.0.1'; OwningProcess=$owner} }
+function Request-SynaptexShutdown { $script:calls++; return 202 }
+function Stop-Process { throw 'unexpected kill' }
+function Get-Process {}
+$script:calls=0
+$owner=41
+$refused=$false
+try { [void](Stop-SynaptexInstalledRuntime $root $root) } catch { $refused=$true }
+$owner=42
+[void](Stop-SynaptexInstalledRuntime $root $root)
+$changed=$original.Clone()
+$changed.CreationDate=$created.AddSeconds(-1)
+$reuse=$false
+try { Assert-SynaptexProcess $changed } catch { $reuse=$true }
+@{calls=$script:calls;refused=$refused;reuse=$reuse} | ConvertTo-Json -Compress
+`));
+    assert.deepEqual(result, { calls: 1, refused: true, reuse: true });
+  } finally { cleanupTempDir(base); }
+});
+
+it('deployment health uses the isolated service IPv6 lock URL', (t) => {
+  if (!shell || process.platform !== 'win32') return t.skip('Windows');
+  const dir = makeTempDir('health-v6-');
+  try {
+    writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ server: { host: '::1' } }));
+    const run = runPsDriver(shell, `
+$ErrorActionPreference = 'Stop'
+. ${psQuote(COMMON)}
+$health = Test-SynaptexRuntimeHealth -PackageRoot ${psQuote(WORKSPACE_ROOT)} -NodeExe ${psQuote(process.execPath)} -DataDir ${psQuote(dir)}
+@{url=$health.Url;code=$health.ExitCode} | ConvertTo-Json -Compress
+`);
+    const result = parseJsonOutput<{url: string; code: number}>(run);
+    assert.equal(new URL(result.url).hostname, '[::1]');
+    assert.equal(result.code, 0);
+  } finally { cleanupTempDir(dir); }
 });

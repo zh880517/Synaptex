@@ -9,7 +9,7 @@
  *     │   保证 build 期就能判定 answer 可用（只改 apiKeyEnv 时不再建成 undefined）；
  *     ├─ 有配置变化：`beforePersist`（DPAPI 密钥 → 渲染+校验运行时 profile → 同步 env）
  *     │   → 备份/原子写/读回；
- *     └─ 配置无变化（noop）：`commitStandalone()` 只写密钥，不写 config.json
+ *     └─ 仅密钥变化也在队列中刷新运行能力，跳过 config.json 写入
  *   失败：T2 先调用 `beforeBuild` 返回的 undo（精确还原 env），再调 `afterRollback`
  *   （恢复旧密钥 → 恢复旧 profile 文本 → 恢复 env），原错误原样上抛。
  *
@@ -34,6 +34,7 @@ import type { ApplySettingsResult, SettingsPatch } from './types.js';
 
 /** spec §3.2 的视图 + 2 个 additive 字段（`availableReasoningEffortsSource` / `lastTest`）。 */
 export interface LlmSettingsView {
+  digest?: string;
   baseUrl: string;
   api: 'chat-completions';
   model: string;
@@ -82,6 +83,7 @@ export interface LlmSettings {
 
 /** 门面依赖的最小 settings 能力（结构化，便于用假实现做单测）。 */
 export interface LlmSettingsTarget {
+  snapshot?(): { digest: string };
   config(): AppConfig;
   apply(patch: SettingsPatch, options?: ApplySettingsRunOptions): Promise<ApplySettingsResult>;
 }
@@ -117,8 +119,6 @@ export interface LlmCompanionTransaction {
   beforePersist(next: AppConfig): Promise<void>;
   /** 任一失败：恢复旧密钥 / 旧 profile 文本 / 旧 env（每步独立 try，不得抛出）。 */
   afterRollback(next: AppConfig, cause: unknown): Promise<void>;
-  /** 配置无变化（noop）但本次要改密钥：单独写密钥（没有 config 事务可依附）。 */
-  commitStandalone(): Promise<void>;
 }
 
 /** 伴随写协调器：`begin()` 只创建事务对象，自身不持有任何可变状态。 */
@@ -176,6 +176,7 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
       let wroteSecret = false;
       let wrotePatch = false;
       let lease: EnvInjectionLease | undefined;
+      let undone = false;
 
       const capturePreviousLlm = (): LlmConfig | undefined => {
         if (!previousLlmCaptured) {
@@ -193,7 +194,8 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
           try {
             previousKey = await deps.secret.get();
           } catch {
-            // 解密失败 = 视作未配置；回滚时无旧值可恢复。
+            // 无法保存回滚副本时禁止覆盖原密钥。
+            if (intent.key !== undefined || intent.clear) throw new Error('无法读取原密钥，已中止写入');
             previousKey = undefined;
           }
         }
@@ -209,7 +211,7 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
             lease = deps.keys.preview(targetEnv, intent.key);
           } else if (intent.clear === true) {
             // 清除意图：让 build 看到"没有我们注入的 key"（用户自己的同名变量保持原样）。
-            deps.keys.preview(targetEnv, undefined);
+            lease = deps.keys.preview(targetEnv, undefined);
           } else {
             // 不改密钥：把当前 DPAPI key 预先注入新变量名（否则 build 按旧 env 判定 answer 不可用）。
             const stored = await capturePreviousKey();
@@ -217,6 +219,7 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
           }
           return () => {
             lease?.undo();
+            undone = lease !== undefined;
           };
         },
         async beforePersist(next) {
@@ -224,7 +227,8 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
           capturePreviousLlm();
           await capturePreviousKey();
           // ① 密钥（幂等）：只有本次带 key/clear 才动文件。
-          wroteSecret = await applySecret(intent);
+          wroteSecret = intent.key !== undefined || (intent.clear === true && deps.secret.available());
+          await applySecret(intent);
           // ② 运行时 profile：渲染 + Config() 校验后原子写（紧邻备份之前，缩短旧 runtime 的窗口）。
           const llm = next.llm;
           if (llm !== undefined) {
@@ -255,18 +259,13 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
             }
           }
           try {
-            await deps.keys.sync(previousLlm);
+            if (!undone) await deps.keys.sync(previousLlm);
           } catch (err) {
             safeError(`[settings] 撤销 env 注入失败: ${messageOf(err)}`);
           }
           log(`[settings] llm 事务已回滚 cause=${cause instanceof Error ? cause.name : typeof cause}`);
         },
-        async commitStandalone() {
-          capturePreviousLlm();
-          await capturePreviousKey();
-          wroteSecret = await applySecret(intent);
-          if (wroteSecret) await deps.keys.sync(previousLlm);
-        },
+
       };
     },
   };
@@ -331,7 +330,9 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
     const llm = config.llm ?? DEFAULT_LLM();
     const answer = config.answer;
     const capability = modelCapability(llm.model);
+    const digest = settings.snapshot?.().digest;
     return {
+      ...(digest === undefined ? {} : { digest }),
       baseUrl: llm.baseUrl,
       api: 'chat-completions',
       model: llm.model,
@@ -405,8 +406,9 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
       beforePersist: (next) => transaction.beforePersist(next),
       afterRollback: (next, cause) => transaction.afterRollback(next, cause),
     };
-    const result = await settings.apply(patch, { reason: 'llm', hooks });
-    if (result.noop) await transaction.commitStandalone();
+    const result = await settings.apply(patch, {
+      reason: 'llm', hooks, refreshRuntime: pendingKey !== undefined || input.clearKey === true,
+    });
 
     const nextLlm = settings.config().llm ?? DEFAULT_LLM();
     log(

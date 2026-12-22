@@ -49,6 +49,8 @@ function mapResult(result: SearchHit): Record<string, unknown> {
   return {
     uri: result.uri,
     heading: result.heading,
+    ...(result.sectionId ? { sectionId: result.sectionId } : {}),
+    ...(result.indexed === false ? { indexed: false } : {}),
     rank: result.rank,
     score: result.score,
     snippet: result.snippet,

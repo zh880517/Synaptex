@@ -64,6 +64,7 @@ export interface ApplySettingsHooks {
 }
 
 export interface ApplySettingsRunOptions {
+  refreshRuntime?: boolean;
   reason?: string;
   expectedDigest?: string;
   hooks?: ApplySettingsHooks;
@@ -91,8 +92,8 @@ export interface SettingsServiceOptions<H> {
 }
 
 export interface SettingsService<H> {
-  /** 每次重新读盘（只读，不缓存、不建目录）。 */
-  snapshot(): SettingsSnapshot;
+  /** 默认返回已发布版本，标记外部改写。仅磁盘导出显式指定 disk。 */
+  snapshot(mode?: 'disk'): SettingsSnapshot;
   /** 最近一次成功的有效配置（内存）。 */
   config(): AppConfig;
   apply(patch: SettingsPatch, options?: ApplySettingsRunOptions): Promise<ApplySettingsResult>;
@@ -180,13 +181,8 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
     safeError(`[settings] 清理残留临时文件失败: ${messageOf(err)}`);
   }
 
-  const readInitial = (): AppConfig => {
-    if (options.initialConfig !== undefined) return options.initialConfig;
-    const snapshot = readConfigSnapshot(configPath, { fs: ops });
-    return snapshot.config ?? defaultConfig();
-  };
-
-  let currentConfig: AppConfig = readInitial();
+  let published = readConfigSnapshot(configPath, { fs: ops, initialConfig: options.initialConfig });
+  let currentConfig = options.initialConfig ?? published.config ?? defaultConfig();
   let disposed = false;
   let disposePromise: Promise<void> | undefined;
 
@@ -295,6 +291,9 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
       }
     }
     if (currentText === previousText) return;
+    if (currentText !== writtenText) {
+      throw new SettingsError('回滚前发现 config.json 已被外部改写，未覆盖。', { code: 'EWRITE', rolledBack: false });
+    }
 
     let firstErr: unknown;
     try {
@@ -403,6 +402,7 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
         { code: 'EINVALID', fields: [syntaxError] },
       ));
     }
+    if (snapshot.digest !== published.digest) fail(conflictError(published.digest, snapshot.digest));
     if (expectedDigest !== undefined && expectedDigest !== snapshot.digest) {
       fail(conflictError(expectedDigest, snapshot.digest));
     }
@@ -445,7 +445,8 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
     }
 
     const diff = diffDocuments(snapshot.raw, nextRaw);
-    if (diff.changed.length === 0) {
+    const unchanged = diff.changed.length === 0;
+    if (unchanged && !input.options.refreshRuntime) {
       log(
         `[settings] apply noop reason=${reason} changed=[] digest=${snapshot.digest} elapsedMs=${Date.now() - started}`,
       );
@@ -460,7 +461,8 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
       };
     }
 
-    const nextText = serializeConfig(nextRaw);
+    if (unchanged) nextConfig = currentConfig;
+    const nextText = unchanged ? snapshot.text : serializeConfig(nextRaw);
     const nextDigest = digestOf(nextText);
     let previousText = snapshot.text;
     let existedBefore = snapshot.exists;
@@ -513,6 +515,11 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
       outcome = await hot.apply(
         async () => options.build(nextConfig),
         {
+          publish: () => {
+            published = { ...snapshot, text: nextText, digest: nextDigest, config: nextConfig,
+              raw: nextRaw, exists: snapshot.exists || !unchanged, invalid: [], sizeBytes: Buffer.byteLength(nextText) };
+            currentConfig = nextConfig;
+          },
           beforeSwap: async () => {
             // ① 写前复核：状态在 build 期间可能被外部修改 → ECONFLICT（不写）。
             const rebased = readConfigSnapshot(configPath, { fs: ops });
@@ -536,6 +543,9 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
             }
 
             // ③ 备份「紧邻写入前」的真实旧字节（文件存在才备份）。
+            const latest = readConfigSnapshot(configPath, { fs: ops });
+            if (latest.digest !== snapshot.digest) throw conflictError(snapshot.digest, latest.digest);
+            if (unchanged) return;
             if (rebased.exists) {
               backupPath = backupConfigFile(configPath, previousText, {
                 fs: ops,
@@ -584,7 +594,6 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
       throw failure;
     }
 
-    currentConfig = nextConfig;
     const elapsedMs = Date.now() - started;
     log(
       `[settings] apply ok reason=${reason} changed=[${diff.changed.map((entry) => entry.path).join(',')}]`
@@ -634,7 +643,14 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
   };
 
   return {
-    snapshot: () => readConfigSnapshot(configPath, { fs: ops, initialConfig: currentConfig }),
+    snapshot: (mode) => {
+      const disk = readConfigSnapshot(configPath, { fs: ops, initialConfig: currentConfig });
+      if (mode === 'disk' || disk.digest === published.digest) return disk;
+      if (disk.invalid.some(item => item.path === '')) {
+        return { ...published, config: undefined, invalid: disk.invalid };
+      }
+      return { ...published, invalid: [{ path: '', message: 'config.json 已被外部修改，请核对文件并重启服务。' }] };
+    },
     config: () => currentConfig,
     apply: (patch, runOptions = {}) => {
       if (disposed) return Promise.reject(disposedError());

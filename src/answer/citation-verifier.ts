@@ -1,3 +1,4 @@
+import { lookup } from '../kb/pointer.js';
 import type { AnswerDigest, SectionStore } from '../types.js';
 
 export interface CitationVerifierOptions {
@@ -24,11 +25,12 @@ export interface CitationVerifierOptions {
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const SECTION_TEXT_LIMIT = 1600;
+const BATCH_CHAR_LIMIT = 12_000;
 
 const SYSTEM_PROMPT = `你是 citation 校验器。给你若干条“结论 + 引用 section 原文”。
 只输出 JSON：{"supported":[支持结论的编号数组]}。
 判定：只有 section 原文明确支持该结论才算 supported；部分相关、推断、跨 section 合并、section 未提及，都不算。
-编号从 1 开始。`;
+相同编号可有多条引用，只要其中一条独立支持该结论就返回该编号。`;
 
 /**
  * 用一次 LLM 调用批量校验 answer points 是否被 citation 原文直接支持。
@@ -72,21 +74,49 @@ export class CitationVerifier {
     if (apiKey === undefined) return answer;
     const items: Array<{ index: number; point: string; citation: string; text: string }> = [];
     for (const [index, point] of answer.points.entries()) {
-      const citation = point.citations[0];
-      if (!citation) continue;
-      const hash = citation.indexOf('#');
-      if (hash <= 0) continue;
-      const section = sections.getSections(citation.slice(0, hash))?.find((item) => item.heading === citation.slice(hash + 1));
-      if (!section) continue;
-      items.push({ index: index + 1, point: point.text, citation, text: section.text.slice(0, SECTION_TEXT_LIMIT) });
+      for (const citation of [...new Set(point.citations)].sort()) {
+        const hash = citation.indexOf('#');
+        if (hash <= 0) continue;
+        const section = lookup(sections, citation.slice(0, hash), citation.slice(hash + 1));
+        if (!section) continue;
+        items.push({ index: index + 1, point: point.text, citation, text: section.text.slice(0, SECTION_TEXT_LIMIT) });
+      }
     }
     if (items.length === 0) return answer;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('citation verify timeout')), this.timeoutMs);
     timer.unref();
-    let response: Response;
+    const accepted = new Set<number>();
     try {
-      response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+      let batch: typeof items = [];
+      let chars = 0;
+      for (const item of items) {
+        const cost = item.text.length + item.citation.length + item.point.length + 64;
+        if (cost > BATCH_CHAR_LIMIT) throw new Error('citation exceeds input budget');
+        if (chars + cost > BATCH_CHAR_LIMIT) {
+          await this.verifyBatch(batch, apiKey, controller.signal, accepted);
+          batch = [];
+          chars = 0;
+        }
+        batch.push(item);
+        chars += cost;
+      }
+      await this.verifyBatch(batch, apiKey, controller.signal, accepted);
+    } finally {
+      clearTimeout(timer);
+    }
+    const points = answer.points.filter((_point, index) => accepted.has(index + 1));
+    const citations = [...new Set(points.flatMap(point => point.citations))];
+    const chars = points.reduce((sum, point) => sum + point.text.length, 0);
+    return { points, citations, chars, tokensEstimate: Math.ceil(chars / 2) };
+  }
+
+  private async verifyBatch(
+    items: Array<{ index: number; point: string; citation: string; text: string }>,
+    apiKey: string, signal: AbortSignal, accepted: Set<number>,
+  ): Promise<void> {
+    signal.throwIfAborted();
+    const response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
@@ -103,25 +133,16 @@ export class CitationVerifier {
             },
           ],
         }),
-        signal: controller.signal,
+        signal,
       });
-    } finally {
-      clearTimeout(timer);
-    }
     const text = await response.text();
     if (!response.ok) throw new Error(`citation verify HTTP ${response.status}: ${text.slice(0, 200)}`);
     const payload = JSON.parse(text) as { choices?: Array<{ message?: { content?: unknown } }> };
     const content = payload.choices?.[0]?.message?.content;
     if (typeof content !== 'string') throw new Error('citation verifier 空 content');
     const parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')) as { supported?: unknown };
-    const supported = new Set(
-      (Array.isArray(parsed.supported) ? parsed.supported : [])
-        .map((value) => Number(value))
-        .filter((value) => Number.isInteger(value) && value >= 1 && value <= answer.points.length),
-    );
-    const points = answer.points.filter((_point, index) => supported.has(index + 1));
-    const citations = [...new Set(points.flatMap((point) => point.citations))];
-    const chars = points.reduce((sum, point) => sum + point.text.length, 0);
-    return { points, citations, chars, tokensEstimate: Math.ceil(chars / 2) };
+    for (const index of Array.isArray(parsed.supported) ? parsed.supported : []) {
+      if (items.some(item => item.index === Number(index))) accepted.add(Number(index));
+    }
   }
 }

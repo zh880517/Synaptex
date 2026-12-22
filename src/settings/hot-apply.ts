@@ -21,6 +21,8 @@ export interface HotApplyComponents<H> {
 }
 
 export interface HotApplyHooks<H> {
+  /** Synchronous publication, before any drain or further await. */
+  publish?(next: H): void;
   /** 持久化等副作用；抛错 → 不 swap，丢弃 next。 */
   beforeSwap?(next: H): Promise<void> | void;
   /** 撤销 `beforeSwap` 的副作用（持久化回滚/恢复旧密钥）。 */
@@ -178,6 +180,7 @@ export function createHotApply<H>(
 
     try {
       components.swap(next);
+      hooks.publish?.(next);
     } catch (cause) {
       try {
         components.swap(previous);

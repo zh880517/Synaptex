@@ -40,7 +40,7 @@ function Assert-SynaptexAbsolutePath {
     )
 
     if ([string]::IsNullOrWhiteSpace($Path)) { throw ($Label + ' 不能为空') }
-    if (-not [System.IO.Path]::IsPathRooted($Path)) {
+    if (-not [System.IO.Path]::IsPathRooted($Path) -or $Path -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\?\.]+\\[^\\]+)') {
         throw ($Label + ' 必须是绝对路径：' + $Path)
     }
     return (Get-SynaptexNormalizedFullPath -Path $Path)
@@ -56,6 +56,36 @@ function Assert-SynaptexNotDriveRoot {
     $full = Get-SynaptexNormalizedFullPath -Path $Path
     $root = Get-SynaptexNormalizedFullPath -Path ([System.IO.Path]::GetPathRoot($full))
     if ($full -ieq $root) { throw ($Label + ' 不能是磁盘根目录：' + $full) }
+}
+
+function Assert-SynaptexLayout {
+    param([string]$InstallDir, [string]$DataDir, [switch]$RequireDataOwner)
+    $install = Resolve-SynaptexInstallDir $InstallDir
+    $data = Resolve-SynaptexDataDir $DataDir
+    foreach ($path in @($install, $data, ($install + '.backups'))) {
+        for ($p = $path; $p; $p = [IO.Path]::GetDirectoryName($p)) {
+            if (Test-Path -LiteralPath $p) {
+                $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+                if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw ('目录无效或包含重解析点：' + $p)
+                }
+            }
+        }
+    }
+    foreach ($app in @($install, ($install + '.backups'))) {
+        if ($data -ieq $app -or $data.StartsWith($app + '\', 'OrdinalIgnoreCase') -or
+            $app.StartsWith($data + '\', 'OrdinalIgnoreCase')) { throw '数据与安装或备份目录重叠' }
+    }
+    if ($RequireDataOwner -and (Test-Path -LiteralPath $data)) {
+        $items = @(Get-ChildItem -LiteralPath $data -Force -ErrorAction Stop)
+        if ($items.Count) {
+            $profile = Join-Path $data 'dsh-profile\package.json'
+            if (-not (Test-Path -LiteralPath $profile -PathType Leaf) -or
+                (Get-Content -LiteralPath $profile -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop).name -ne 'synaptex-dsh-profile') {
+                throw ('无法确认 Synaptex 数据目录归属：' + $data)
+            }
+        }
+    }
 }
 
 function Resolve-SynaptexInstallDir {
@@ -272,7 +302,7 @@ function Test-SynaptexPackageRoot {
     if ($null -ne $pkgJson.PSObject.Properties['name']) { $name = [string]$pkgJson.name }
     if ($null -ne $pkgJson.PSObject.Properties['version']) { $version = [string]$pkgJson.version }
     if ($name -ne '@synaptex/cli') { throw ('发布包 package.json name 非 @synaptex/cli：' + $name) }
-    if ([string]::IsNullOrWhiteSpace($version)) { throw '发布包 package.json 缺少 version。' }
+    if ($version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') { throw '无效的发布包版本' }
     return $version
 }
 
@@ -312,8 +342,8 @@ function Get-SynaptexInstallMarker {
     } catch {
         throw ('Synaptex 安装标记字段无效：' + $markerPath)
     }
-    if ($schemaVersion -ne 1 -or $product -ne $script:SynaptexProduct -or [string]::IsNullOrWhiteSpace($version)) {
-        throw ('Synaptex 安装标记内容无效（拒绝把该目录当作本工具管理的安装）：' + $markerPath)
+    if ($schemaVersion -ne 1 -or $product -ne $script:SynaptexProduct -or $version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') {
+        throw ('Synaptex 安装标记内容无效：' + $markerPath)
     }
     return [pscustomobject]@{
         MarkerPath = $markerPath
@@ -341,12 +371,10 @@ function Initialize-SynaptexStage {
         throw ('找不到发布包文件：' + $packageFull)
     }
     $stageFull = Get-SynaptexNormalizedFullPath -Path $StageDir
-    if (Test-Path -LiteralPath $stageFull) {
-        throw ('暂存目录已存在，拒绝复用：' + $stageFull)
-    }
+    # 调用方已独占创建暂存目录。
     $packageSha = Get-SynaptexSha256 -Path $packageFull
     $packageFile = [System.IO.Path]::GetFileName($packageFull)
-    [void][System.IO.Directory]::CreateDirectory($stageFull)
+
 
     Write-SynaptexUtf8File -Path (Join-Path $stageFull 'package.json') -Content (@{
         name = 'synaptex-deployment'
@@ -419,9 +447,21 @@ function Remove-SynaptexStagingDir {
 
 function Get-SynaptexFreeLoopbackPort {
     [CmdletBinding()]
-    param()
+    param([string]$DataDir)
 
-    $listener = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
+    $address = [System.Net.IPAddress]::Loopback
+    $configFile = Join-Path $DataDir 'config.json'
+    if (Test-Path -LiteralPath $configFile -PathType Leaf) {
+        $config = Get-Content -LiteralPath $configFile -Encoding UTF8 -Raw | ConvertFrom-Json -ErrorAction Stop
+        if ($config.PSObject.Properties['server'] -and $config.server.PSObject.Properties['host']) {
+            $name = $config.server.host
+            if ($name -eq '::1' -or $name -eq '[::1]') { $address = [System.Net.IPAddress]::IPv6Loopback }
+            elseif ($name -eq 'localhost') { $address = [Net.Dns]::GetHostAddresses('localhost')[0] }
+            elseif ($name -ne '127.0.0.1') { throw '只允许回环监听地址' }
+        }
+    }
+
+    $listener = New-Object System.Net.Sockets.TcpListener -ArgumentList $address, 0
     $listener.Start()
     try {
         return [int]$listener.LocalEndpoint.Port
@@ -459,8 +499,8 @@ function Test-SynaptexRuntimeHealth {
     if (-not (Test-Path -LiteralPath $DataDir -PathType Container)) {
         [void][System.IO.Directory]::CreateDirectory($DataDir)
     }
-    $port = Get-SynaptexFreeLoopbackPort
-    $base = 'http://127.0.0.1:' + $port
+    $port = Get-SynaptexFreeLoopbackPort -DataDir $DataDir
+    $base = $null
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $NodeExe
@@ -488,10 +528,15 @@ function Test-SynaptexRuntimeHealth {
         while ((Get-Date) -lt $deadline) {
             if ($process.HasExited) { break }
             try {
-                $health = Invoke-WebRequest -UseBasicParsing -Uri ($base + '/health') -TimeoutSec 2 -ErrorAction Stop
+                $bound = Get-SynaptexLockInfo $DataDir
+                if (!$bound -or $bound.Pid -ne $process.Id -or ([uri]$bound.Url).Port -ne $port) {
+                    throw '等待子进程写入实际监听地址'
+                }
+                $base = $bound.Url.TrimEnd('/')
+                $health = Invoke-WebRequest -MaximumRedirection 0 -UseBasicParsing -Uri ($base + '/health') -TimeoutSec 2 -ErrorAction Stop
                 if ([int]$health.StatusCode -eq 200) {
                     $body = $health.Content | ConvertFrom-Json -ErrorAction Stop
-                    if ([string]$body.status -eq 'ok') { $healthy = $true; break }
+                    if ($body.status -ceq 'ok' -and $body.kbUri -is [string] -and $body.project -is [string] -and $body.serverTime) { $healthy = $true; break }
                 }
             } catch {
                 $lastError = $_.Exception.Message
@@ -512,7 +557,11 @@ function Test-SynaptexRuntimeHealth {
 
         $shutdownStatus = 0
         try {
-            $shutdown = Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($base + '/api/shutdown') `
+            $confirmed = Get-SynaptexLockInfo $DataDir
+            if ($process.HasExited -or !$confirmed -or $confirmed.Pid -ne $process.Id -or $confirmed.Url -ne $bound.Url) {
+                throw '预检进程已变化，拒绝停服'
+            }
+            $shutdown = Invoke-WebRequest -MaximumRedirection 0 -UseBasicParsing -Method Post -Uri ($base + '/api/shutdown') `
                 -Headers @{ 'X-Synaptex-Request' = '1' } -ContentType 'application/json' -Body '{}' `
                 -TimeoutSec 5 -ErrorAction Stop
             $shutdownStatus = [int]$shutdown.StatusCode
@@ -674,7 +723,7 @@ function Get-SynaptexTrayProcesses {
     foreach ($p in $all) {
         $cmd = [string]$p.CommandLine
         if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
-        if ($cmd.IndexOf($paths.TrayScript, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        if ($cmd -notmatch ('(?i)\s-File\s+"?' + [regex]::Escape($paths.TrayScript) + '"?\s*$')) { continue }
         if ([string]$p.Name -notmatch '^(powershell|pwsh|wscript)\.exe$') { continue }
         $result += $p
     }
@@ -686,17 +735,17 @@ function Get-SynaptexLockInfo {
     param([Parameter(Mandatory = $true)][string]$DataDir)
 
     $lockFile = Join-Path (Get-SynaptexNormalizedFullPath -Path $DataDir) 'synaptex.lock'
-    if (-not (Test-Path -LiteralPath $lockFile -PathType Leaf)) { return $null }
+    if (-not (Test-Path -LiteralPath $lockFile)) { return $null }
     try {
         $obj = Get-Content -LiteralPath $lockFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         $pidValue = 0
         $urlValue = ''
         if ($null -ne $obj.PSObject.Properties['pid']) { $pidValue = [int]$obj.pid }
         if ($null -ne $obj.PSObject.Properties['url']) { $urlValue = [string]$obj.url }
-        if ($pidValue -le 0) { return $null }
-        return [pscustomobject]@{ File = $lockFile; Pid = $pidValue; Url = $urlValue }
+        if ($pidValue -le 0 -or $urlValue -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}/?$') { throw 'invalid lock' }
+        return [pscustomobject]@{ File = $lockFile; Pid = $pidValue; Url = $urlValue; Started = [DateTimeOffset]::Parse($obj.startedAt) }
     } catch {
-        return $null
+        throw ('无法确认服务锁归属：' + $lockFile)
     }
 }
 
@@ -711,11 +760,8 @@ function Test-SynaptexNodeCommandForInstall {
     $cmd = [string]$ProcessInfo.CommandLine
     if ([string]::IsNullOrWhiteSpace($cmd)) { return $false }
     $paths = Get-SynaptexInstallPaths -InstallDir $InstallDir
-    if ($cmd.IndexOf($paths.Entry, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-    $marker = 'dist\src\server\main.js'
-    $markerForward = 'dist/src/server/main.js'
-    return ($cmd.IndexOf($marker, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-        $cmd.IndexOf($markerForward, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+    $entry = [regex]::Escape($paths.Entry)
+    return ($cmd.Replace('/', '\') -match ('^\s*(?:"[^"]+"|\S+)\s+"?' + $entry + '"?\s*$'))
 }
 
 function Get-SynaptexServiceProcesses {
@@ -726,23 +772,41 @@ function Get-SynaptexServiceProcesses {
         $LockInfo = $null
     )
 
-    $paths = Get-SynaptexInstallPaths -InstallDir $InstallDir
     $result = @()
     $nodeProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop)
     foreach ($p in $nodeProcesses) {
-        $cmd = [string]$p.CommandLine
-        if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
-        $isOurs = $false
-        if ($cmd.IndexOf($paths.Entry, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $isOurs = $true }
-        if (-not $isOurs -and $TrayPids -contains [int]$p.ParentProcessId) {
-            if ($cmd -match 'dist[\\/]src[\\/]server[\\/]main\.js') { $isOurs = $true }
+        if (Test-SynaptexNodeCommandForInstall $p $InstallDir) { $result += $p }
+        elseif ($TrayPids -contains [int]$p.ParentProcessId) {
+            throw '托盘子进程缺少可核验的绝对服务入口，请手动退出旧托盘'
         }
-        if (-not $isOurs -and $null -ne $LockInfo -and [int]$p.ProcessId -eq [int]$LockInfo.Pid) {
-            if ($cmd -match 'dist[\\/]src[\\/]server[\\/]main\.js') { $isOurs = $true }
-        }
-        if ($isOurs) { $result += $p }
     }
     return $result
+}
+
+function Assert-SynaptexProcess {
+    param($Original)
+    $current = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $Original.ProcessId) -ErrorAction Stop
+    if ($null -eq $current -or !$Original.CreationDate -or $current.CreationDate -ne $Original.CreationDate -or
+        $current.CommandLine -cne $Original.CommandLine -or $current.Name -ine $Original.Name) {
+        throw '目标进程已变化，拒绝停服'
+    }
+}
+
+function Assert-SynaptexListener {
+    param($Original, $Lock, $DataDir)
+    Assert-SynaptexProcess $Original
+    $again = Get-SynaptexLockInfo $DataDir
+    if (!$again -or $again.Pid -ne $Original.ProcessId -or $again.Url -ne $Lock.Url -or
+        $again.Started -ne $Lock.Started -or $Lock.Started.UtcDateTime -lt $Original.CreationDate.ToUniversalTime()) {
+        throw '服务锁已变化或过期，拒绝停服'
+    }
+    $uri = [uri]$again.Url
+    $addresses = if ($uri.Host -eq 'localhost') { @('::1','127.0.0.1') } else { $uri.DnsSafeHost }
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $uri.Port -ErrorAction Stop |
+        Where-Object { $addresses -contains $_.LocalAddress })
+    if ($listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $Original.ProcessId) {
+        throw '端口与服务 PID 不一致，拒绝停服'
+    }
 }
 
 function Request-SynaptexShutdown {
@@ -750,7 +814,7 @@ function Request-SynaptexShutdown {
     param([Parameter(Mandatory = $true)][string]$ServiceUrl)
 
     $uri = ([string]$ServiceUrl).TrimEnd('/') + '/api/shutdown'
-    $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri $uri `
+    $response = Invoke-WebRequest -UseBasicParsing -Method Post -MaximumRedirection 0 -Uri $uri `
         -Headers @{ 'X-Synaptex-Request' = '1' } -ContentType 'application/json' -Body '{}' `
         -TimeoutSec 5 -ErrorAction Stop
     return [int]$response.StatusCode
@@ -763,7 +827,6 @@ function Stop-SynaptexInstalledRuntime {
         [Parameter(Mandatory = $true)][string]$DataDir
     )
 
-    $paths = Get-SynaptexInstallPaths -InstallDir $InstallDir
     $lockInfo = Get-SynaptexLockInfo -DataDir $DataDir
     $trayProcesses = @(Get-SynaptexTrayProcesses -InstallDir $InstallDir)
     $trayPids = @($trayProcesses | ForEach-Object { [int]$_.ProcessId })
@@ -776,19 +839,19 @@ function Stop-SynaptexInstalledRuntime {
         ServicePids = $servicePids
         ForcedStop = $false
     }
+    if ($lockInfo -or $servicePids.Count) {
+        if (!$lockInfo -or $servicePids.Count -ne 1 -or $servicePids[0] -ne $lockInfo.Pid) {
+            throw '安装入口、进程与服务锁不一致，拒绝停服'
+        }
+        Assert-SynaptexListener $serviceProcesses[0] $lockInfo $DataDir
+    }
     if (-not $result.WasRunning) { return $result }
 
-    if ($servicePids.Count -gt 0) {
-        # 停任何东西之前先确认可以定位到优雅停服地址（锁文件 + url）。
-        if ($null -eq $lockInfo -or [string]::IsNullOrWhiteSpace($lockInfo.Url)) {
-            throw ('检测到正在运行的 Synaptex 服务（PID ' + ($servicePids -join ',') + '），但无法从 ' + $DataDir +
-                '\synaptex.lock 读取服务地址。请用 -DataDir 指定实际数据目录，或先退出托盘并手动停止服务。')
-        }
-    }
 
     foreach ($p in $trayProcesses) {
         $trayPid = [int]$p.ProcessId
         Write-Host ('停止托盘宿主 PID ' + $trayPid + '（' + $p.Name + '）')
+        Assert-SynaptexProcess $p
         Stop-Process -Id $trayPid -Force -ErrorAction Stop
         $deadline = (Get-Date).AddSeconds(5)
         while ((Get-Date) -lt $deadline) {
@@ -801,6 +864,7 @@ function Stop-SynaptexInstalledRuntime {
 
     $shutdownStatus = 0
     try {
+        Assert-SynaptexListener $serviceProcesses[0] $lockInfo $DataDir
         $shutdownStatus = Request-SynaptexShutdown -ServiceUrl $lockInfo.Url
     } catch {
         throw ('请求服务优雅停服失败（' + $lockInfo.Url + '/api/shutdown）：' + $_.Exception.Message)
@@ -826,6 +890,7 @@ function Stop-SynaptexInstalledRuntime {
                 throw ('服务 PID ' + $pidValue + ' 在等待退出期间命令行为空或不再指向本安装，拒绝强杀。')
             }
             Write-Host ('服务未在 15s 内退出，强杀已核验 PID ' + $pidValue)
+            Assert-SynaptexListener $serviceProcesses[0] $lockInfo $DataDir
             Stop-Process -Id $pidValue -Force -ErrorAction Stop
             $result.ForcedStop = $true
         }
@@ -855,7 +920,10 @@ function Restore-SynaptexDataDir {
     }
     if (Test-Path -LiteralPath $full) {
         Write-Host ('回滚数据目录：' + $full)
-        Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction Stop
+        if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw '数据路径已被文件占用' }
+        $failed = $full + '.failed-' + [guid]::NewGuid().ToString('N')
+        Move-Item -LiteralPath $full -Destination $failed -ErrorAction Stop
+        Write-Host ('失败现场保留在 ' + $failed)
     }
     Copy-Item -LiteralPath $BackupDataDir -Destination $full -Recurse -Force -ErrorAction Stop
 }

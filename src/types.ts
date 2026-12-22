@@ -26,6 +26,7 @@ export interface KbSourceConfig {
 
 /** 运行期 source：配置 + 客户端；由 Gateway 使用。 */
 export interface KbSource {
+  origin?: string;
   id: string;
   project: string;
   scope: SourceScope;
@@ -56,6 +57,8 @@ export interface KbFileRef {
 }
 
 export interface KbSection {
+  sourceId?: string;
+  sectionId?: string;
   uri: string;
   heading: string;
   level: number;
@@ -63,13 +66,14 @@ export interface KbSection {
 }
 
 export interface SectionStore {
-  getSections(uri: string): KbSection[] | null;
+  getSections(uri: string, sourceId?: string, origin?: string): KbSection[] | null;
 }
 
 export interface KbClient {
-  find(query: string, options: { limit: number; readContent: boolean }): Promise<KbDoc[]>;
+  readonly origin?: string;
+  find(query: string, options: { limit: number; readContent: boolean; signal?: AbortSignal }): Promise<KbDoc[]>;
   listFiles?(): Promise<KbFileRef[]>;
-  readContent?(uri: string): Promise<string>;
+  readContent?(uri: string, signal?: AbortSignal): Promise<string>;
 }
 
 export interface GatewayConfig {
@@ -91,6 +95,9 @@ export interface GatewayConfig {
 }
 
 export interface SearchHit {
+  /** false for a request-only pointer, unavailable to a later HTTP expansion. */
+  indexed?: boolean;
+  sectionId?: string;
   uri: string;
   heading: string;
   rank: number;
@@ -235,6 +242,7 @@ export interface SearchResponse {
 }
 
 export interface GatewayRunner {
+  sectionsFor?(context?: SearchContext): SectionStore;
   search(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse>;
 }
 

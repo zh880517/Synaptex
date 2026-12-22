@@ -112,9 +112,9 @@ describe('rebuildIndexForSources：真实写入与增量', () => {
       assert.equal(result.multi, false);
       assert.deepEqual(result.totals, { total: 1, indexed: 1, skipped: 0, removed: 0, failed: 0 });
       assert.equal(result.sources[0]?.documents, 1);
-      assert.equal(result.sources[0]?.sections, 2, '# A + ## A-1 两个章节');
+      assert.equal(result.sources[0]?.sections, 3, '前言 + A-1 + A-2');
       assert.equal(result.prune, 'done');
-      assert.deepEqual(fixture.reopen(), { documents: 1, sections: 2 });
+      assert.deepEqual(fixture.reopen(), { documents: 1, sections: 3 });
     } finally {
       fixture.cleanup();
     }
@@ -147,7 +147,7 @@ describe('rebuildIndexForSources：真实写入与增量', () => {
       const rows = fixture.store.countsBySource();
       assert.deepEqual(
         rows.map((row) => [row.sourceId, row.documents, row.sections]),
-        [['sa', 1, 2], ['sb', 1, 1]],
+        [['sa', 1, 3], ['sb', 1, 1]],
       );
     } finally {
       fixture.cleanup();

@@ -344,7 +344,7 @@ test('globalQuota 仅在存在可用 project source 时施加：project 全部�
   assert.ok(response.results.every((hit) => hit.scope === 'global'));
 });
 
-test('uri 去重：同 uri 出现在 project 与 global 时保留 project 归属', async () => {
+test('uri 去重：同 uri 出现在 project 与 global 时按来源分别保留', async () => {
   const globalDocs = [doc(SHARED_URI, 0.8), doc(G_URI, 0.7)];
   const { sources } = threeSources({ aDocs: [doc(SHARED_URI, 0.8)], globalDocs });
   const gateway = new Gateway({
@@ -355,8 +355,7 @@ test('uri 去重：同 uri 出现在 project 与 global 时保留 project 归属
   const response = await gateway.search(QUERY);
 
   const shared = response.results.filter((hit) => hit.uri === SHARED_URI);
-  assert.equal(shared.length, 1, '同 uri 只能出现一次');
-  assert.equal(shared[0]?.source, 'a', 'project 优先，global 重复丢弃');
+  assert.deepEqual(shared.map(hit => hit.source), ['a', 'global']);
   assert.equal(shared[0]?.scope, 'project');
   assert.ok(response.results.some((hit) => hit.uri === G_URI), 'global 独有 uri 仍应保留');
 });

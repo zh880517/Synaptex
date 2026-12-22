@@ -5,7 +5,9 @@
  * 内置扫描跳过 `.git`/`node_modules`/`.codegraph`/`dist`/`build`（任意深度）、符号链接、
  * 二进制（前 8KB 含 NUL）与大于 1MiB 的文件。
  */
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { lstat, opendir, readFile } from 'node:fs/promises';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import path from 'node:path';
 import {
   defaultCommandRunner,
@@ -286,63 +288,54 @@ function isBinary(buffer: Buffer): boolean {
 }
 
 /** 内置 Node 扫描（跳过排除目录/符号链接/二进制/>1MiB；路径不存在时抛错）。 */
-export function scanWorkspaceText(options: {
+export async function scanWorkspaceText(options: {
+  deadline?: number;
   workspace: string;
   pattern: string;
   targetAbsolute: string;
   limit: number;
   contextLines: number;
   platform?: NodeJS.Platform;
-}): CodeGrepResult {
+}): Promise<CodeGrepResult> {
   const workspaceAbs = workspaceAbsOf(options.workspace, options.platform);
-  let rootInfo;
-  try {
-    rootInfo = lstatSync(options.targetAbsolute);
-  } catch {
-    throw new Error(`搜索路径不存在或不可读：${path.relative(workspaceAbs, options.targetAbsolute) || '.'}`);
+  const deadline = options.deadline ?? Date.now() + GREP_TOOL_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+  function checkBudget() {
+    if (signal.aborted || Date.now() >= deadline) throw new Error('code_grep 超时');
   }
-  const files: string[] = [];
-  const visit = (absolute: string): void => {
-    let info;
-    try {
-      info = lstatSync(absolute);
-    } catch {
+
+  async function* files(absolute: string): AsyncGenerator<string> {
+    checkBudget();
+    const info = await lstat(absolute).catch(() => undefined);
+    if (!info) {
+      if (absolute === options.targetAbsolute) throw new Error('搜索路径不存在或不可读');
       return;
     }
     if (info.isSymbolicLink()) return;
-    if (info.isDirectory()) {
-      let entries;
-      try {
-        entries = readdirSync(absolute, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      for (const entry of entries) {
-        if (GREP_SKIP_DIRS.has(entry.name)) continue;
-        if (entry.isSymbolicLink()) continue;
-        visit(path.join(absolute, entry.name));
-      }
-      return;
+    if (info.isFile() && info.size <= GREP_MAX_FILE_BYTES) yield absolute;
+    if (!info.isDirectory()) return;
+    const dir = await opendir(absolute, { bufferSize: 32 }).catch(() => undefined);
+    if (!dir) return;
+    for await (const entry of dir) {
+      checkBudget();
+      if (entry.isSymbolicLink() || GREP_SKIP_DIRS.has(entry.name)) continue;
+      yield* files(path.join(absolute, entry.name));
     }
-    if (!info.isFile()) return;
-    if (info.size > GREP_MAX_FILE_BYTES) return;
-    files.push(absolute);
-  };
-  visit(options.targetAbsolute);
+  }
 
   const matches: GrepMatch[] = [];
-  for (const absolute of files) {
-    let buffer: Buffer;
-    try {
-      buffer = readFileSync(absolute);
-    } catch {
-      continue;
-    }
-    if (isBinary(buffer)) continue;
+  for await (const absolute of files(options.targetAbsolute)) {
+    checkBudget();
+    const buffer = await readFile(absolute, { signal }).catch(() => undefined);
+    checkBudget();
+    if (!buffer || isBinary(buffer)) continue;
     const relative = path.relative(workspaceAbs, absolute).split(path.sep).join('/');
     const lines = buffer.toString('utf8').split(/\r?\n/);
     for (let index = 0; index < lines.length; index += 1) {
+      if (index % 4096 === 0) {
+        await yieldTurn();
+        checkBudget();
+      }
       const text = lines[index]!;
       if (!text.includes(options.pattern)) continue;
       const context: GrepContextLine[] = [];
@@ -382,6 +375,7 @@ export interface GrepBackend {
   grep(
     workspace: string,
     input: { pattern: string; path?: string; limit?: number; contextLines?: number },
+    deadlineMs?: number,
   ): Promise<ToolOutcome>;
 }
 
@@ -394,7 +388,7 @@ export function createGrepBackend(options: GrepBackendOptions = {}): GrepBackend
   const log = options.log ?? (() => undefined);
 
   return {
-    async grep(workspace, input) {
+    async grep(workspace, input, deadlineMs) {
       let validated: CodeGrepInput;
       let target: { absolute: string; relative?: string };
       try {
@@ -407,7 +401,7 @@ export function createGrepBackend(options: GrepBackendOptions = {}): GrepBackend
       let lastError = 'grep 后端全部失败';
       // 统一 deadline（CR-9）：所有后端共享同一预算；超时/预算耗尽立即停止后端链，不再 fallthrough。
       const startedAt = Date.now();
-      const deadline = startedAt + Math.max(1, timeoutMs);
+      const deadline = Math.min(startedAt + Math.max(1, timeoutMs), deadlineMs ?? Infinity);
       const remaining = (): number => deadline - Date.now();
       const timeoutFailure = (label?: string): ToolOutcome => ({
         ok: false,
@@ -487,7 +481,8 @@ export function createGrepBackend(options: GrepBackendOptions = {}): GrepBackend
       if (remaining() <= 0) return timeoutFailure();
       try {
         log(`code_grep builtin scan (limit=${validated.limit})`);
-        const parsed = scanWorkspaceText({
+        const parsed = await scanWorkspaceText({
+          deadline,
           workspace: workspaceAbs,
           pattern: validated.pattern,
           targetAbsolute: target.absolute,

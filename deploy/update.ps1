@@ -51,17 +51,13 @@ function Invoke-SynaptexUpdateMain {
         if (-not (Test-Path -LiteralPath $packageFull -PathType Leaf)) {
             throw ('找不到发布包文件：' + $packageFull)
         }
-        $node = Find-SynaptexNodeRuntime
-        $npm = Find-SynaptexNpmCommand
         $target = Resolve-SynaptexInstallDir -InstallDir $InstallDir
         $marker = Get-SynaptexInstallMarker -InstallDir $target
         $oldVersion = $marker.Version
         $dataFull = Resolve-SynaptexDataDir -DataDir $DataDir
-        if ($dataFull -ieq $target -or
-            $dataFull.StartsWith($target + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
-            $target.StartsWith($dataFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw ('数据目录不能与安装目录重叠：InstallDir=' + $target + '，DataDir=' + $dataFull)
-        }
+        Assert-SynaptexLayout $target $dataFull -RequireDataOwner
+        $node = Find-SynaptexNodeRuntime
+        $npm = Find-SynaptexNpmCommand
 
         $parent = [System.IO.Path]::GetDirectoryName($target)
         $leaf = [System.IO.Path]::GetFileName($target)
@@ -77,19 +73,25 @@ function Invoke-SynaptexUpdateMain {
         $backupData = $null
         $oldInstallBackup = $null
         $newVersion = $null
+        $dataCreated = $false
+        $stageCreated = $false
+        $workCreated = $false
         $dataExisted = $false
         $oldMoved = $false
         $newSwapped = $false
         $stopState = $null
 
         try {
+            [void](New-Item -ItemType Directory -Path $stageDir -ErrorAction Stop)
+            $stageCreated = $true
             $stage = Initialize-SynaptexStage -PackagePath $packageFull -StageDir $stageDir -NpmCmd $npm -InstalledBy 'deploy/update.ps1'
             $newVersion = $stage.Version
             if ($newVersion -ieq $oldVersion) {
                 throw ('待更新包版本 ' + $newVersion + ' 与当前安装相同，无需更新。')
             }
             Write-Host ('更新准备：' + $oldVersion + ' → ' + $newVersion + '（staging 预检）')
-            [void][System.IO.Directory]::CreateDirectory($workDir)
+            [void](New-Item -ItemType Directory -Path $workDir -ErrorAction Stop)
+            $workCreated = $true
             $verifyHome = Join-Path $workDir 'verify-home'
             [void][System.IO.Directory]::CreateDirectory($verifyHome)
             [void](Test-SynaptexRuntimeHealth -PackageRoot $stage.PackageRoot -NodeExe $node.Path -DataDir $verifyHome)
@@ -134,6 +136,11 @@ function Invoke-SynaptexUpdateMain {
             try {
                 Move-Item -LiteralPath $stageDir -Destination $target -ErrorAction Stop
                 $newSwapped = $true
+                $stageCreated = $false
+                if (-not $dataExisted) {
+                    [void](New-Item -ItemType Directory -Path $dataFull -ErrorAction Stop)
+                    $dataCreated = $true
+                }
                 Write-Host '已替换安装目录；使用实际数据目录做启动健康检查…'
                 [void](Test-SynaptexRuntimeHealth -PackageRoot (Join-Path $target 'node_modules\@synaptex\cli') -NodeExe $node.Path -DataDir $dataFull)
             } catch {
@@ -154,9 +161,9 @@ function Invoke-SynaptexUpdateMain {
                     $rollbackErrors += ('恢复旧安装目录: ' + $_.Exception.Message)
                 }
                 try {
-                    if ($dataExisted -and $null -ne $backupData -and (Test-Path -LiteralPath $backupData -PathType Container)) {
+                    if ($newSwapped -and $dataExisted -and $null -ne $backupData -and (Test-Path -LiteralPath $backupData -PathType Container)) {
                         Restore-SynaptexDataDir -DataDir $dataFull -BackupDataDir $backupData
-                    } elseif (-not $dataExisted -and (Test-Path -LiteralPath $dataFull)) {
+                    } elseif ($dataCreated -and (Test-Path -LiteralPath $dataFull -PathType Container)) {
                         Assert-SynaptexNotDriveRoot -Path $dataFull -Label '数据目录'
                         Write-Host ('回滚：删除本次失败更新产生的数据目录：' + $dataFull)
                         Remove-Item -LiteralPath $dataFull -Recurse -Force -ErrorAction Stop
@@ -184,12 +191,12 @@ function Invoke-SynaptexUpdateMain {
             Write-Host '  失败回滚：健康检查失败时自动恢复旧安装与旧数据；成功后不自动回滚，可用备份手工恢复。'
             return 0
         } finally {
-            if (Test-Path -LiteralPath $stageDir) {
+            if ($stageCreated -and (Test-Path -LiteralPath $stageDir)) {
                 try { Remove-SynaptexStagingDir -Path $stageDir -ExpectedParent $parent } catch {
                     Write-Host ('清理 staging 失败（请手工检查 ' + $stageDir + '）：' + $_.Exception.Message) -ForegroundColor Yellow
                 }
             }
-            if (Test-Path -LiteralPath $workDir) {
+            if ($workCreated -and (Test-Path -LiteralPath $workDir)) {
                 try { Remove-SynaptexStagingDir -Path $workDir -ExpectedParent $parent } catch {
                     Write-Host ('清理工作目录失败（请手工检查 ' + $workDir + '）：' + $_.Exception.Message) -ForegroundColor Yellow
                 }

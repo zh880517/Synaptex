@@ -4,7 +4,7 @@
 #           → npm pack --dry-run → 安装冒烟（服务入口 + /health）。
 # 范围说明：
 #   - 单测全程用 fake/mock，不连真实 OpenViking/KB；真实 KB 冒烟走发布前人工门禁。
-#   - 不引用 secrets、不执行 npm publish、不写用户目录；安装冒烟只写 $RUNNER_TEMP。
+#   - 不引用 secrets、不执行 npm publish、不写用户目录；安装冒烟只写仓库 .tmp 下的独占目录。
 #   - T7 起包内无用户 CLI bin：安装冒烟只验证服务入口 `dist/src/server/main.js`。
 name: CI
 
@@ -72,17 +72,19 @@ jobs:
       - name: Install smoke (packed tarball → service entry + /health)
         # 模拟新机器安装：npm pack 出 tgz → 干净目录 npm install → 直接跑服务入口。
         # T7 起包内无用户 bin：断言服务入口存在、无 .bin/synaptex、启动后 /health 200、
-        # SIGTERM 优雅退出并释放端口。tgz 与安装目录都放 $RUNNER_TEMP，不污染工作区。
+        # SIGTERM 优雅退出并释放端口。tgz 与安装目录都放 仓库 .tmp 下的本次运行目录，不污染工作区。
         shell: bash
         run: |
           set -euo pipefail
 
-          pack_dir="$RUNNER_TEMP/pack"
-          smoke_dir="$RUNNER_TEMP/install-smoke"
-          rm -rf "$pack_dir" "$smoke_dir"
-          mkdir -p "$pack_dir" "$smoke_dir"
+          mkdir -p "$GITHUB_WORKSPACE/.tmp"
+          run_dir="$(mktemp -d "$GITHUB_WORKSPACE/.tmp/ci-XXXXXXXX")"
+          pack_dir="$run_dir/pack"
+          smoke_dir="$run_dir/install-smoke"
+          export npm_config_cache="$run_dir/npm-cache"
+          mkdir "$pack_dir" "$smoke_dir"
 
-          # 1) 打包（tgz 输出到 $RUNNER_TEMP）。
+          # 1) 打包（tgz 输出到 仓库 .tmp 下的本次运行目录）。
           tgz_name="$(npm pack --pack-destination "$pack_dir" | tail -n 1)"
           tgz_path="$pack_dir/$tgz_name"
           echo "packed tarball: $tgz_path"

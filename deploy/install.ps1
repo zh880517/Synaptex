@@ -8,7 +8,7 @@
   staging 内用隔离数据目录真实启动服务（/health 200 → /api/shutdown 202 → 退出码 0）→
   移动到安装目录并写安装标记 → 创建开始菜单快捷方式（可选桌面/开机自启）。
 
-  不写注册表、不请求提权、不读取/修改已有数据目录里的配置。
+  不写注册表、不请求提权、只读核对已有数据目录的归属。
   退出码：0 成功；1 失败（已清理本次 staging，不留下半安装目录）。
 
 .PARAMETER Package
@@ -59,9 +59,11 @@ function Invoke-SynaptexInstallMain {
         if (-not (Test-Path -LiteralPath $packageFull -PathType Leaf)) {
             throw ('找不到发布包文件：' + $packageFull)
         }
+        $targetDir = Resolve-SynaptexInstallDir -InstallDir $InstallDir
+        $dataDir = Resolve-SynaptexDataDir -DataDir $null
+        Assert-SynaptexLayout $targetDir $dataDir -RequireDataOwner
         $node = Find-SynaptexNodeRuntime
         $npm = Find-SynaptexNpmCommand
-        $targetDir = Resolve-SynaptexInstallDir -InstallDir $InstallDir
         $startMenu = Resolve-SynaptexShortcutDir -Path $StartMenuDir -Kind StartMenu
         $startup = $null
         $desktop = $null
@@ -82,6 +84,7 @@ function Invoke-SynaptexInstallMain {
         [void][System.IO.Directory]::CreateDirectory($parent)
 
         $stageDir = Join-Path $parent ('.synaptex-staging-' + $leaf + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        [void](New-Item -ItemType Directory -Path $stageDir -ErrorAction Stop)
         $moved = $false
         $createdShortcuts = @()
         $vbsPath = $null
@@ -123,13 +126,13 @@ function Invoke-SynaptexInstallMain {
                 }
             }
             foreach ($spec in $shortcutSpecs) {
+                if (Test-SynaptexShortcutOwned $spec.Path $vbsPath) { continue }
                 New-SynaptexShortcut -ShortcutPath $spec.Path -VbsPath $vbsPath `
                     -WorkingDirectory $packageRoot -Description $spec.Description
                 $createdShortcuts += [pscustomobject]@{ Path = $spec.Path }
                 Write-Host ('快捷方式：' + $spec.Path)
             }
 
-            $dataDir = Resolve-SynaptexDataDir -DataDir $null
             Write-Host ''
             Write-Host ('Synaptex 已安装：' + $stage.Version)
             Write-Host ('  安装目录：' + $targetDir)
@@ -147,7 +150,7 @@ function Invoke-SynaptexInstallMain {
                     try { [void](Remove-SynaptexShortcut -ShortcutPath $created.Path -VbsPath $vbsPath) } catch { }
                 }
             }
-            if (Test-Path -LiteralPath $stageDir) {
+            if (-not $moved -and (Test-Path -LiteralPath $stageDir)) {
                 try { Remove-SynaptexStagingDir -Path $stageDir -ExpectedParent $parent } catch {
                     Write-Host ('清理 staging 失败（请手工检查 ' + $stageDir + '）：' + $_.Exception.Message) -ForegroundColor Yellow
                 }

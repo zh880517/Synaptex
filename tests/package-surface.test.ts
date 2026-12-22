@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, cpSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { WORKSPACE_ROOT, cleanupTempDir, makeTempDir } from './helpers/tmp.js';
@@ -17,6 +17,21 @@ const PACKAGE_PATH = path.join(WORKSPACE_ROOT, 'package.json');
 const README_PATH = path.join(WORKSPACE_ROOT, 'README.md');
 const AGENTS_PATH = path.join(WORKSPACE_ROOT, 'AGENTS.md');
 const CLI_PATH = path.join(WORKSPACE_ROOT, 'dist', 'src', 'cli.js');
+
+it('release check fails when main.js is missing even if main.js.map is present', () => {
+  const dir = makeTempDir('release-missing-entry-');
+  try {
+    for (const item of ['package.json','README.md','LICENSE','NOTICE','CHANGELOG.md','deploy','tray-host','profiles','web','dist/src']) {
+      cpSync(path.join(WORKSPACE_ROOT, item), path.join(dir, item), {
+        recursive: true, filter: file => file !== path.join(WORKSPACE_ROOT, 'dist/src/server/main.js'),
+      });
+    }
+    const run = spawnSync(process.execPath, ['scripts/release.mjs','--check','--skip-build','--root',dir],
+      { cwd: WORKSPACE_ROOT, encoding: 'utf8', timeout: 30000 });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    assert.match(run.stdout, /FAIL[^\n]*dist\/src\/server\/main\.js/);
+  } finally { cleanupTempDir(dir); }
+});
 
 interface PackageJson {
   name?: string;

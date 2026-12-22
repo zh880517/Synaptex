@@ -251,11 +251,11 @@ function toHttpOptions(
 /** dispose 旧句柄：先等在途答案（超时不取消），再释放 DSH/记忆工具。 */
 async function disposeHandles(previous: ServiceHandles, drainTimeoutMs = DRAIN_TIMEOUT_MS): Promise<void> {
   try {
-    await previous.answer?.waitIdle?.(drainTimeoutMs);
+    await (previous.answer ?? previous.workspaceOnly)?.waitIdle?.(drainTimeoutMs);
   } catch {
     // waitIdle 约定不抛；兜底保持 dispose 链不断。
   }
-  await previous.answer?.dispose?.();
+  await (previous.answer ?? previous.workspaceOnly)?.dispose?.();
   await closeMemoryTools(previous.memoryTools);
 }
 
@@ -302,7 +302,8 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     }
   }
 
-  const host = options.host ?? config.server.host;
+  const requestedHost = options.host ?? config.server.host;
+  const host = requestedHost === '[::1]' ? '::1' : requestedHost;
   const port = options.port ?? config.server.port;
   // S1：只 bind 回环，非回环 host 直接可见报错（不 warn 后继续监听公网）。
   if (!isLoopbackHost(host)) {
@@ -313,12 +314,18 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   }
 
   // 运行时 DSH profile：必须在任何组件构造之前生成（provider 配置的唯一事实源）。
+  const lock: InstanceLock = await acquireInstanceLock({
+    dir, host, port,
+    ...(options.lockFile === undefined ? {} : { lockFile: options.lockFile }),
+    info, error,
+  });
   let profile: EnsureProfileResult;
   try {
     const llm = config.llm ?? defaultConfig().llm;
     if (llm === undefined) throw new Error('缺少内置 LLM 默认配置');
     profile = await ensureRuntimeProfile({ dataDir: dir, llm });
   } catch (err) {
+    await lock.release();
     throw new ServiceStartError(
       `服务启动失败：无法生成运行时 DSH profile（${dir}）。原因：${messageOf(err)}。`
         + '请检查数据目录写权限，或重新安装（profiles/synaptex 种子缺失属于安装不完整）。',
@@ -326,14 +333,6 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     );
   }
 
-  const lock: InstanceLock = await acquireInstanceLock({
-    dir,
-    host,
-    port,
-    ...(options.lockFile === undefined ? {} : { lockFile: options.lockFile }),
-    info,
-    error,
-  });
 
   let server: Server | undefined;
   let index: IndexStoreHandle | undefined;
@@ -379,7 +378,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     // 2) answer / DSH（槽里"当前那件"）：漏这步会残留 fiber/定时器，进程不退出。
     const handles = slot?.current();
     try {
-      await handles?.answer?.dispose?.();
+      await (handles?.answer ?? handles?.workspaceOnly)?.dispose?.();
     } catch (err) {
       safeError(`关闭 answer 失败: ${messageOf(err)}`);
     }
@@ -530,6 +529,9 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       settings,
       index,
       sectionsActive: () => components.current().sectionsBound,
+      refreshRuntime: async () => {
+        await settings!.apply({ sections: {} }, { reason: 'index-ready', refreshRuntime: true });
+      },
       rebuildMonitor,
       log: info,
       error,

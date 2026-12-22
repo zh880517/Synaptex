@@ -59,7 +59,7 @@ export interface HttpConsoleDeps {
    * P4-C：`listBackups?` 缺省 → 备份两条路由 503（既有假 deps 不受影响）。
    */
   readonly settings: {
-    snapshot(): Pick<SettingsSnapshot, 'digest' | 'invalid' | 'exists'>
+    snapshot(mode?: 'disk'): Pick<SettingsSnapshot, 'digest' | 'invalid' | 'exists'>
       & Partial<Pick<SettingsSnapshot, 'text' | 'raw'>>;
     listBackups?(): ConfigBackupInfo[];
   };

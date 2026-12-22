@@ -1,3 +1,4 @@
+import { lookup, pointer, requestContext } from '../kb/pointer.js';
 import type {
   AnswerDigest,
   AnswerMode,
@@ -174,6 +175,7 @@ export class AnswerService implements AnswerRunner {
     context?: SearchContext,
   ): Promise<AnswerResult> {
     const started = performance.now();
+    if (this.gateway.sectionsFor) context = requestContext(context);
     const response = await this.gateway.search(query, topK ?? this.candidateTopK, context);
     const meta = responseMeta(response);
     // 检索故障保持 degraded 语义，不能被“弃权”掩盖。
@@ -225,7 +227,8 @@ export class AnswerService implements AnswerRunner {
         ...meta,
       };
     }
-    const candidates = this.collectSections(response.results);
+    const reader = this.gateway.sectionsFor?.(context) ?? this.sections;
+    const candidates = this.collectSections(response.results, reader);
     const requested = modeOverride ?? this.mode;
     const errors: string[] = [];
     let fastAnswer: AnswerDigest | undefined;
@@ -234,7 +237,7 @@ export class AnswerService implements AnswerRunner {
     if (requested !== 'deep') {
       try {
         const raw = await this.fastAnswerer.answer(query, candidates, context);
-        const checked = await this.applyCitationCheck(this.validate(raw));
+        const checked = await this.applyCitationCheck(this.validate(raw, reader), reader);
         if (checked.points.length > 0) fastAnswer = checked;
         if (requested === 'fast') {
           if (fastAnswer) return this.result(query, fastAnswer, response.results, started, 'fast', partialError, meta);
@@ -250,7 +253,7 @@ export class AnswerService implements AnswerRunner {
     if (requested !== 'fast') {
       try {
         const raw = await this.deepAnswerer.answer(query, [], context);
-        const checked = await this.applyCitationCheck(this.validate(raw));
+        const checked = await this.applyCitationCheck(this.validate(raw, reader), reader);
         if (checked.points.length > 0) {
           return this.result(query, checked, response.results, started, 'deep', partialError, meta);
         }
@@ -267,12 +270,12 @@ export class AnswerService implements AnswerRunner {
     // 最后降级：从已取 section 做抽取式答案，至少给 Agent 可用内容。
     // collectSections 会用 snippet 兜底 index 缺失的候选，这类候选没有 store 正文：
     // 先剔除以避免抽取出的 citation 指向不存在的 section，也不让它们占用抽取名额。
-    const extractable = candidates.filter((section) => this.citationExists(`${section.uri}#${section.heading}`));
+    const extractable = candidates.filter((section) => this.citationExists(`${section.uri}#${section.heading}`, reader));
     if (extractable.length !== candidates.length) {
       this.log(`extractive fallback candidates=${extractable.length}/${candidates.length}`);
     }
     // 兜底结构校验：仍按 store 过滤并重算 digest，全部被过滤时返回空答案（保持 degraded）。
-    const extracted = this.validate(distillAnswer(query, extractable));
+    const extracted = this.validate(distillAnswer(query, extractable), reader);
     return {
       ...this.result(query, extracted, response.results, started, 'fast', undefined, meta),
       degraded: true,
@@ -280,14 +283,14 @@ export class AnswerService implements AnswerRunner {
     };
   }
 
-  private async applyCitationCheck(answer: AnswerDigest): Promise<AnswerDigest> {
+  private async applyCitationCheck(answer: AnswerDigest, reader: SectionStore): Promise<AnswerDigest> {
     const checked = answer.points.length;
     if (this.citationCheck === 'off' || checked === 0) return answer;
 
     if (this.citationCheck === 'heuristic') {
       const filtered = filterSupportedPoints(
         answer,
-        (citation) => this.sectionFor(citation),
+        (citation) => this.sectionFor(citation, reader),
         { minSupport: this.citationMinSupport },
       );
       this.logCheck('heuristic', checked, filtered.dropped);
@@ -297,7 +300,7 @@ export class AnswerService implements AnswerRunner {
     const high: AnswerPoint[] = [];
     const middle: AnswerPoint[] = [];
     for (const point of answer.points) {
-      const support = checkPointSupport(point, this.pointSections(point), {
+      const support = checkPointSupport(point, this.pointSections(point, reader), {
         minSupport: this.citationMinSupport,
       });
       if (!support.supported) continue;
@@ -324,7 +327,7 @@ export class AnswerService implements AnswerRunner {
     let verifyFailed = false;
     try {
       const subset = this.digestOf(middle);
-      const verified = await this.verifier.verify(subset, this.sections);
+      const verified = await this.verifier.verify(subset, reader);
       // 不依赖 verifier 返回同一 point 引用：按 text+citations 键映射回原始点
       // （verifier 可能返回克隆/反序列化后的对象，引用过滤会静默丢点）。
       verifiedMiddle = new Set(this.matchVerified(middle, verified.points));
@@ -370,16 +373,16 @@ export class AnswerService implements AnswerRunner {
     this.logSink(message);
   }
 
-  private sectionFor(citation: string): KbSection | null {
+  private sectionFor(citation: string, reader: SectionStore): KbSection | null {
     const reference = parseCitation(citation);
     if (!reference) return null;
-    return this.sections.getSections(reference.uri)?.find((section) => section.heading === reference.heading) ?? null;
+    return lookup(reader, reference.uri, reference.heading) ?? null;
   }
 
-  private pointSections(point: AnswerPoint): KbSection[] {
+  private pointSections(point: AnswerPoint, reader: SectionStore): KbSection[] {
     const sections: KbSection[] = [];
     for (const citation of point.citations) {
-      const section = this.sectionFor(citation);
+      const section = this.sectionFor(citation, reader);
       if (section) sections.push(section);
     }
     return sections;
@@ -404,25 +407,25 @@ export class AnswerService implements AnswerRunner {
     ]);
   }
 
-  private collectSections(results: readonly SearchHit[]): AnswerSection[] {
+  private collectSections(results: readonly SearchHit[], reader: SectionStore): AnswerSection[] {
     const candidates: AnswerSection[] = [];
     for (const result of results) {
-      const section = this.sections.getSections(result.uri)?.find((item) => item.heading === result.heading);
-      if (section) candidates.push({ uri: result.uri, heading: result.heading, text: section.text });
-      else if (result.snippet) candidates.push({ uri: result.uri, heading: result.heading, text: result.snippet });
+      const section = lookup(reader, result.uri, pointer(result));
+      if (section) candidates.push({ uri: result.uri, heading: pointer(result), text: section.text });
+      else if (result.snippet) candidates.push({ uri: result.uri, heading: pointer(result), text: result.snippet });
     }
     return candidates;
   }
 
   /** 丢弃 citation 指向不存在 section 的答案点，避免引用幻觉。 */
-  private validate(answer: AnswerDigest): AnswerDigest {
-    const points = answer.points.filter((point) => point.citations.every((citation) => this.citationExists(citation)));
+  private validate(answer: AnswerDigest, reader: SectionStore): AnswerDigest {
+    const points = answer.points.filter((point) => point.citations.every((citation) => this.citationExists(citation, reader)));
     if (points.length === answer.points.length) return answer;
     return this.digestOf(points);
   }
 
-  private citationExists(citation: string): boolean {
-    return this.sectionFor(citation) !== null;
+  private citationExists(citation: string, reader: SectionStore): boolean {
+    return this.sectionFor(citation, reader) !== null;
   }
 
   private result(

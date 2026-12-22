@@ -218,6 +218,13 @@
     snippet.textContent = typeof hit.snippet === 'string' ? hit.snippet : '';
 
     item.append(head, uri, snippet);
+    if (hit.sectionId && hit.indexed !== false) {
+      const link = document.createElement('a');
+      link.textContent = '查看章节原文';
+      link.href = '/api/section?' + new URLSearchParams({ uri: hit.uri, heading: hit.heading, sectionId: hit.sectionId });
+      link.target = '_blank';
+      item.append(link);
+    }
     return item;
   }
 

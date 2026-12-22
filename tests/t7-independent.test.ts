@@ -312,7 +312,8 @@ describe('T7 独立验收：CI 工作流', () => {
         'test -f "$main_js"',
         'test -f "$pkg_dir/dist/src/cli.js"',
         'test ! -e "$smoke_dir/node_modules/.bin/synaptex"',
-        'pack_dir="$RUNNER_TEMP/pack"',
+        'mktemp -d "$GITHUB_WORKSPACE/.tmp/ci-XXXXXXXX"',
+        'pack_dir="$run_dir/pack"',
         'smoke_home="$smoke_dir/home"',
         'SYNAPTEX_HOME="$smoke_home" SYNAPTEX_PORT="$port" node "$main_js"',
         'curl -fsS "http://127.0.0.1:$port/health"',
@@ -323,6 +324,7 @@ describe('T7 独立验收：CI 工作流', () => {
       ]) {
         assert.ok(smoke.includes(needle), `安装冒烟缺少：${needle}`);
       }
+      assert.doesNotMatch(smoke, /rm\s+-rf|RUNNER_TEMP/);
       assert.doesNotMatch(smoke, /--help/, '安装冒烟不得再断言 --help');
       assert.doesNotMatch(smoke, /cli\.js\s+init/, '安装冒烟不得再跑 CLI init');
       assert.doesNotMatch(smoke, /test -e ".*\.bin\/synaptex"/, '不得再有 .bin/synaptex 正断言');

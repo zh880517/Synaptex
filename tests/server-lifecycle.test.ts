@@ -258,11 +258,13 @@ describe('startService 生命周期', () => {
   it('第二实例（同 dataDir）失败且不影响第一个实例', async () => {
     const first = await startForTest();
     try {
+      const profile = path.join(first.dir, 'dsh-profile', 'cordis.patch.yml');
+      const bytes = readFileSync(profile);
       const lock = readLockPayload(first.dir);
       assert.equal(lock.pid, process.pid);
       await assert.rejects(
         () => startService({
-          config: BASE_CONFIG,
+          config: { ...BASE_CONFIG, llm: { ...BASE_CONFIG.llm!, model: 'rejected-instance' } },
           dataDir: first.dir,
           port: first.service.port,
           createGateway: () => makeFakeGateway(),
@@ -282,6 +284,7 @@ describe('startService 生命周期', () => {
       // 第一个实例仍正常服务；锁文件未被删/改。
       const res = await fetch(`${first.service.url}/health`);
       assert.equal(res.status, 200);
+      assert.deepEqual(readFileSync(profile), bytes, 'rejected instance cannot change the profile');
       const after = readLockPayload(first.dir);
       assert.equal(after.pid, process.pid);
       assert.equal(after.port, first.service.port);

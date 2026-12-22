@@ -1,3 +1,4 @@
+import { lookup, pointer } from '../kb/pointer.js';
 import { randomUUID } from 'node:crypto';
 import { bootDsh, type DshRuntime } from '../dsh/boot.js';
 import type { AnswerBudget, AnswerDigest, GatewayRunner, SearchContext, SectionStore } from '../types.js';
@@ -330,6 +331,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
               ...(input.codeGraphBackend === undefined ? {} : { codeGraphBackend: input.codeGraphBackend }),
               ...(input.grepBackend === undefined ? {} : { grepBackend: input.grepBackend }),
               toolTimeoutMs: this.workspaceToolTimeoutMs,
+              deadlineMs: startedAt + totalTimeoutMs,
             });
           },
         }),
@@ -435,7 +437,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
             degraded: response.degraded,
             results: response.results.map((result) => ({
               uri: result.uri,
-              heading: result.heading,
+              heading: pointer(result),
               snippet: result.snippet,
               score: result.score,
             })),
@@ -446,14 +448,14 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
       }));
       keep.add('knowledge_search');
     }
-    if (registration.kbEnabled && registration.kbContext !== undefined && this.sections !== undefined) {
-      const sections = this.sections;
+    if (registration.kbEnabled && registration.kbContext !== undefined && (this.sections || this.gateway?.sectionsFor)) {
+      const sections = this.gateway?.sectionsFor?.(registration.kbContext) ?? this.sections!;
       agentCtx.tools.register(defineTool({
         name: 'knowledge_expand',
         description: '按 uri + heading 展开一个 KB 章节的完整正文（最长 6000 字）。同一 section 已展开过会返回 ALREADY_EXPANDED。',
         parameters: {
           uri: { type: 'string', required: true, description: 'section 的 viking:// uri' },
-          heading: { type: 'string', required: true, description: '章节标题原文' },
+          heading: { type: 'string', required: true, description: '完整复制搜索返回的 heading，包括末尾的精确章节指针' },
         },
         output: {
           schema: { type: 'string' },
@@ -475,7 +477,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
           }
           let timedOut = false;
           const section = await withToolTimeout(
-            Promise.resolve().then(() => sections.getSections(args.uri)?.find((item) => item.heading === args.heading)),
+            Promise.resolve().then(() => lookup(sections, args.uri, args.heading)),
             toolTimeoutMs,
             'knowledge_expand',
           ).catch((error) => {
@@ -513,6 +515,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
         ...(registration.codeGraphBackend === undefined ? {} : { codeGraph: registration.codeGraphBackend }),
         ...(registration.grepBackend === undefined ? {} : { grep: registration.grepBackend }),
         toolTimeoutMs,
+        deadlineMs: registration.deadlineMs,
         log,
       },
       defineTool as unknown as (spec: unknown) => unknown,
@@ -550,7 +553,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
     if (useTools && state) {
       const { defineTool } = await import('@deepseek-ai/dsh-tools');
       const gateway = this.gateway;
-      const sections = this.sections;
+      const sections = gateway?.sectionsFor?.(context) ?? this.sections;
       const log = this.log;
       const toolTimeoutMs = this.toolTimeoutMs;
       const budgetResult = (reason: string): string => JSON.stringify({
@@ -601,7 +604,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
             degraded: response.degraded,
             results: response.results.map((result) => ({
               uri: result.uri,
-              heading: result.heading,
+              heading: pointer(result),
               snippet: result.snippet,
               score: result.score,
             })),
@@ -619,7 +622,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
         description: '按 uri + heading 展开一个 KB 章节的完整正文（最长 6000 字）。同一 section 已展开过会返回 ALREADY_EXPANDED。',
         parameters: {
           uri: { type: 'string', required: true, description: 'section 的 viking:// uri' },
-          heading: { type: 'string', required: true, description: '章节标题原文' },
+          heading: { type: 'string', required: true, description: '完整复制搜索返回的 heading，包括末尾的精确章节指针' },
         },
         output: {
           schema: { type: 'string' },
@@ -643,7 +646,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
           // 结构性包裹：SectionStore.getSections 目前是同步 SQLite 调用，定时器无法抢占同步阻塞；
           // 只有 SectionStore 异步化后才能真正防住卡死，这里保证不把异常抛给 agent。
           const section = await withToolTimeout(
-            Promise.resolve().then(() => sections.getSections(args.uri)?.find((item) => item.heading === args.heading)),
+            Promise.resolve().then(() => lookup(sections, args.uri, args.heading)),
             toolTimeoutMs,
             'knowledge_expand',
           ).catch((error) => {
@@ -727,6 +730,7 @@ export interface WorkspaceRegistration {
   codeGraphAvailable: boolean;
   codeGraphBackend?: CodeGraphBackend;
   grepBackend?: GrepBackend;
+  deadlineMs?: number;
   toolTimeoutMs?: number;
 }
 

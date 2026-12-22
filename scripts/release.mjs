@@ -21,7 +21,7 @@
  *      正式发布/CI 最终验证不要带该 flag）。**build 必须在 pack 清单检查之前**：`dist/` 被
  *      .gitignore 忽略，干净 checkout（fresh clone / dist 被清）时 pack 清单本来就没有产物，
  *      若先跑 pack 会在干净的发布路径上误 FAIL；先构建再查清单才符合 `prepublishOnly` 语义。
- *   9) `npm pack --dry-run --json` 清单：含 dist/src/cli.js、profiles/、web/、tray-host/、deploy/、README.md、
+ *   9) `npm pack --dry-run --json` 清单：含 dist/src/server/main.js、dist/src/cli.js、profiles/、web/、tray-host/、deploy/、README.md、
  *      CHANGELOG.md、LICENSE、NOTICE；不含 src/、tests/、scripts/、docs/、
  *      .github/、.git/、.tmp/、.teamagents/、node_modules/、点文件/点目录
  *      （额外断言不含 dist/tests/，与 T1 `files: ["dist", "!dist/tests"]` 对齐）；
@@ -78,6 +78,7 @@ const REQUIRED_PACKAGE_FILES = Object.freeze([
 
 /** `npm pack` 清单必须包含的内容（匹配函数对目录用前缀，对文件用精确路径）。 */
 const REQUIRED_PACK_INCLUDES = Object.freeze([
+  { label: 'dist/src/server/main.js', match: (p) => p === 'dist/src/server/main.js' },
   { label: 'dist/src/cli.js', match: (p) => p === 'dist/src/cli.js' },
   { label: 'profiles/', match: (p) => p.startsWith('profiles/') },
   { label: 'web/', match: (p) => p.startsWith('web/') },
@@ -638,7 +639,7 @@ function checkPack(ctx) {
     ctx,
     STATUS.PASS,
     'npm pack 清单',
-    `${manifest.entryCount} 项 / ${sizeText}；含 dist/src/cli.js、profiles/、web/、tray-host/、deploy/、README.md、CHANGELOG.md、LICENSE、NOTICE；不含 src/tests/scripts/docs/.github/.tmp/.teamagents/node_modules/dist-tests 与任何点文件/点目录`,
+    `${manifest.entryCount} 项 / ${sizeText}；含 dist/src/server/main.js、dist/src/cli.js、profiles/、web/、tray-host/、deploy/、README.md、CHANGELOG.md、LICENSE、NOTICE；不含 src/tests/scripts/docs/.github/.tmp/.teamagents/node_modules/dist-tests 与任何点文件/点目录`,
   );
 }
 
