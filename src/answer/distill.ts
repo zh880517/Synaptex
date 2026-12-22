@@ -82,8 +82,8 @@ function splitSentences(text: string): string[] {
   return String(text ?? '')
     .replace(/\r/g, '')
     .split(/\n+|(?<=[。！？!?；;])/)
-    .map((line) => line.replace(/^[\s>*\-•\d.、|]+/, '').trim())
-    .map((line) => line.replace(/[`*_]/g, '').trim())
+    // 只去掉带空格的列表前缀，保留句首数值、负号、运算符和代码标识符。
+    .map((line) => line.trim().replace(/^(?:[-*•]|\d+[.、])\s+/, ''))
     .filter((line) => line.length >= MIN_SENTENCE_CHARS && line.length <= MAX_SENTENCE_CHARS)
     .filter((line) => !/^\|?[-:| ]+\|?$/.test(line))
     .filter((line) => !/^#{1,6}\s/.test(line));
