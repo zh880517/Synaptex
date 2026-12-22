@@ -8,26 +8,20 @@
  * 不写任何文件；只用仓库内 `web/` 与 127.0.0.1 回环请求。
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import vm from 'node:vm';
 import { defaultConfig } from '../src/config.js';
 import { createHttpServer } from '../src/server/index.js';
 import type { GatewayRunner, SearchResponse } from '../src/types.js';
-import { WORKSPACE_ROOT } from './helpers/tmp.js';
+import { readWeb } from './helpers/web.js';
 
 const gateway: GatewayRunner = {
   async search(query: string): Promise<SearchResponse> {
     return { query, results: [], latencyMs: 1, degraded: false };
   },
 };
-
-function readWeb(file: string): string {
-  return readFileSync(path.join(WORKSPACE_ROOT, 'web', file), 'utf8');
-}
 
 /** `#sources` 区块切片（从 `<section id="sources"` 到下一个 `<section`）。 */
 function sourcesBlock(): string {
@@ -223,15 +217,17 @@ describe('P3 S5：重建进度/历史区块（静态锁）', () => {
 
   it('W13 F2：页面发现 running 自动接上轮询，并在 running 时禁用「重建索引」', () => {
     const js = readWeb('console.js');
-    const render = sliceBetween(js, 'function renderRebuild(', 'function formatLocalTime(');
+    const render = sliceBetween(js, 'function renderRebuild(', 'function rebuildRangeText(');
     assert.match(js, /function applyRebuildButtonState\(\)/);
     assert.match(js, /button\.disabled = running;/, 'running 时必须禁用重建按钮');
     assert.ok(render.includes('applyRebuildButtonState();'), 'renderRebuild 结束要应用按钮状态');
     const sync = sliceBetween(js, 'function syncBusy()', 'function noticeItem(');
     assert.ok(sync.includes('applyRebuildButtonState()'), 'syncBusy 置回可用后必须再应用一次（F2）');
-    const refresh = sliceBetween(js, 'async function refreshAll()', 'function bindStaticControls()');
-    assert.ok(refresh.includes("state.rebuild.state === 'running'"), 'refreshAll 必须识别 running');
-    assert.ok(refresh.includes('startRebuildPolling();'), 'refreshAll 发现 running 要自动起轮询');
+    const root = sliceBetween(js, 'async function refreshAll()', 'function bindStaticControls()');
+    assert.ok(root.includes('refreshRebuild()'), 'refreshAll 必须刷新重建状态');
+    const refresh = sliceBetween(js, 'async function refreshRebuild()', 'export { onRebuildRow');
+    assert.ok(refresh.includes("state.rebuild.state === 'running'"), 'refreshRebuild 必须识别 running');
+    assert.ok(refresh.includes('startRebuildPolling();'), 'refreshRebuild 发现 running 要自动起轮询');
     assert.ok(
       refresh.includes('rebuildPollTimer === null && !rebuildPollInFlight && !rebuildRequestActive'),
       '自动起轮询不得重复启动/重置已有轮询',

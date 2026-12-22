@@ -130,3 +130,28 @@ jobs:
 
           # 4) 端口释放：服务退出后应能立即重新绑定同一端口。
           node -e "const s=require('node:net').createServer();s.once('error',(e)=>{console.error(e.message);process.exit(1)});s.listen($port,'127.0.0.1',()=>{console.log('port released');s.close()})"
+
+  windows:
+    name: Windows PowerShell 5.1 / Node 24 / Chromium
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+      - name: Verify shell and build
+        run: |
+          if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 required' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Deployment and tray behavior
+        run: node --test dist/tests/deploy-tools.test.js dist/tests/tray-host.test.js dist/tests/tray-host-independent.test.js dist/tests/server-entry.test.js dist/tests/package-surface.test.js
+      - name: Verify packed entry and web assets
+        run: npm run release:check
+      - name: Install tgz and exercise installed console in Chromium
+        run: node scripts/browser/windows.mjs

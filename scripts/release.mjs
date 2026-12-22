@@ -81,7 +81,12 @@ const REQUIRED_PACK_INCLUDES = Object.freeze([
   { label: 'dist/src/server/main.js', match: (p) => p === 'dist/src/server/main.js' },
   { label: 'dist/src/cli.js', match: (p) => p === 'dist/src/cli.js' },
   { label: 'profiles/', match: (p) => p.startsWith('profiles/') },
-  { label: 'web/', match: (p) => p.startsWith('web/') },
+  // 原生模块没有 bundler 兜底，缺失任意静态依赖都会导致控制台启动失败。
+  ...[
+    'index.html', 'settings.html', 'console.css', 'mark.svg', 'icons.svg', 'theme.js',
+    'console.js', 'api.js', 'config.js', 'ui.js', 'state.js', 'shell.js', 'status.js',
+    'integration.js', 'llm.js', 'sources.js', 'rebuild.js', 'logs.js', 'workspaces.js', 'memory.js',
+  ].map(file => ({ label: 'web/' + file, match: p => p === 'web/' + file })),
   { label: 'tray-host/synaptex-tray.vbs', match: (p) => p === 'tray-host/synaptex-tray.vbs' },
   { label: 'tray-host/synaptex-tray.ps1', match: (p) => p === 'tray-host/synaptex-tray.ps1' },
   { label: 'deploy/install.ps1', match: (p) => p === 'deploy/install.ps1' },

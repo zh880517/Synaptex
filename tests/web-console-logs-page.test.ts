@@ -7,26 +7,20 @@
  * 不写任何文件；只用仓库内 `web/` 与 127.0.0.1 回环请求。
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import vm from 'node:vm';
 import { defaultConfig } from '../src/config.js';
 import { createHttpServer } from '../src/server/index.js';
 import type { GatewayRunner, SearchResponse } from '../src/types.js';
-import { WORKSPACE_ROOT } from './helpers/tmp.js';
+import { readWeb } from './helpers/web.js';
 
 const gateway: GatewayRunner = {
   async search(query: string): Promise<SearchResponse> {
     return { query, results: [], latencyMs: 1, degraded: false };
   },
 };
-
-function readWeb(file: string): string {
-  return readFileSync(path.join(WORKSPACE_ROOT, 'web', file), 'utf8');
-}
 
 /** `#logs` 区块切片（从 `<section id="logs"` 到 `</main>`）。 */
 function logsBlock(): string {
@@ -323,8 +317,8 @@ describe('P4-D 真实页面与静态资源', () => {
     assert.ok(html.includes('id="logs-backup-rows"'));
   });
 
-  it('P2 GET /console.js 200 且 content-type 是 text/javascript', async () => {
-    const res = await fetch(`${baseUrl}/console.js`);
+  it('P2 GET /logs.js 200 且 content-type 是 text/javascript', async () => {
+    const res = await fetch(`${baseUrl}/logs.js`);
     const text = await res.text();
     assert.equal(res.status, 200);
     assert.match(String(res.headers.get('content-type')), /^text\/javascript/);

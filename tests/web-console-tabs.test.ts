@@ -8,18 +8,15 @@
  * 断言直接读 `web/` 源文件，不启动服务、不写临时目录。
  */
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { WORKSPACE_ROOT } from './helpers/tmp.js';
+import { readWeb } from './helpers/web.js';
 
 const TABS = ['status', 'llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'] as const;
 const APP_VIEWS = ['overview', 'search', 'sessions'] as const;
-
-function readWeb(file: string): string {
-  return readFileSync(path.join(WORKSPACE_ROOT, 'web', file), 'utf8');
-}
 
 /** 从 console.js 抽出单个函数源码（与 rebuild-monitor-page 的纯函数抽取同款）。 */
 function extractFunctionSource(js: string, name: string): string {

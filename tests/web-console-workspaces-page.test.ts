@@ -3,25 +3,19 @@
  * 静态锁 + vm 纯函数 + 真实页面 GET /settings。
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
-import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import vm from 'node:vm';
 import { defaultConfig } from '../src/config.js';
 import { createHttpServer } from '../src/server/index.js';
 import type { GatewayRunner, SearchResponse } from '../src/types.js';
-import { WORKSPACE_ROOT } from './helpers/tmp.js';
+import { readWeb } from './helpers/web.js';
 
 const gateway: GatewayRunner = {
   async search(query): Promise<SearchResponse> {
     return { query, results: [], latencyMs: 1, degraded: false };
   },
 };
-
-function readWeb(file: string): string {
-  return readFileSync(path.join(WORKSPACE_ROOT, 'web', file), 'utf8');
-}
 
 function extractFunctionSource(js: string, name: string): string {
   let start = js.indexOf(`function ${name}(`);
@@ -546,7 +540,7 @@ describe('T2 工作区页面：真实页面可服务', () => {
     });
   });
 
-  it('GET /settings 与 /console.js 200 且包含工作区区块与脚本', async () => {
+  it('GET /settings 与 /workspaces.js 200 且包含工作区区块与脚本', async () => {
     for (const pathname of ['/settings', '/settings.html']) {
       const res = await fetch(`${baseUrl}${pathname}`);
       const html = await res.text();
@@ -559,7 +553,7 @@ describe('T2 工作区页面：真实页面可服务', () => {
       assert.match(html, /synaptex_answer/);
       assert.equal(html.includes('synaptex_search'), false, '工具表不再列出 synaptex_search');
     }
-    const script = await fetch(`${baseUrl}/console.js`);
+    const script = await fetch(`${baseUrl}/workspaces.js`);
     assert.equal(script.status, 200);
     const js = await script.text();
     assert.match(js, /function loadWorkspaces\(/);
@@ -568,9 +562,36 @@ describe('T2 工作区页面：真实页面可服务', () => {
   });
 });
 
+it('首次加载两个设置视图版本不一致时拒绝保存，单路失败时保留成功视图', () => {
+  const state = { configDigest: 'previous', llm: {}, sources: {} };
+  const messages: string[][] = [];
+  const accept = vm.runInNewContext(
+    '(' + extractFunctionSource(readWeb('config.js'), 'acceptConfigViews') + ')',
+    { state, notice: (_kind: string, lines: string[]) => messages.push(lines), describeError: String },
+  );
+  const overview = { status: 'fulfilled', value: { config: { digest: 'first' } } };
+  const llm = { status: 'fulfilled', value: { digest: 'first' } };
+  accept(overview, llm, { status: 'fulfilled', value: { digest: 'later' } });
+  assert.equal(state.configDigest, 'conflict');
+  assert.match(messages[0]!.join(''), /加载期间配置已变更/);
+  accept(overview, llm, { status: 'rejected', reason: 'offline' });
+  assert.equal(state.sources, null);
+  assert.equal(state.llm, llm.value);
+  assert.equal(state.configDigest, 'first');
+  assert.match(messages[1]!.join(''), /offline/);
+});
+
+it('状态面板根据运行时能力、密钥和索引区分不可用原因', () => {
+  const label = vm.runInNewContext('(' + extractFunctionSource(readWeb('status.js'), 'answerStatusText') + ')');
+  assert.match(label({ answerAvailable: false, keyConfigured: false }, { built: true }), /LLM key/);
+  assert.match(label({ answerAvailable: false, keyConfigured: true }, { built: false }), /重建索引/);
+  assert.match(label({ answerAvailable: false, keyConfigured: true }, { built: true }), /诊断/);
+  assert.equal(label({ answerAvailable: true, keyConfigured: true }, { built: true }), '可用');
+});
+
 it('LLM and sources share a digest in both orders, connection tests preserve drafts', async () => {
   const js = readWeb('console.js');
-  const names = ['onLlmSave','llmFormValue','llmSaveBody','llmTestBody','onLlmTest','renderLlmTest',
+  const names = ['onLlmSave','formValue','llmSaveBody','llmTestBody','onLlmTest','renderLlmTest',
     'clearKeyInput','onSourcesSave','sourcesSaveBody','syncConfigSave'];
   const source = names.map(name => extractFunctionSource(js, name)).join('\n');
   const nodes = new Map<string, FakeNode>();

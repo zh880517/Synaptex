@@ -4,78 +4,55 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Synaptex 本地检索</title>
+<link rel="icon" href="/mark.svg" />
+<script src="/theme.js"></script>
 <style>
-  :root {
-    color-scheme: light dark;
-    --bg: #f6f7f9;
-    --panel: #ffffff;
-    --text: #1f2328;
-    --muted: #6b7280;
-    --border: #d8dde3;
-    --accent: #2563eb;
-    --accent-soft: #e8efff;
-    --warn: #b45309;
-    --warn-soft: #fff4e5;
-    --danger: #b91c1c;
-    --danger-soft: #fdecec;
-    --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #16181c;
-      --panel: #1f2228;
-      --text: #e6e8eb;
-      --muted: #9aa3ad;
-      --border: #343a42;
-      --accent: #7aa2ff;
-      --accent-soft: #232c3f;
-      --warn: #f0b04e;
-      --warn-soft: #3a2e1c;
-      --danger: #ff8f8f;
-      --danger-soft: #3a2020;
-    }
-  }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body {
     margin: 0;
-    padding: 32px 16px 64px;
+    padding: 0 0 64px;
+    min-height: 100vh;
     background: var(--bg);
     color: var(--text);
     font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
-  main { max-width: 860px; margin: 0 auto; }
-  header h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: 0.2px; }
-  header p { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+  main { max-width: 848px; margin: 0 auto; padding: 0 20px; }
+  header { margin: clamp(48px, 12vh, 120px) 0 26px; text-align: center; }
+  header h1 { margin: 0 0 6px; font-size: clamp(26px, 4vw, 34px); letter-spacing: -0.5px; }
+  header p { margin: 0; color: var(--muted); font-size: 14px; }
   form {
     display: flex;
     gap: 8px;
-    padding: 10px;
+    align-items: center;
+    padding: 9px 9px 9px 20px;
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 16px;
+    box-shadow: var(--shadow);
   }
+  form svg { color: var(--muted); }
+  form:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
   #query {
     flex: 1;
     min-width: 0;
-    padding: 9px 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg);
+    padding: 9px 4px;
+    border: 0;
+    background: transparent;
     color: var(--text);
     font-size: 15px;
     outline: none;
   }
-  #query:focus { border-color: var(--accent); }
   button {
-    padding: 9px 18px;
+    padding: 11px 22px;
     border: 1px solid transparent;
-    border-radius: 8px;
-    background: var(--accent);
-    color: #fff;
+    border-radius: 10px;
+    background: var(--primary);
+    color: var(--on-primary);
     font-size: 14px;
     cursor: pointer;
   }
+  button:hover { background: var(--primary-hover); }
   button:disabled { opacity: 0.6; cursor: default; }
   .meta {
     margin: 14px 2px 0;
@@ -96,13 +73,14 @@
   }
   .results { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
   .result {
-    padding: 14px 16px;
+    padding: 18px 20px;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
   }
   .result-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
     gap: 12px;
@@ -121,40 +99,47 @@
   }
   .result-uri {
     margin: 6px 0 0;
-    color: var(--accent);
+    color: var(--muted);
     font: 12px/1.5 var(--mono);
     overflow-wrap: anywhere;
   }
   .result-snippet {
     margin: 8px 0 0;
-    color: var(--muted);
+    color: var(--text);
     font-size: 14px;
     overflow-wrap: anywhere;
   }
   .empty { margin: 20px 2px; color: var(--muted); font-size: 14px; }
+  .result a { display: inline-block; margin-top: 10px; font-size: 13px; }
+  @media (max-width: 520px) {
+    main { padding-inline: 14px; }
+    form { padding-left: 12px; }
+    button { padding-inline: 14px; }
+  }
 </style>
 <link rel="stylesheet" href="/console.css" />
 </head>
 <body data-page="search">
-<main>
   <nav class="syn-nav" aria-label="主导航">
-    <span class="syn-brand">Synaptex</span>
+    <span class="syn-brand"><span class="syn-topbar-logo" aria-hidden="true"></span>Synaptex</span>
     <a class="syn-nav-link" href="/" aria-current="page">检索</a>
     <a class="syn-nav-link" href="/settings">管理</a>
     <a class="syn-nav-link" href="/settings#sessions">会话</a>
   </nav>
+<main>
   <header>
-    <h1>Synaptex 本地检索</h1>
-    <p>章节级检索 · 数据来自本地 OpenViking 知识库</p>
+    <h1>本地知识检索</h1>
+    <p>在 OpenViking 知识库中查找章节与原文</p>
   </header>
 
   <form id="search-form" autocomplete="off">
-    <input id="query" name="query" type="search" placeholder="输入查询，例如：技能施法主链路" />
+    <svg aria-hidden="true"><use href="/icons.svg#search"/></svg>
+    <input id="query" name="query" type="search" aria-label="检索内容" placeholder="输入问题或关键词" />
     <button id="submit" type="submit">检索</button>
   </form>
 
-  <section id="meta" class="meta" hidden></section>
-  <section id="error" class="error" hidden></section>
+  <section id="meta" class="meta" role="status" hidden></section>
+  <section id="error" class="error" role="alert" hidden></section>
   <ol id="results" class="results"></ol>
   <p id="empty" class="empty" hidden>没有找到结果。</p>
 </main>

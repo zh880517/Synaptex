@@ -39,6 +39,7 @@ import { startService } from '../src/service/index.js';
 import type { ServiceHandle } from '../src/service/index.js';
 import type { AppConfig, GatewayRunner, SearchResponse } from '../src/types.js';
 import { cleanupTempDir, makeTempDir, WORKSPACE_ROOT } from './helpers/tmp.js';
+import { readWeb as readWebFile } from './helpers/web.js';
 
 /** 一次性 canary 密钥：只允许出现在请求体里，绝不允许出现在磁盘/响应/日志/页面。 */
 const CANARY = 'sk-indep-canary-9c4a7d13';
@@ -210,10 +211,6 @@ async function startForTest(
     },
   });
   return { service, dir, gateways, logs };
-}
-
-function readWebFile(file: string): string {
-  return readFileSync(path.join(WORKSPACE_ROOT, 'web', file), 'utf8');
 }
 
 function navLinksOf(html: string): string[] {

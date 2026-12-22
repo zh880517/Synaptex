@@ -6,7 +6,7 @@
  * 临时目录只用 `makeTempDir/cleanupTempDir`（`.tmp/tests`）。
  */
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -19,6 +19,7 @@ import { startService } from '../src/service/index.js';
 import type { ServiceHandle } from '../src/service/index.js';
 import type { GatewayRunner, SearchResponse } from '../src/types.js';
 import { cleanupTempDir, makeTempDir, WORKSPACE_ROOT } from './helpers/tmp.js';
+import { readWeb, consoleModules } from './helpers/web.js';
 
 const gateway: GatewayRunner = {
   async search(query: string): Promise<SearchResponse> {
@@ -49,10 +50,6 @@ function rawRequest(port: number, requestPath: string, method = 'GET'): Promise<
     req.on('error', reject);
     req.end();
   });
-}
-
-function readWeb(file: string): string {
-  return readFileSync(path.join(WORKSPACE_ROOT, 'web', file), 'utf8');
 }
 
 /** 页面里所有导航链接的 href（`class="syn-nav-link"` 修饰）。 */
@@ -185,11 +182,39 @@ describe('web 控制台页面与静态资源（T5）', () => {
     assert.match(page.text, /\.syn-nav/);
   });
 
+  it('两页共用首屏主题和本地图标，主题脚本与 SVG 能通过真实静态路由加载', async () => {
+    for (const pathname of ['/', '/settings']) {
+      const html = (await getPage(pathname)).text;
+      assert.match(html, /<script src="\/theme\.js"><\/script>[\s\S]*?<link rel="stylesheet" href="\/console\.css"/);
+      assert.match(html, /href="\/mark\.svg"/);
+    }
+    for (const pathname of ['/theme.js', '/mark.svg', '/icons.svg']) {
+      const asset = await getPage(pathname);
+      assert.equal(asset.status, 200);
+      assert.match(asset.contentType, pathname.endsWith('.js') ? /^text\/javascript/ : /^image\/svg\+xml/);
+    }
+    assertNoDangerousApis('theme.js');
+  });
+
   it('A9 GET /console.js 返回 text/javascript 且不用 innerHTML', async () => {
     const page = await getPage('/console.js');
     assert.equal(page.status, 200);
     assert.match(page.contentType, /^text\/javascript/);
     assert.equal(page.text.includes('innerHTML'), false);
+  });
+
+  it('管理页模块可从真实 HTTP 路由加载，所有本地依赖都可达且 MIME 正确', async () => {
+    assert.match((await getPage('/settings')).text, /<script type="module" src="\/console\.js">/);
+    const pending = new Set(['console.js']);
+    for (const filename of pending) {
+      const page = await getPage('/' + filename);
+      assert.equal(page.status, 200, filename);
+      assert.match(page.contentType, /^text\/javascript/);
+      for (const dependency of page.text.matchAll(/from '\.\/([\w-]+\.js)'/g)) {
+        pending.add(dependency[1]!);
+      }
+    }
+    assert.deepEqual(pending, new Set(consoleModules));
   });
 
   it('A10 GET /settings.html 由静态白名单直接提供', async () => {

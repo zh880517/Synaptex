@@ -8,25 +8,19 @@
  * 只用仓库内 `web/` 文件与 127.0.0.1 回环请求；不写任何文件、不碰用户目录。
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { defaultConfig } from '../src/config.js';
 import { createHttpServer } from '../src/server/index.js';
 import type { GatewayRunner, SearchResponse } from '../src/types.js';
-import { WORKSPACE_ROOT } from './helpers/tmp.js';
+import { readWeb } from './helpers/web.js';
 
 const gateway: GatewayRunner = {
   async search(query: string): Promise<SearchResponse> {
     return { query, results: [], latencyMs: 1, degraded: false };
   },
 };
-
-function readWeb(file: string): string {
-  return readFileSync(path.join(WORKSPACE_ROOT, 'web', file), 'utf8');
-}
 
 /** 区块 id 清单（plan §7.1；区块容器按 Lead 口径是 `#memory`）。 */
 const MEMORY_IDS = [

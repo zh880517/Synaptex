@@ -86,6 +86,24 @@
 
 > **管理页布局（2026-12-14；分区于 2026-12-16 扩充）**：`/settings` 是服务台壳——**顶部栏**左侧为品牌标题 + 折叠按钮，右侧为“搜索功能 / 状态 / 设置”按钮；左侧是可收起的**服务入口**（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）；搜索按钮是命令面板（跳转服务视图与设置分区）。**状态与设置打开非全屏弹框**，弹框内部左侧是 **7 个设置分区**（服务状态 / LLM 设置 / OpenViking 源 / **工作区** / 记忆查询 / 日志与诊断 / MCP 接入；`#workspaces` 于 2026-12-16 插在 `#sources` 后，见 §4.7）。URL hash（`#status`/`#llm`/`#sources`/`#workspaces`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框；主区用 `#overview`/`#search`/`#sessions` 切换，不再有每个视图重复的全局页头。旧 `/sessions` 只做 302 兼容跳转。
 
+### 3.1 外观与导航
+
+点击服务台右上角的「设置」，在弹框顶部选择 Light 或 Dark。鼠标点击和方向键均立即生效，不需要保存。切换时当前分区、输入草稿和检索结果保持原样。两个页面共用灰阶界面、焦点框和本地 SVG，成功、警告、错误仍有对应的提示色。窄屏下弹框留有外边距，可横向滚动分区标签，长路径和长日志在内容区换行。
+
+首次加载跟随系统配色。手动选择后，同源标签页同步，刷新后仍保留选择。仅 `web/theme.js` 在样式加载前读取同源浏览器存储中的 `synaptex.theme`，只写入 `light` 或 `dark`。无效值回到系统设置，存储受限时仍能切换本页。切换主题不会写服务配置或触发热更新。
+
+选中分区会更新地址锚点。重建进行中刷新可返回源分区继续显示进度，关闭弹框或按 Esc 恢复主区锚点。
+
+### 3.2 模块与回归
+
+管理页使用浏览器原生 ES Modules。`web/console.js` 负责一次性装配和全局刷新。`api.js` 统一 HTTP 与 CSRF，`ui.js` 负责 DOM、字段错误、冲突提示和按钮状态。`state.js` 保存本页视图及草稿，`config.js` 统一检查 LLM 和源的摘要。工作区映射独立检查 `workspaces.json` 的摘要。`shell.js` 管理服务台导航和快速检索，`status.js`、`llm.js`、`sources.js`、`workspaces.js`、`memory.js`、`logs.js`、`integration.js` 分别维护七个分区。`rebuild.js` 控制重建和轮询生命周期。
+
+开发验证在仓库根运行 `npm run build` 后执行 `node scripts/browser/run.mjs`，可在末尾传入隔离安装的 `node_modules/@synaptex/cli` 路径。脚本在仓库 `.tmp/tests` 内按独立锁文件安装 Playwright Core，启动新浏览器配置和真实 `startService` 实例。默认寻找本机 Chrome 或 Edge，也可用 `SYNAPTEX_TEST_BROWSER` 指定 Chromium 可执行文件。测试使用本地 HTTP 模拟源、模型连接响应和内存密钥存储，日志错误用单次拦截注入。输出目录包含 `report.json` 和双主题截图。验证覆盖 1280、768、390、320 像素视口、配置冲突、首次建库和重建刷新、工作区校验与保存、日志失败与恢复。
+
+需要复现 F3 时，在包含完整历史的检出中为单次运行设置 `SYNAPTEX_TEST_PRE_F3=1`。脚本只用 `8d8dde2` 的旧 `console.js` 替换首次页面响应，其余仍使用当前服务。预期在测试连接后因 URL 草稿丢失而失败。正常回归不设该变量。
+
+Windows CI 在 PowerShell 5.1 和 Node 24 下执行部署、托盘与服务入口测试，再运行 `node scripts/browser/windows.mjs`。它会打包并安装到独立目录，通过安装入口验证健康检查和退出，调用 `scripts/installed-smoke.mjs`，最后用已安装包跑浏览器回归。Linux 任务保留全量测试与安装冒烟。桌面托盘交互、登录自启和真实模型效果按[部署记录](deployment-acceptance.md)分别验收。
+
 ## 4. 管理页设计
 
 ### 4.1 服务状态
@@ -127,10 +145,10 @@
 
 **操作**
 
-* **测试连接**：在本服务进程内调用一次极轻量请求（如 `GET {baseUrl}/models` 或最小 chat completion），超时 10s；不 spawn 子进程，结果只显示成功/失败原因，不打印 key。
+* 测试连接由当前服务进程调用 `GET {baseUrl}/models` 或最小 chat completion，总超时 10 秒。结果只显示成功或失败原因，不打印密钥。测试结束会清空密钥输入，保留其他草稿。保存新密钥前请重新填写。
 * **保存并应用（热应用，已拍板）**：写 `config.json`（原子替换）+ 密钥安全存储后，**在进程内热重建/更新** Gateway、AnswerService、DSH 调用配置（LLM、答案参数、检索参数），无需重启服务；只有底层 DSH 运行时确实无法热更新时，才回退为“重启服务”并在页面明确提示。
 * **清除密钥**：删除本地密钥，仅保留 `apiKeyEnv`。
-* **状态**：当前模型、是否具备 key、最近一次测试结果/时间；`/api/answer` 是否可用（无 key 时按现有逻辑 503）。
+* **状态**：当前模型、是否具备 key、最近一次测试结果/时间；`/api/answer` 是否可用（无 key 或尚未建库时返回 503，分别提示补 Key 或重建索引）。
 
 **密钥安全（必须）**
 
@@ -216,13 +234,13 @@
 
 ### 4.7 工作区 → 知识库组映射——**2026-12-16 已实现**
 
-* **分区与位置**：设置弹框左侧第 3 个分区 `#workspaces`（排在 OpenViking 源 `#sources` 之后；弹框现为 7 个分区：服务状态 / LLM 设置 / OpenViking 源 / 工作区 / 记忆查询 / 日志与诊断 / MCP 接入）；URL `#workspaces` 可直达。命令面板/顶部搜索同步加入「工作区」入口。
+* 工作区是弹框第 4 个分区，位于 OpenViking 源之后。可从命令面板或 `/settings#workspaces` 直达。超过 60 个字符的路径会在输入框下方完整换行显示。
 * **页面内容**：表格展示 `路径` / `组`；组下拉来自 `GET /api/settings/sources` 返回的当前 source 列表（不新增组列表接口），缺失组显示 `xxx（源不存在）` 供修正；支持新增行、删除行、编辑路径/组、刷新、保存；行字段 `data-field="workspaces[i].path|group"` 用于定位服务端 400 的 `fields[].path`；无映射时显示空态提示。
 * **接口**：`GET/HEAD /api/settings/workspaces` → `{version:1, workspaces:[{path,group}], digest}`（不写盘、无需 CSRF）；`PUT /api/settings/workspaces` body `{workspaces, expectedDigest}`（顶层只允许这两个键，条目只允许 `path`/`group`；`expectedDigest` 必填 16 位小写 hex），成功返回同 GET 最新视图；写接口沿用 CSRF 三条件；字段错 400 `EINVALID`+fields、digest 冲突 409 `ECONFLICT`、方法不符 405 `allow: GET, PUT`、缺门面/读失败 503 `EUNAVAILABLE`（详见 `docs/architecture.md` §24.2/§24.3）。
 * **持久化与校验**：`<dataDir>/workspaces.json`（`{version:1, workspaces:[{path,group}]}`，同目录临时文件 + rename 原子写）；**不写入 `config.json`，不参与配置导出/备份**（导出与 `backups` 列表均不含它）；路径必须为非空绝对路径，规范化后不得重复（Windows 不区分大小写比较），最长路径段前缀匹配（`mlbb` 不匹配 `mlbb2`），保存不要求目录存在；组必须是当前 `resolveSources(config)` 的 source id（之后被删除则运行期未映射 + 日志警告，视图仍展示待修正）；**保存不做 CodeGraph 检测**（首次使用该工作区请求时检测）。
-* **交互**：保存成功更新 digest/rows 并提示；409 提示冲突并重新拉取最新映射（`loadWorkspaces`）；400 通过 `showRequestError`/字段错误提示定位到字段；`refreshAll()` 以独立错误块加载映射（失败只落本区块，不影响其它分区）；`web/console.js` 函数：`workspaceError`、`workspaceSourceIds`、`workspaceRowsFromView`、`blankWorkspace`、`workspaceRow`、`renderWorkspaceRows`、`renderWorkspaces`、`onWorkspacesAdd`、`loadWorkspaces`、`workspacesSaveBody`、`onWorkspacesSave`、`onWorkspacesRefresh`。
+* **交互**：保存成功更新 digest/rows 并提示；409 提示冲突并重新拉取最新映射（`loadWorkspaces`）；400 通过 `showRequestError`/字段错误提示定位到字段；`refreshAll()` 以独立错误块加载映射（失败只落本区块，不影响其它分区）；`web/workspaces.js` 函数：`workspaceError`、`workspaceSourceIds`、`workspaceRowsFromView`、`blankWorkspace`、`workspaceRow`、`renderWorkspaceRows`、`renderWorkspaces`、`onWorkspacesAdd`、`loadWorkspaces`、`workspacesSaveBody`、`onWorkspacesSave`、`onWorkspacesRefresh`。
 * **前端约束**：只用 `createElement`/`textContent` 等安全 API，无 `innerHTML`/`eval`/Storage/Blob；`web/settings.html` 为静态壳，不把路径/组内容预渲染进 HTML。
-* **测试**：`tests/web-console-tabs.test.ts`（7 分区/顺序/ARIA/`hidden`/MCP 工具表仅 `synaptex_answer`）、`tests/web-console-workspaces-page.test.ts`（`node:vm` 假 DOM/api 行为级：load、保存成功 body 含 trim 后路径与 `expectedDigest`、409 重新拉取、400 字段级错误、安全 DOM 静态锁）、`tests/workspace-settings-api.test.ts`、`tests/workspace-export-backup.test.ts`；无浏览器自动化，点击流需人工点验。
+* **测试**：`tests/web-console-tabs.test.ts`（7 分区/顺序/ARIA/`hidden`/MCP 工具表仅 `synaptex_answer`）、`tests/web-console-workspaces-page.test.ts`（`node:vm` 假 DOM/api 行为级：load、保存成功 body 含 trim 后路径与 `expectedDigest`、409 重新拉取、400 字段级错误、安全 DOM 静态锁）、`tests/workspace-settings-api.test.ts`、`tests/workspace-export-backup.test.ts`。浏览器回归见 §3.2。
 
 ## 5. 接口草案
 
@@ -370,7 +388,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | 路由 | 状态 | 实现位置 |
 | :--- | :--- | :--- |
 | `/` | **已实现（保留检索页 + 统一导航/样式链接）** | `web/index.html`；`server/static.ts` 的 `PAGE_ROUTES` |
-| `/settings` | **已实现（服务台壳：左侧可收起服务入口 + 左上角“状态与设置”非全屏弹框；弹框内部左侧为 7 个设置分区，`#workspaces` 位于 `#sources` 后，含 MCP 接入）** | `web/settings.html`、`web/console.js`、`web/console.css` |
+| `/settings` | **已实现（服务台壳：左侧可收起服务入口 + 右上角“状态与设置”非全屏弹框；弹框内部左侧为 7 个设置分区，`#workspaces` 位于 `#sources` 后，含 MCP 接入）** | `web/settings.html`、`web/console.js`、`web/console.css` |
 | `/sessions` | **旧入口兼容**：302 → `/settings#sessions`；会话占位已并入服务台视图（不取数、不造假数据） | `src/server/routes-console.ts`、`web/settings.html` |
 | `/mcp` | **已实现（T6）**：`POST` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404 | `src/mcp-http/`；`server/router.ts` 挂载（详见 `docs/architecture.md` §18） |
 
@@ -444,13 +462,13 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | :--- | :--- | :--- |
 | 门面（视图 / 写事务 / 恢复） | **已实现** | `src/settings/openviking-memory.ts`（`createOpenVikingMemory`）；真值表与事务见 `docs/architecture.md` §21.2/§21.3 |
 | HTTP 三条路由 | **已实现** | `GET/HEAD /api/settings/openviking-memory`、`POST` 同路径、`POST …/restore`；契约与错误映射见 §5/§12.3 与 `docs/architecture.md` §21.4 |
-| 管理页区块 `#memory` | **已实现** | `web/settings.html` + `web/console.js`（只读视图 / 应用 / 恢复 / 备份选择 / 重启提示）；静态锁 `tests/web-console-memory-page.test.ts` |
+| 管理页区块 `#memory` | **已实现** | `web/settings.html` + `web/memory.js`（只读视图 / 应用 / 恢复 / 备份选择 / 重启提示）；静态锁 `tests/web-console-memory-page.test.ts` |
 | 装配与注入 | **已实现** | `startService({ openvikingMemory })` → `consoleDeps.openvikingMemory`（构造期零 IO）；e2e `tests/openviking-memory-service.test.ts` |
 | 用例 | **+114（1036 → 1150）** | `tests/openviking-memory.test.ts`（60）、`openviking-memory-api.test.ts`（29）、`openviking-memory-service.test.ts`（11）、`web-console-memory-page.test.ts`（11）、`openviking-memory-gaps.test.ts`（3） |
 
 **已知限制（如实登记）**
 
-1. **无浏览器自动化**：页面只做静态锁（DOM/id/文案/禁用态）+ 真实 HTTP 200；交互（点击应用/恢复、409 提示）仍需人工点验。
+1. 浏览器回归覆盖记忆分区的进入和布局。记忆开关的应用、恢复和冲突提示仍需人工点验。
 2. **跨进程写窗口**：`ovcli.conf` 的写事务只在**本进程内**用 digest 乐观锁 + 临时文件原子替换保护；另一个进程（如用户手改、DSH 插件自身）在「读 → 写」窗口内改名/改内容时，最后写入者胜出——旧值可从 `.bak-*` 备份恢复。
 3. **插件探测只认默认 DSH 根**：按 `~/.dsh/profiles/*/package.json` 只读探测；不读 `DSH_HOME` 环境变量（会被内嵌 boot 覆写），自定义 DSH home 暂不支持。
 4. **视图口径**：显示的是 `ovcli.conf` 文件层解析值，不是 DSH 运行期实际生效值（env 优先级更高、工作区 `.openviking/config.json` 可覆盖 `autoRecall`）。
@@ -461,7 +479,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | :--- | :--- | :--- |
 | 门面（状态机 / 历史） | **已实现** | `src/settings/rebuild-monitor.ts`（`createRebuildMonitor`）；状态机/phase 见 `docs/architecture.md` §22.2，历史文件见 §22.3 |
 | HTTP 两条只读路由 | **已实现** | `GET/HEAD /api/index/rebuild/{status,history}`（无需 CSRF；`limit` 钳位）；契约见 `docs/architecture.md` §22.4 |
-| 管理页区块（`#sources` 内） | **已实现** | `web/settings.html` 的 `#rebuild-status`/`#rebuild-history` + `web/console.js` 1s 轮询；静态锁 `tests/rebuild-monitor-page.test.ts` |
+| 管理页区块（`#sources` 内） | **已实现** | `web/settings.html` 的 `#rebuild-status`/`#rebuild-history` + `web/rebuild.js` 1s 轮询；静态锁 `tests/rebuild-monitor-page.test.ts` |
 | 装配与注入 | **已实现** | `startService({ rebuildMonitor })` → `createRebuildMonitor` → `sourcesSettings` + `consoleDeps.rebuildMonitor` + `ServiceHandle.rebuildMonitor`（构造期零 IO）；e2e `tests/rebuild-monitor-service.test.ts` |
 | 用例 | **+101（1150 → 1251；95 开发 + 6 独立测试）** | `tests/rebuild-monitor.test.ts`（49）、`rebuild-monitor-api.test.ts`（20）、`rebuild-monitor-service.test.ts`（10）、`rebuild-monitor-page.test.ts`（16）、`tests/rebuild-monitor-independent.test.ts`（6，真实 HTTP/monitor/坏历史 + `node:vm` 真跑轮询调度）；F1 的轮询停止判定由 `node:vm` **真跑纯函数** + 静态锁双保险 |
 
@@ -490,7 +508,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 2. **`level` 是写入通道不是严重度**：`[answer] …` 走 `error` 通道，页面显示 error 徽标但语义是通道。
 3. **托盘日志每次启动截断**：`service.{out,err}.log` 只保留本次进程输出；尾部读取如实返回 `sizeBytes`/`truncated`。
 4. **备份下载原样字节**：可能含 `memoryTools[].headers/env` 凭据；仅本机回环、无 CORS、名单守卫，页面提示勿外发；不含 `secrets/llm.bin`。
-5. **无浏览器自动化**：页面静态锁 + 真实 HTTP；刷新/查看尾部/导出/备份下载/错误态交互需人工点验（本文 §13 之外的单列清单见 `.tmp/m2/reports/p4-test.md`）。
+5. 浏览器回归覆盖日志刷新、单路读取失败与恢复、保存后的备份列表。查看托盘日志尾部、配置导出和备份下载的点击交互仍需人工点验。
 6. **竞态残余**：日志侧已用根锚定 + `O_NOFOLLOW` 收窄；备份下载 `lstat→statFile→readFile` 仍有极小窗口（P4-C F5），本机单用户信任边界。
 7. **不做**：配置导入、`<dataDir>` 整包备份/回滚（design `:202` 标「（后续）」）、日志轮转/级别配置/远程上报（backlog）。
 8. **POSIX 权限**：备份/导出未在 Windows 之外实测 `0o600`；`deepRedact` 对 `Date/Buffer/undefined` 宿主注入形态不特殊处理（生产 raw 来自 JSON）。
@@ -501,7 +519,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | :--- | :--- | :--- |
 | 工作区映射存储 `<dataDir>/workspaces.json` | **已实现** | `src/workspace/store.ts`（校验/规范化/最长前缀/原子写）、`src/workspace/settings.ts`（view/save 门面）；错误/字段见 `docs/architecture.md` §24.2 |
 | HTTP 三条路由 `GET/HEAD/PUT /api/settings/workspaces` | **已实现** | `src/server/routes-settings.ts`（CSRF/字段白名单/409/405/503）；`tests/workspace-settings-api.test.ts`、`tests/workspace-export-backup.test.ts` |
-| 设置页 `#workspaces` 分区 | **已实现** | `web/settings.html`（第 3 分区，位于 `#sources` 后；弹框 7 分区）、`web/console.js`（安全 DOM、字段级错误、409 刷新）；`tests/web-console-tabs.test.ts`、`tests/web-console-workspaces-page.test.ts` |
+| 设置页 `#workspaces` 分区 | **已实现** | `web/settings.html`（第 4 分区，位于 `#sources` 后；弹框 7 分区）、`web/workspaces.js`（安全 DOM、字段级错误、409 刷新）；`tests/web-console-tabs.test.ts`、`tests/web-console-workspaces-page.test.ts` |
 | 工作区→组 + CodeGraph + 代码工具 + DSH workspace 流程 | **已实现** | `src/workspace/*`、`src/answer/workspace.ts`、`src/answer/dsh-answerer.ts`、`src/answer/tool-state.ts`、`src/gateway.ts`（`workspaceScope`）；契约见 `docs/architecture.md` §24 |
 | MCP 工具面切换与 KB 回退 JSON | **已实现** | `src/mcp.ts`（仅 `synaptex_answer` + 可选 `workspace`、纯文本、回退 KB JSON、DSH 错误段过滤）、`src/integration/agents.ts`；`tests/mcp-workspace.test.ts`、`tests/mcp.test.ts`、`tests/agent-integration.test.ts` |
 | 装配与热应用复用 | **已实现** | `startService` 构造一次 `WorkspaceRuntime` 并跨热应用保留（`src/service/service.ts`、`src/service/assemble.ts`）；CLI `commandMcp` 同装配（`src/cli.ts`）；`tests/workspace-runtime-reuse.test.ts`、`tests/workspace-cli-mcp.test.ts` |
@@ -509,7 +527,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 
 **已知限制（如实登记）**
 
-1. 工作区映射页无浏览器自动化：静态锁 + `node:vm` 行为级用例 + 真实 HTTP 接口；点击交互需人工点验。
+1. 工作区映射页已补浏览器回归，覆盖分区直达、字段错误、保存、刷新和长路径。工作区文件的 409 冲突使用 `node:vm` 和真实 HTTP 接口验证。
 2. 带 `workspace` 的真实内嵌 DSH/LLM 端到端未在无 key 环境执行（无 key 时走 KB 回退路径已真实端到端验证）；代码工具/CodeGraph 真实 backend 与 DSH 工具注册已分别真实/离线验证，完整模型调用待人工/有 key 时验收。
 3. CodeGraph CLI 会从工作区路径向上解析已索引项目；位于已索引仓库内的临时/子目录工作区可能解析到祖先项目索引（2026-12-16 冒烟观察）；无自身索引的独立工作区按未初始化处理（离线单测覆盖）。
 4. F1（`git grep` 参数误带 `-s` 导致 git 2.56.1 exit 129）已于 2026-12-16 修复并完成真机复验：`code_grep` 在无 `rg` 的 git 仓库走 `git grep`，参数为 `-C <workspace> grep --no-color -n -F -I -C <n> -e <pattern> -- <path>`（无 `-s`）；`tests/workspace-code-tools.test.ts` 有完整参数序列严格断言。

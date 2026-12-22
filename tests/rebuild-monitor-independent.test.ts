@@ -526,7 +526,7 @@ interface PollHarness {
  * 函数体逐字来自 `web/console.js`，所以断言的是真代码而不是复制品。
  */
 function loadPollHarness(options: { mutate?: (functions: string) => string } = {}): PollHarness {
-  const js = readFileSync(path.join(WORKSPACE_ROOT, 'web', 'console.js'), 'utf8');
+  const js = readFileSync(path.join(WORKSPACE_ROOT, 'web', 'rebuild.js'), 'utf8');
   const pollMs = Number((/var REBUILD_STATUS_POLL_MS = (\d+);/.exec(js) ?? [])[1]);
   const maxAttempts = Number((/var REBUILD_POLL_MAX_ATTEMPTS = (\d+);/.exec(js) ?? [])[1]);
   assert.ok(Number.isFinite(pollMs) && pollMs >= 1000 && pollMs <= 2000, `轮询间隔异常：${pollMs}`);

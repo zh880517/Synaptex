@@ -1,6 +1,6 @@
 # Synaptex 架构说明
 
-> 状态：M0/M1.1/M1.2/M1.3 已完成；M1.4 部分完成（publish、CI 首跑、Node 24 本机验证待外部条件）；2026-12-16 工作区代码增强与 `synaptex_answer` 一站解答已实现（§24；MCP 工具面 3→1 为破坏性变更）。评测工具与历史已移除，保留设计与开发门禁。
+> 2026-12-22 已完成 F1–F5 和 O1–O6。[§25](#optimization-architecture) 记录当前模块、预算、评测和实验边界，覆盖下文历史章节中的旧文件位置、存储限制及评测状态。MCP 契约见 §24。本轮未发布 npm 包。
 > 对应代码：`src/`、`profiles/synaptex/`、`web/index.html`
 > 后续计划：见 [development-plan.md](development-plan.md)
 > 目标产品形态（M2，设计定稿）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)，开发任务见 [m2-implementation-plan.md](m2-implementation-plan.md)。**现状（T1–T8 已交付，T9 收口中）**：产品入口只有托盘 / Web 控制台 / `POST /mcp`；包内无 `bin`，`node dist/src/cli.js` 仅内部维护命令（§3.1/§19）。
@@ -1790,3 +1790,40 @@ P4 把「日志只有 stdout/stderr、页面只显示路径、备份只能去文
 5. **CLI stdio 端到端待人工**：`node dist/src/cli.js mcp` 的真实会话需要合法 `index.db` + DSH profile + stdin 阻塞，自动测试只锁静态装配与无索引最小退出路径。
 6. **`docs/workspace-code-answer-plan.md` 未入库**：作为设计依据保留在工作区，是否随本次改动入库由 Lead/提交阶段裁决；正式文档不依赖其入库状态（本文链接在文件保留时有效）。
 7. **本轮无验收记录文档**（Q7 裁决）：验收证据落临时目录 `.tmp/workspace-code-answer/`（`tasks.md`、`smoke-report.md`、`r2-gates.log`、`docs-report.md`）。
+
+<a id="optimization-architecture"></a>
+## 25. O1–O6 实施后的运行结构（2026-12-22）
+
+### 25.1 控制台与发布
+
+`/` 与 `/settings` 载入同一份 `theme.js`、`console.css` 与本地 SVG。主题在样式加载前解析，唯一的本地存储例外是 `synaptex.theme` 的 `light` 或 `dark`。存储被禁用时保留页面内选择。表单值、密钥、查询、日志和工作区映射均不写入浏览器存储。非全屏弹框的主题切换只改变根元素的配色和单选项，无须重建 DOM 或重新读取设置。
+
+`console.js` 是服务台唯一的 ES 模块入口，集中绑定事件和首次加载。`api.js` 负责 HTTP，`ui.js` 处理请求状态、错误与字段提示。`state.js` 维护页面内存状态，`config.js` 同步配置摘要和备份。`shell.js` 管理弹框、导航、检索与 URL 片段。其余逻辑分到 `status`、`llm`、`sources`、`workspaces`、`memory`、`rebuild`、`logs`、`integration` 模块。工作区文件单独做版本校验。各设置表单只在对应保存完成时更新，测试连接清除输入的密钥，其他未提交内容保留。
+
+静态路由沿用 `src/server/static.ts` 的扩展名白名单，JS 使用 `text/javascript`，SVG 使用 `image/svg+xml`。`scripts/release.mjs` 精确检查 20 个 Web 文件。Playwright Core 位于独立开发依赖清单，安装后服务不依赖浏览器测试框架。交互细节见 [Web 设计](web-console-design.md)。
+
+### 25.2 能力、预算与热更新
+
+启动、只更改密钥、首次建库和重新配置共用 `assembleComponents`。每次构造只读取一次索引句柄。`bindAnswers` 决定普通回答器、仅工作区使用的回答器与工作区回退路径。HTTP、MCP 和概览都从相同请求快照取得可用的回答器。设置事务发布新配置及摘要后排空旧组件。工作区检测器与映射存储仍由服务持有，热更新不清空检测缓存。
+
+| 有效密钥 | 索引可读 | HTTP 普通回答 | 普通 MCP | Workspace MCP |
+|---|---|---|---|---|
+| 无 | 任意 | 503 | KB 命中回退 | 映射范围内的 KB 命中或空数组，无代码调用 |
+| 有 | 否 | 503 | KB 命中回退 | 可用 DSH 和代码工具，未映射时不注册 KB 工具 |
+| 有 | 是 | fast / deep / auto | 有答案时只给正文 | 同一请求内使用映射范围和代码工具，返回正文 |
+
+模型失败、弃权或无有效输出时 MCP 仍走原回退协议。清除本地密钥后若有环境变量密钥，按实际有效密钥判断。`src/answer/defaults.ts` 汇集普通回答默认配置、阈值、Prompt 字符上限及工作区固定预算。每份默认配置复制预算，覆盖普通设置不会放宽工作区的 55 秒总预算、单工具 8 秒和总计 12 次调用限制。
+
+### 25.3 DSH 生命周期和证据
+
+- `dsh-answerer.ts` 选择普通与工作区分支。fast 独立运行，deep 和 Workspace 共享按需启动的运行时。`dsh-runtime.ts` 合并并发启动，某位等待者超时不会放弃其他等待者仍需要的启动。全部超时后允许重试，旧结果迟到时释放。已退役的回答器拒绝重新启动。
+- `dsh-session.ts` 每次创建独立会话，按会话 ID 过滤消息并注销监听器。启动、创建 agent、等待回答和等待释放使用同一截止时间。普通 deep 的 DSH 阶段上限 15 秒，初始网关和后置校验仍有各自的预算。迟到的 agent 会被释放，清理若超期则在后台继续。同步代码或第三方调用无法由计时器强制抢占。
+- `dsh-prompt.ts` 组装原有提示词。`dsh-tools.ts` 按实际注册集合屏蔽其他工具，每次请求独立持有 `ToolState`、检索上下文和缓存。搜索和展开沿用同一 `sectionsFor(context)`，精确章节指针约束来源与版本。工作区 KB 工具超时提示模型只给正文。代码引用仍由 DSH 生成，线上不做第二次检查。
+
+### 25.4 实验边界
+
+[离线评测](quality-evaluation.md) 从合成语料构造全新的 v3 数据库和工作区。抽取摘要保留代码标识符、数值和运算符。缺口补搜、上下文排序、引用约束与工作区代码引用核对只在开发评测运行。
+
+[本地检索](retrieval-experiments.md) 仅能通过构造 Gateway 时的内部参数访问。默认装配不传入参数，不创建全文表。实验按来源和源地址派生内存 FTS5 索引，按 URI 失效，同源更新或删除时同步，外部连接变化后重新派生。混合策略与故障回退独立。两者都未达到启用条件，普通服务继续使用远端召回和原章节精排。持久库版本仍为 v3，无新增数据迁移或公共 API。
+
+运行门禁、Windows 安装和未验范围见[本轮验收](deployment-acceptance.md#optimization-validation)。

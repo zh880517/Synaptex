@@ -100,3 +100,46 @@
 §7 中发现的备份列表滞后问题已修复。保存 LLM、清除密钥或保存知识源后，若服务返回 `backupPath`，页面自动重新读取备份列表。读取失败时只在备份区显示错误，保存结果及配置摘要仍有效。
 
 2026-12-22 使用 Node 24.22.3 启动独立测试实例。浏览器从空列表开始，依次修改模型、禁用第二个测试源、重新启用该源、还原模型。每次保存后直接切到「日志 / 诊断」，未点击刷新，列表依次显示 1、2、3、4 条，最终四个下载链接的文件名与接口和磁盘一致。自动化用例同时覆盖未创建备份时跳过读取、读取失败及后续恢复。全量 1632 项，1631 通过，Windows 跳过 POSIX 权限 1 项。§7 的包哈希对应本次修复前的部署记录。
+
+<a id="optimization-validation"></a>
+## 8. O1–O6 本机验收（2026-12-22）
+
+### 环境与门禁
+
+Windows 10.0.19044、Windows PowerShell 5.1、Node 24.24.0、npm 11.20.0、SQLite 3.54.1、Chrome 159.0.8154.59。起点为 `1895744` 及已有的双主题改动。以下相对路径均以本机 `.tmp/tests/` 为根，未纳入 Git。测试数据、浏览器配置、安装、备份和快捷方式使用隔离目录。没有启动现有安装或使用用户的 KB、模型密钥或索引。
+
+| 阶段 | 证据和结论 |
+|---|---|
+| 起点 | `opt-RS99GF/baseline.log` 共 1638 项，1637 通过。首次误将系统 TEMP 也重定向到仓库内，触发仓外路径断言。该用例仅用 spy，没有真实删除。保留原守卫，按 helper 创建测试目录后复跑通过。 |
+| 集成和候选 | `opt-RS99GF/integrated.log` 为 1665/1666，`candidate.log` 为 1673/1674。每次 0 失败，唯一跳过为 Windows 不适用的 POSIX 0600 权限。已执行 `npm run build`、相关测试、`npm test`、`node scripts/cli-probe.mjs --self-test` 和 `npm run release:check`。发布检查的提示为未提交改动和 Unreleased 尚未切版，命令按配置跳过重复构建。 |
+| 打包 | `opt-RS99GF/pack.json` 和 `synaptex-cli-0.2.0.tgz`，227 项、480630 字节，SHA-256 为 `1656eee23c866f4898117ca08934b7ebe5e328086c5af0494cd12af70bfc6349`。逐项比对安装目录与工作区，227 个文件哈希全部相等。旧版测试包沿用 §7 的 0.1.0，哈希与记录一致。版本未变，未发布。 |
+
+### Windows 真实安装和服务
+
+| 项目 | 实测结果 | 本机证据 |
+|---|---|---|
+| D1–D2 | 从 tgz 安装生产依赖到带空格路径。健康检查 200、停服 202、退出码 0，状态脚本核对哈希及开始菜单、桌面、启动目录三种快捷方式的归属。 | `opt-RS99GF/final/{install,status}.log` |
+| D3–D5 | 从安装后的绝对入口启动独立 Node 进程，真实 HTTP、MCP 握手和 tools/list 仅列 `synaptex_answer`。真实 Windows DPAPI 保存合成密钥，密钥单独保存时配置字节不变。未建库时 HTTP 回答 503，未映射工作区调用一次 code_grep，KB 零请求。首次建库后无需重启即可回答。清除密钥后普通 MCP 回退 6 条、未映射工作区回退空数组，重新补密钥后复原。退出码 0，锁释放。 | `installed-R9ZWpM/{service.log,smoke.json}` |
+| 并发与引用 | 安装包内真实 DSH 和 rg 执行代码查询。普通 deep 与未映射 Workspace 并发，分别得到 `Alpha one` 和 `LocalValue = 73 (example.txt:1)`。各自只用 1 个工具，搜索和代码读取互不串用。两源同 URI 下共 2 篇 6 节，单凭重名标题返回 409，4 个精确指针逐一核对。 | 同上。模型与 KB 由回环服务模拟。 |
+| D6 | 实际运行旧服务后更新。更新脚本按 PID 和入口校验归属，旧进程退出 0。升级至 0.2.0 后库为 v3，保留 1 条检索日志和 1 条反馈，生成迁移前副本。首次由 Node 启动 5.1 时继承了 PowerShell 7 的模块路径，找不到 Get-FileHash，未切换安装。让 5.1 子进程重建自己的模块路径后复跑通过，CI 启动器已处理该差异。 | `opt-RS99GF/upgrade/{install-old.log,old.log,update.log,migration.json}` |
+| D7 | 在独立 v2 副本注入无效端口 -1，尝试换入旧版。新包预检成功，替换后健康检查按预期失败，更新返回 1，自动恢复 0.2.0。安装标记、配置和数据库 SHA-256 均与故障前相等，三种快捷方式仍归本安装。 | `opt-RS99GF/final/{fault.log,before.txt,after.txt,status-restored.log}` |
+| D8–D9 | 默认卸载保留迁移后的配置和数据库，哈希不变。显式清理移除独立故障实例指定的数据。两次均移除对应的安装和三种快捷方式。更新备份及失败现场按约定保留。 | `opt-RS99GF/upgrade/{keep.log,data-hash.txt}`、`opt-RS99GF/final/purge.log` |
+| 托盘函数 | 直接加载安装后的托盘脚本，两次启动子进程分别监听 127.0.0.1 和 ::1。核对入口绝对路径、PID、健康 200、停服 202 和锁释放。 | `opt-RS99GF/tray.log` |
+| 真实 CodeGraph | 在独立合成工作区手动准备索引，核对 status 的项目根。1.6.7 两次 status，修改文件后 sync，query 和 node 均退出 0。找到新符号 parcelApproval，读回 sample.ts 第 3 行及调用关系。服务不自动初始化。 | `opt-RS99GF/codegraph-mFcnPw/report.json` |
+
+### 浏览器与模拟范围
+
+从最终安装目录加载 `startService` 和全部静态文件，独立浏览器配置访问真实回环 HTTP 服务。Playwright 五组全部通过，证据为 `console-evidence-sScymo/report.json` 和 14 张 PNG。覆盖连接成功及失败后的草稿、两表单正反顺序保存、跨页 409、四次备份、首次建库、重建中刷新、映射校验与保存、局部日志失败和恢复、直达分区、Esc、存储受限。1280、768、390、320 像素宽度均检查两种主题、七个分区和非全屏弹框。核对长路径、长日志、错误、检索结果、方向键和跨标签同步。主题切换期间无写请求。仅替换为 `8d8dde2` 的旧控制台脚本时，连接测试后草稿 URL 复原，见 `console-evidence-MDmqPy/failure.png`。
+
+浏览器组使用回环 KB、模型连接替身和内存密钥存储，日志故障单次注入 503。服务进程组使用真实内嵌 DSH 和 DPAPI，OpenAI 流式输出与两个 OpenViking 端点均为合成响应。现场发现的短时暂存目录移动被拒已用 Windows 文件锁回归，安装和更新现在只对特定错误做有限重试。修复了重建刷新后的分区、关闭弹框后刷新、工作区重复读取与窄屏排版问题。DSH 补测共享启动超时、迟到句柄、已退役实例及清理阻塞。
+
+### 质量复跑和限制
+
+最终 [O1/O5](quality-evaluation.md) 三轮报告为 `quality-report-JY2E4T`。600 次对照和 1440 次候选的常规请求无禁止来源或故障。合成 auto 多跳从 55% 到补搜 62.5% 或排序 67.5%，误答均为 35%。[O4](retrieval-experiments.md) 复跑为 `retrieval-fts-945Q5w`、`retrieval-comparison-C7FivD`。远端、本地、混合 R@5 依次为 87.5%、100%、93.75%，检索 p95 为 0.773、2.118、1.632 ms。两种本地方案误答均为 40%。没有开启实验默认值。
+
+未验证真实双 KB 分页、真实模型效果与成本、真实 DSH 宿主插件激活、托盘桌面图标与菜单、开机自启、强制停服、全新 Windows 机器及 Linux/macOS 部署。工作区引用仍只在离线评测中核对。
+
+### CI 分列
+
+- Windows 本机按新增任务执行 Node 24 定向测试 55/55，并以 `node scripts/browser/windows.mjs` 独立重打包、安装、启停和执行浏览器五组回归，退出 0。见 `opt-RS99GF/windows.log`、`opt-RS99GF/windows-ci.log`、`installed-bazWwD/smoke.json`、`console-evidence-PDaeag/report.json`。开发机 Node 26.13.1 复跑编译后的全量用例为 1673/1674，同一项平台跳过，见 `opt-RS99GF/dev26.log`。
+- Linux 任务保留已有全量测试及安装冒烟，本机没有将 Windows 运行算作 Linux 通过。以上记录截止推送前，GitHub Actions 两个平台的远端运行以对应提交的检查结果为准。

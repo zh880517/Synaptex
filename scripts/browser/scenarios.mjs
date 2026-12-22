@@ -1,0 +1,339 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { startOpenVikingMock } from '../../dist/tests/helpers/openviking-mock.js';
+import { makeTempDir, WORKSPACE_ROOT } from '../../dist/tests/helpers/tmp.js';
+
+// 用闸门控制耗时，不猜浏览器加载期间是否仍在重建。
+async function backends() {
+  const hold = Promise.withResolvers();
+  const source = await startOpenVikingMock({ docs: [{
+    uri: 'viking://kb/' + 'long-path-'.repeat(16) + 'guide.md',
+    content: '## Shared\nAlpha one\n## Shared\nBravo two',
+  }] });
+  const proxy = createServer(async (req, res) => {
+    if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'draft-model' }] }));
+    if (req.url === '/bad/models') {
+      res.statusCode = 401;
+      return res.end();
+    }
+    if (req.url.startsWith('/api/v1/content/read?')) await hold.promise;
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const reply = await fetch(source.url + req.url, {
+      method: req.method, body: chunks.length ? Buffer.concat(chunks) : undefined,
+    });
+    res.writeHead(reply.status, { 'content-type': 'application/json' });
+    res.end(await reply.text());
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  return {
+    base: 'http://127.0.0.1:' + proxy.address().port,
+    release: hold.resolve,
+    async close() {
+      hold.resolve();
+      await new Promise(resolve => proxy.close(resolve));
+      await source.close();
+    },
+  };
+}
+
+async function ready(page) {
+  await page.locator('#llm-save:enabled').waitFor({ state: 'attached' });
+  assert.notEqual(await page.inputValue('#llm-model'), '');
+}
+
+async function save(page, form, status = 200) {
+  const response = page.waitForResponse(r => r.request().method() === 'PUT'
+    && new URL(r.url()).pathname === '/api/settings/' + form);
+  await page.click('#' + form + '-save');
+  assert.equal((await response).status(), status, form);
+  await ready(page);
+}
+
+async function testDraft(page, base, ok) {
+  const url = base + (ok ? '/v1' : '/bad');
+  await page.fill('#llm-base-url', url);
+  await page.fill('#llm-model', 'draft-model');
+  await page.fill('#llm-answer-topk', '9');
+  await page.fill('#llm-api-key', 'synthetic-only');
+  await page.click('#llm-test');
+  await ready(page);
+  assert.match(await page.textContent('#llm-last-test'), ok ? /成功/ : /失败/);
+  assert.equal(await page.inputValue('#llm-api-key'), '');
+  assert.equal(await page.inputValue('#llm-base-url'), url);
+  assert.equal(await page.inputValue('#llm-model'), 'draft-model');
+  assert.equal(await page.inputValue('#llm-answer-topk'), '9');
+}
+
+async function verifyForms({ page, peer, url, base }) {
+  await page.bringToFront();
+  await page.goto(url + '/settings#llm');
+  await ready(page);
+  await page.click('#llm-form summary');
+  await testDraft(page, base, false);
+  await testDraft(page, base, true);
+  await peer.goto(url + '/settings#llm');
+  await ready(peer);
+  await peer.fill('#llm-model', 'stale');
+  await page.click('#tab-sources');
+  await page.fill('#source-project', 'draft-project');
+  await page.click('#tab-llm');
+  await save(page, 'llm');
+  await peer.bringToFront();
+  await save(peer, 'llm', 409);
+  assert.match(await peer.textContent('#flash-dialog'), /其它页面或进程修改/);
+  await peer.click('#flash-dialog button');
+  await ready(peer);
+  assert.equal(await peer.inputValue('#llm-model'), 'draft-model');
+  await page.bringToFront();
+  await page.click('#tab-sources');
+  assert.equal(await page.inputValue('#source-project'), 'draft-project');
+  await save(page, 'sources');
+  await page.click('#tab-llm');
+  await page.fill('#llm-model', 'second-model');
+  await page.click('#tab-sources');
+  await page.fill('#source-project', 'second-project');
+  await save(page, 'sources');
+  await page.click('#tab-llm');
+  assert.equal(await page.inputValue('#llm-model'), 'second-model');
+  await save(page, 'llm');
+  await page.click('#tab-logs');
+  assert.equal(await page.locator('#logs-backup-rows a').count(), 4);
+}
+
+async function verifyRebuild({ page, release, service }) {
+  await page.click('#tab-sources');
+  await page.click('#sources-rebuild');
+  await page.locator('#rebuild-kv').getByText(/running/).waitFor();
+  await page.reload();
+  await ready(page);
+  await page.locator('#rebuild-kv').getByText(/running/).waitFor();
+  assert.equal(await page.isDisabled('#sources-rebuild'), true);
+  release();
+  await page.locator('#rebuild-kv').getByText(/succeeded/).waitFor();
+  await page.locator('#rebuild-history-rows tr').first().waitFor();
+  assert.equal(await page.isEnabled('#sources-rebuild'), true);
+  assert.equal(await page.locator('#rebuild-history-rows tr').count(), 1);
+  const index = await fetch(service.url + '/api/index/status').then(r => r.json());
+  assert.deepEqual(index, { built: true, documents: 1, sections: 2 });
+}
+
+async function theme(page, name) {
+  await page.locator('html[data-theme="' + name + '"]').waitFor();
+  const expected = name === 'light' ? 'rgb(250, 250, 250)' : 'rgb(18, 18, 18)';
+  assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor), expected);
+}
+
+async function switchTo(page, name) {
+  await page.click('input[name="syn-theme"][value="' + name + '"] + span');
+  await theme(page, name);
+}
+
+async function checkPanel(page, tab) {
+  const overflow = await page.locator('#settings-dialog').evaluate(dialog => {
+    const areas = [
+      document.documentElement, dialog, dialog.querySelector('.syn-panels'),
+      dialog.querySelector('[data-tabpanel]:not([hidden])'),
+      ...dialog.querySelectorAll('.syn-log-list, .syn-log-tail'),
+    ];
+    return areas.filter(el => el.scrollWidth > el.clientWidth + 1)
+      .map(el => [el.id || el.className, el.scrollWidth, el.clientWidth]);
+  });
+  assert.deepEqual(overflow, [], tab + ' 可视区域不应横向滚动');
+}
+
+async function verifyThemes({ page, peer, url, shot, writes }) {
+  await page.click('#settings-close');
+  await page.click('nav [data-app-view="search"]');
+  await page.fill('#service-search-query', 'Shared');
+  await page.click('#service-search-submit');
+  await page.getByText('Bravo two').waitFor();
+  await peer.bringToFront();
+  await peer.goto(url);
+  await peer.fill('#query', 'Shared');
+  await peer.click('#submit');
+  await peer.getByText('Bravo two').waitFor();
+  const link = await peer.locator('.result').filter({ hasText: 'Bravo two' }).locator('a').getAttribute('href');
+  const section = await fetch(url + link).then(r => r.json());
+  assert.equal(section.text, 'Bravo two');
+  await page.bringToFront();
+  const before = writes.length;
+  await page.click('#settings-open');
+  assert.equal(new URL(page.url()).hash, '#sources');
+  await page.click('#tab-llm');
+  await page.fill('#llm-model', 'theme-draft');
+  await theme(page, 'dark');
+  await switchTo(page, 'light');
+  await theme(peer, 'light');
+  await page.keyboard.press('ArrowRight');
+  await theme(page, 'dark');
+  await theme(peer, 'dark');
+  assert.equal(await page.inputValue('#llm-model'), 'theme-draft');
+  assert.equal(await page.isVisible('#llm'), true);
+  for (const width of [1280, 768, 390, 320]) {
+    const size = { width, height: width >= 768 ? 900 : 740 };
+    await page.setViewportSize(size);
+    await peer.setViewportSize(size);
+    for (const name of ['light', 'dark']) {
+      await switchTo(page, name);
+      await theme(peer, name);
+      for (const tab of ['status', 'llm', 'sources', 'workspaces', 'memory', 'mcp', 'logs']) {
+        await page.click('#tab-' + tab);
+        assert.equal(await page.isVisible('#' + tab), true);
+        const fits = await page.locator('#settings-dialog').evaluate(dialog => {
+          const rect = dialog.getBoundingClientRect();
+          return rect.x > 0 && rect.y > 0 && rect.right < innerWidth && rect.bottom < innerHeight
+            && dialog.scrollWidth <= dialog.clientWidth && dialog.scrollHeight <= dialog.clientHeight;
+        });
+        assert.ok(fits, name + '/' + width + '/' + tab);
+        await checkPanel(page, name + '/' + width + '/' + tab);
+        if (tab === 'sources') {
+          await page.check('#sources-mode-multi');
+          await checkPanel(page, name + '/' + width + '/multi');
+          await page.check('#sources-mode-single');
+        }
+      }
+      assert.equal(await peer.isVisible('text=Bravo two'), true);
+      assert.ok(await peer.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (width === 1280 || width === 320) {
+        const log = page.locator('.syn-log-text').filter({ hasText: 'long-log-' });
+        await log.evaluate(el => el.scrollIntoView({ block: 'center' }));
+        assert.ok(await log.isVisible());
+        await shot(page, name + '-' + width + '-logs');
+        await peer.bringToFront();
+        await shot(peer, name + '-' + width + '-search');
+        await page.bringToFront();
+      }
+    }
+  }
+  await page.keyboard.press('Escape');
+  await page.locator('#settings-dialog').waitFor({ state: 'hidden' });
+  assert.equal(new URL(page.url()).hash, '#search');
+  assert.equal(await page.isVisible('text=Bravo two'), true);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await ready(page);
+  await theme(page, 'dark');
+  assert.equal(writes.length, before, '主题与导航不能触发写操作');
+}
+
+async function verifyWorkspaceAndLogs({ page, dataDir, shot }) {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.click('#settings-open');
+  await page.click('#tab-workspaces');
+  await page.click('#workspaces-add');
+  const workspace = path.join(dataDir, 'project-long-name-'.repeat(8));
+  await page.fill('.syn-workspace-path', 'relative');
+  await save(page, 'workspaces', 400);
+  assert.equal(await page.getAttribute('.syn-workspace-path', 'aria-invalid'), 'true');
+  await page.fill('.syn-workspace-path', workspace);
+  await save(page, 'workspaces');
+  await page.click('#workspaces-refresh');
+  await ready(page);
+  assert.equal(await page.inputValue('.syn-workspace-path'), workspace);
+  assert.equal(await page.locator('.syn-workspace-preview').textContent(), workspace);
+  assert.equal(await page.inputValue('#workspaces-rows select'), 'default');
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: width === 320 ? 740 : 900 });
+    for (const name of ['light', 'dark']) {
+      await switchTo(page, name);
+      await checkPanel(page, name + '/' + width + '/workspace');
+      await shot(page, name + '-' + width + '-workspace');
+    }
+  }
+  await page.click('#tab-logs');
+  await page.route('**/api/logs?*', route => route.fulfill({ status: 503,
+    json: { error: { message: '模拟日志源暂时不可用' } } }), { times: 1 });
+  await page.click('#logs-refresh');
+  await ready(page);
+  assert.match(await page.textContent('#logs-error'), /模拟日志源暂时不可用/);
+  assert.equal(await page.isVisible('#logs-empty'), false);
+  assert.equal(await page.locator('#logs-backup-rows a').count(), 4);
+  for (const name of ['light', 'dark']) {
+    await switchTo(page, name);
+    await page.locator('#logs-error').scrollIntoViewIfNeeded();
+    await shot(page, name + '-error');
+  }
+  await page.click('#logs-refresh');
+  await ready(page);
+  assert.equal(await page.isVisible('#logs-error'), false);
+  assert.match(await page.textContent('#logs-lines'), /long-log/);
+  assert.equal(await page.locator('#logs-file-rows button:enabled').count(), 0);
+}
+
+async function verifyStorageAndDirectLink({ context, url }) {
+  const page = await context.newPage();
+  const requests = [];
+  page.on('request', r => requests.push(new URL(r.url()).pathname));
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } });
+  });
+  await page.goto(url + '/settings#workspaces');
+  await ready(page);
+  assert.equal(await page.isVisible('.syn-workspace-path'), true);
+  await theme(page, 'dark');
+  await switchTo(page, 'light');
+  assert.equal(requests.filter(p => p === '/api/settings/workspaces').length, 1);
+  assert.equal(requests.filter(p => p === '/api/settings/sources').length, 1);
+  await page.close();
+}
+
+export async function exercise({ context, output, packageDir, sandbox }) {
+  const dist = file => import(pathToFileURL(path.join(packageDir, 'dist/src', file)));
+  const { defaultConfig } = await dist('config.js');
+  const { startService } = await dist('service/index.js');
+  const { createMemorySecretStore } = await dist('settings/llm-secret-store.js');
+  const dataDir = makeTempDir('data-', sandbox);
+  context.setDefaultTimeout(12_000);
+  const errors = [];
+  const writes = [];
+  context.on('page', p => {
+    p.on('dialog', d => d.accept());
+    p.on('pageerror', err => errors.push(err.message));
+    p.on('request', r => { if (r.method() !== 'GET') writes.push(r.method() + ' ' + new URL(r.url()).pathname); });
+  });
+  const page = await context.newPage();
+  const peer = await context.newPage();
+  const shot = (p, name) => p.screenshot({ path: path.join(output, name + '.png') });
+  const { base, close, release } = await backends();
+  let service;
+  try {
+    const config = defaultConfig();
+    config.openviking = { baseUrl: base, kbUri: 'viking://kb', project: 'initial-project' };
+    Object.assign(config.llm, { baseUrl: base + '/initial', apiKeyEnv: 'SYNAPTEX_BROWSER_TEST_KEY' });
+    writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(config));
+    service = await startService({ dataDir, port: 0, host: '127.0.0.1',
+      secretStore: createMemorySecretStore(), openvikingMemory: { home: dataDir, env: {} }, log: null });
+    const { url } = service;
+    service.logs.error('long-log-' + 'x'.repeat(290));
+    if (process.env.SYNAPTEX_TEST_PRE_F3 === '1') {
+      const body = execFileSync('git', ['show', '8d8dde2:web/console.js'], { cwd: WORKSPACE_ROOT });
+      await page.route('**/console.js', route => route.fulfill({ contentType: 'text/javascript', body }), { times: 1 });
+    }
+    const args = { page, peer, base, url, service, release, dataDir, shot, writes, context };
+    const passed = [];
+    for (const scenario of [verifyForms, verifyRebuild, verifyThemes, verifyWorkspaceAndLogs, verifyStorageAndDirectLink]) {
+      await scenario(args);
+      assert.deepEqual(errors, []);
+      passed.push(scenario.name);
+      console.log('PASS', scenario.name);
+    }
+    assert.equal(writes.filter(r => r === 'POST /api/index/rebuild').length, 1);
+    assert.equal(writes.filter(r => r === 'PUT /api/settings/workspaces').length, 2);
+    return { passed, writes };
+  } catch (err) {
+    await shot(page, 'failure');
+    console.error({ errors, writes });
+    throw err;
+  } finally {
+    release();
+    await service?.close();
+    await close();
+  }
+}

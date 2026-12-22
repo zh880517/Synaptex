@@ -2,7 +2,7 @@
 
 本地知识检索网关：把知识库（当前为 OpenViking resources）转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
-> **目标形态（M2）**：常驻 Windows 托盘服务 + Web 控制台（服务台 / 检索页；会话在服务台内、MCP 接入在“状态与设置”弹框内；服务台含 **LLM 设置**：HTTP 接口、模型、默认思考强度、密钥，以及 **OpenViking 源配置**：单源兼容/多源、启停、测试连接、按 source 重建索引）+ HTTP `/mcp`，**不提供用户 CLI**；HTTP/MCP/控制台与内嵌 DSH 跑在**同一个 Node 进程**，DSH 经进程内接口调用、不启独立进程。设计见 [web-console-design.md](docs/web-console-design.md)。
+> **使用入口**　从 Windows 托盘打开服务台 `/settings`，也可以直接使用检索页 `/` 或 HTTP `/mcp`。服务台的「状态与设置」弹框可配置 LLM、知识源、工作区和 MCP 接入。HTTP、Web、MCP 与内嵌 DSH 共用一个 Node 进程，无用户 CLI。
 >
 > **T7 已落地（2026-12-08）**：包内**无用户 bin**；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`。旧命令只剩**内部维护**形态（`node dist/src/cli.js <cmd>`，见文末「内部维护命令」），不得写进安装/升级/发布说明。
 >
@@ -13,6 +13,8 @@
 > **0.2.0 本地部署/更新（2026-12-21）**：包内开始携带 `tray-host/` 与 `deploy/`；新增 Windows 部署/更新/卸载/状态脚本（[deploy/README.md](deploy/README.md)）。修复 `POST /api/shutdown` 的退出码（原为 Node 顶层 await 未决 13，现为 0）；`npm test` 改为显式测试文件 glob，Node 24.9+ 与 Node 26 可运行。本地部署验收记录见 [docs/deployment-acceptance.md](docs/deployment-acceptance.md)。
 
 ## 文档
+
+* [优化进展](docs/optimization-plan.md)、[问答评测](docs/quality-evaluation.md)、[检索实验](docs/retrieval-experiments.md)和[部署验收](docs/deployment-acceptance.md)。当前默认仍由 OpenViking 召回，混合检索、本地故障回退和多跳候选仅供开发对照。
 
 * [架构说明](docs/architecture.md)：组件、数据模型、索引/检索/答案流程图、接口与限制。
 * [后续开发计划](docs/development-plan.md)：M1 答案质量、多 KB/范围、记忆工具联邦、发布；M2 常驻桌面服务与 Web 控制台（设计）。
@@ -148,6 +150,12 @@ node dist/src/cli.js answer 技能施法主链路 --mode fast  # 答案与 citat
 CI（`.github/workflows/ci.yml`，Node 24.x）覆盖 `npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/server/main.js` 存在、无 `.bin/synaptex`、启动后 `/health` 200、SIGTERM 优雅退出 0、端口释放）。CI **不跑**需要 live OpenViking/KB 的任何命令，也不跑 Windows 部署脚本；真实 KB/部署验收属发布前人工门禁。**已在本地 Node 24.24.0 + Windows PowerShell 5.1 实跑** `npm test`、`release.mjs --check`、`deploy/install.ps1`、`deploy/update.ps1`（成功与失败回滚）、`uninstall.ps1`（证据见 [部署验收记录](docs/deployment-acceptance.md)）；当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、真实 LLM/OpenViking 与托盘桌面交互待人工（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 配置
+
+### 在服务台切换主题和保存设置
+
+在 `/settings` 打开右上角「状态与设置」。非全屏弹框顶部的 **Light / Dark** 适用于七个分区。点击或用方向键切换，当前分区、未保存的输入和检索结果都会保留。按 Esc 关闭。首次跟随系统，手动选择后同一浏览器、同一地址及端口的已打开页面会同步。浏览器只保存 `synaptex.theme` 的配色值，禁用存储时可在本页切换。主题无需保存或重启服务。
+
+测试 LLM 连接后，页面会清空密钥输入，其他参数仍保留。要保存新密钥请重新填写。同页可交替保存 LLM 和知识源。其他页面抢先修改配置时，先核对自己的草稿再刷新并重新提交。普通回答需要密钥和索引，首次成功建库后即可使用。工作区路径映射单独保存。
 
 `config.json` 关键默认值（完整说明见架构文档）：
 
@@ -428,6 +436,18 @@ Phase 2 · P4 新增（日志与备份导出，2026-12-09）：
 ```powershell
 npm test   # tsc + node --test "dist/tests/**/*.test.js"（Node 24.9+ / Node 26 均验证）
 ```
+
+开发复测先完成构建。以下入口不随发布包分发，生成的报告留在仓库 `.tmp/tests/`。
+
+```powershell
+node scripts/quality.mjs                       # O1 / O5，合成标注、故障和候选对照
+node dist/tests/retrieval-fts-benchmark.js     # O4，SQLite FTS5 分词和开销
+node dist/tests/retrieval-experiment.js        # O4，远端、本地、混合和断网
+node scripts/browser/run.mjs                  # O2 / O6，使用本机 Chrome 或 Edge
+node scripts/browser/windows.mjs              # Windows 安装包、服务、DPAPI、MCP 和浏览器
+```
+
+浏览器脚本独立安装锁定的 Playwright Core，可用 `SYNAPTEX_TEST_BROWSER` 指定 Chromium 可执行文件。Windows 安装回归需要 Node 24 和 PowerShell 5.1。安装依赖需要 npm registry，KB 和模型请求只使用回环替身。
 
 `dsh-check`（内部命令 `node dist/src/cli.js dsh-check`）需要 Node 24 + DSH 依赖，作为手动冒烟，不进 `npm test`。
 

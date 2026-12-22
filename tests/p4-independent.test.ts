@@ -34,7 +34,8 @@ import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
 import { startService } from '../src/service/index.js';
 import type { ServiceHandle, StartServiceOptions } from '../src/service/index.js';
 import type { AppConfig, GatewayRunner, SearchResponse } from '../src/types.js';
-import { WORKSPACE_ROOT, cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { readWeb } from './helpers/web.js';
 
 const tempDirs: string[] = [];
 
@@ -151,10 +152,6 @@ const POST_REBUILD_KEYS = [
 // ---------------------------------------------------------------------------
 // 页面：从 `web/console.js` 逐字抽取函数 → 在 vm 里真跑（可注入极小桩）
 // ---------------------------------------------------------------------------
-
-function readWeb(name: string): string {
-  return readFileSync(path.join(WORKSPACE_ROOT, 'web', name), 'utf8');
-}
 
 /** 抽出函数原文（含 `async` 前缀）；抽不出直接失败（避免静态锁退化成「文本还在就算过」）。 */
 function extractFunction(js: string, name: string): string {

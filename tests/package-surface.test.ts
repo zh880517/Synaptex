@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, cpSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
 import { WORKSPACE_ROOT, cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 
@@ -17,6 +18,17 @@ const PACKAGE_PATH = path.join(WORKSPACE_ROOT, 'package.json');
 const README_PATH = path.join(WORKSPACE_ROOT, 'README.md');
 const AGENTS_PATH = path.join(WORKSPACE_ROOT, 'AGENTS.md');
 const CLI_PATH = path.join(WORKSPACE_ROOT, 'dist', 'src', 'cli.js');
+
+it('release 清单逐一要求两个页面和全部 Web 依赖，不能由同名 .map 代替', async () => {
+  const script = pathToFileURL(path.join(WORKSPACE_ROOT, 'scripts/release.mjs'));
+  const { evaluatePackManifest } = await import(script.href);
+  const assets = readdirSync(path.join(WORKSPACE_ROOT, 'web')).filter(name => /\.(js|html|svg|css)$/.test(name));
+  const files = assets.map(name => ({ path: 'web/' + name }));
+  for (const asset of files) {
+    const broken = files.map(file => file === asset ? { path: file.path + '.map' } : file);
+    assert.deepEqual(evaluatePackManifest({ files: broken }).missing.filter((name: string) => name.startsWith('web/')), [asset.path]);
+  }
+});
 
 it('release check fails when main.js is missing even if main.js.map is present', () => {
   const dir = makeTempDir('release-missing-entry-');

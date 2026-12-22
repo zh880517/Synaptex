@@ -4,6 +4,8 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Synaptex 管理</title>
+<link rel="icon" href="/mark.svg" />
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/console.css" />
 </head>
 <body data-page="settings">
@@ -11,18 +13,18 @@
   <header class="syn-topbar">
     <div class="syn-topbar-left">
       <a class="syn-topbar-brand" href="/settings" aria-label="Synaptex 服务台">
-        <span class="syn-topbar-logo" aria-hidden="true">S</span>
+        <span class="syn-topbar-logo" aria-hidden="true"></span>
         <span class="syn-topbar-brand-text">
           <span class="syn-brand">Synaptex</span>
           <span class="syn-topbar-sub">本地知识检索网关</span>
         </span>
       </a>
-      <button type="button" id="app-sidebar-toggle" class="syn-topbar-icon" aria-expanded="true" aria-controls="app-sidebar" aria-label="收起导航" title="收起导航">▤</button>
+      <button type="button" id="app-sidebar-toggle" class="syn-topbar-icon" aria-expanded="true" aria-controls="app-sidebar" aria-label="收起导航" title="收起导航"><svg aria-hidden="true"><use href="/icons.svg#sidebar"/></svg></button>
     </div>
     <div class="syn-topbar-right">
-      <button type="button" id="app-search-jump" class="syn-topbar-icon" aria-expanded="false" aria-controls="app-command" aria-label="搜索功能" title="搜索功能">⌕</button>
-      <button type="button" id="app-status" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="状态" title="状态">◔</button>
-      <button type="button" id="settings-open" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-expanded="false" aria-label="设置" title="设置">⚙</button>
+      <button type="button" id="app-search-jump" class="syn-topbar-icon" aria-expanded="false" aria-controls="app-command" aria-label="搜索功能" title="搜索功能"><svg aria-hidden="true"><use href="/icons.svg#search"/></svg></button>
+      <button type="button" id="app-status" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="状态" title="状态"><svg aria-hidden="true"><use href="/icons.svg#pulse"/></svg></button>
+      <button type="button" id="settings-open" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-expanded="false" aria-label="设置" title="设置"><svg aria-hidden="true"><use href="/icons.svg#settings"/></svg><span>设置</span></button>
       <div id="app-command" class="syn-command" hidden>
         <label class="syn-visually-hidden" for="app-command-input">搜索功能</label>
         <input id="app-command-input" type="search" placeholder="搜索功能或设置…" autocomplete="off" />
@@ -35,13 +37,13 @@
     <p class="syn-sidebar-title">服务</p>
     <nav class="syn-app-nav" aria-label="服务入口">
       <a class="syn-app-nav-item" href="#overview" data-app-view="overview" aria-current="true" aria-label="概览" title="概览">
-        <span class="syn-app-nav-icon" aria-hidden="true">▦</span><span class="syn-app-nav-label">概览</span>
+        <svg class="syn-app-nav-icon" aria-hidden="true"><use href="/icons.svg#grid"/></svg><span class="syn-app-nav-label">概览</span>
       </a>
       <a class="syn-app-nav-item" href="#search" data-app-view="search" aria-label="检索" title="检索">
-        <span class="syn-app-nav-icon" aria-hidden="true">⌕</span><span class="syn-app-nav-label">检索</span>
+        <svg class="syn-app-nav-icon" aria-hidden="true"><use href="/icons.svg#search"/></svg><span class="syn-app-nav-label">检索</span>
       </a>
       <a class="syn-app-nav-item" href="#sessions" data-app-view="sessions" aria-label="会话" title="会话">
-        <span class="syn-app-nav-icon" aria-hidden="true">◷</span><span class="syn-app-nav-label">会话</span>
+        <svg class="syn-app-nav-icon" aria-hidden="true"><use href="/icons.svg#clock"/></svg><span class="syn-app-nav-label">会话</span>
       </a>
     </nav>
 
@@ -53,31 +55,31 @@
 
     <div id="overview" class="syn-view" data-app-view-panel="overview" role="region" aria-labelledby="overview-title">
       <div class="syn-view-head">
-        <h2 id="overview-title">服务入口</h2>
-        <p class="syn-hint">Synaptex 在本机提供检索与会话两类服务；MCP 接入已收进顶部栏的“状态与设置”弹框。</p>
+        <h2 id="overview-title">服务概览</h2>
+        <p class="syn-hint">在本机检索知识库，管理服务与模型连接。</p>
       </div>
 
       <div class="syn-service-grid">
         <a class="syn-service-card" href="#search" data-app-view="search">
-          <span class="syn-service-icon" aria-hidden="true">⌕</span>
+          <span class="syn-service-icon" aria-hidden="true"><svg><use href="/icons.svg#search"/></svg></span>
           <h3>检索</h3>
-          <p>按章节检索知识库，返回 section 指针与摘录。</p>
+          <p>查找相关章节，查看摘录与原文。</p>
           <span class="syn-service-link">快速检索 →</span>
         </a>
         <a class="syn-service-card" href="#sessions" data-app-view="sessions">
-          <span class="syn-service-icon" aria-hidden="true">◷</span>
+          <span class="syn-service-icon" aria-hidden="true"><svg><use href="/icons.svg#clock"/></svg></span>
           <h3>会话</h3>
-          <p>查看检索与答案请求记录（当前为占位视图）。</p>
-          <span class="syn-service-link">查看会话 →</span>
+          <p>会话记录功能尚未开放。</p>
+          <span class="syn-service-link">了解详情 →</span>
         </a>
       </div>
 
       <div class="syn-panel syn-panel-plain">
-        <h2>状态与设置</h2>
-        <p class="syn-hint">
-          服务状态、LLM、OpenViking 源、工作区、记忆查询、日志与诊断、MCP 接入都在顶部栏的“状态 / 设置”弹框里；
-          保存即热应用，关闭弹框不会丢失已加载的数据。
-        </p>
+        <div>
+          <h2>状态与设置</h2>
+          <p class="syn-hint">切换亮暗主题，配置模型、知识源、工作区和 MCP 接入。</p>
+        </div>
+        <button type="button" id="overview-settings" class="syn-btn syn-btn-ghost" aria-haspopup="dialog" aria-controls="settings-dialog">打开设置</button>
       </div>
     </div>
 
@@ -109,7 +111,11 @@
       <div class="syn-settings-dialog-head">
         <div>
           <h2 id="settings-dialog-title">状态与设置</h2>
-          <p class="syn-hint">配置保存后热应用；关闭弹框不会丢失已加载的状态。</p>
+          <p class="syn-hint">主题即时生效，服务配置需保存后应用。</p>
+        </div>
+        <div class="syn-theme-switch" role="radiogroup" aria-label="页面主题">
+          <label><input class="syn-visually-hidden" type="radio" name="syn-theme" value="light" /><span><svg aria-hidden="true"><use href="/icons.svg#sun"/></svg>Light</span></label>
+          <label><input class="syn-visually-hidden" type="radio" name="syn-theme" value="dark" /><span><svg aria-hidden="true"><use href="/icons.svg#moon"/></svg>Dark</span></label>
         </div>
         <button type="button" id="settings-close" class="syn-btn syn-btn-ghost">关闭</button>
       </div>
@@ -484,6 +490,6 @@ serverName: synaptex</pre>
     </dialog>
   </div>
 </main>
-<script src="/console.js" defer></script>
+<script type="module" src="/console.js"></script>
 </body>
 </html>
