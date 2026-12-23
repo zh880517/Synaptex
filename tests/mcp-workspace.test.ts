@@ -524,10 +524,10 @@ describe('T7 HTTP /mcp 与工厂一致 + 接入/工具表同步', () => {
     }
   });
 
-  it('/api/integration/agents tools=[synaptex_answer]、提示词无 search/expand；设置页工具表只剩 synaptex_answer', () => {
+  it('项目接入 tools=[synaptex_answer]、提示词无 search/expand；设置页工具表只剩 synaptex_answer', () => {
     const home = makeTempDir('mcp-ws-home-');
     try {
-      const view = buildMcpIntegrationView({ mcpUrl: 'http://127.0.0.1:4318/mcp', home });
+      const view = buildMcpIntegrationView('http://127.0.0.1:4318/mcp/project', home);
       assert.deepEqual(view.server.tools, ['synaptex_answer']);
       assert.match(view.manual.prompt, /synaptex_answer/);
       assert.match(view.manual.prompt, /workspace/);

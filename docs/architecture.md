@@ -3,7 +3,7 @@
 > 2026-12-22 已完成 F1–F5 和 O1–O6。[§25](#optimization-architecture) 记录当前模块、预算、评测和实验边界，覆盖下文历史章节中的旧文件位置、存储限制及评测状态。MCP 契约见 §24。本轮未发布 npm 包。
 > 对应代码：`src/`、`profiles/synaptex/`、`web/index.html`
 > 后续计划：见 [development-plan.md](development-plan.md)
-> 目标产品形态（M2，设计定稿）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)，开发任务见 [m2-implementation-plan.md](m2-implementation-plan.md)。**现状（T1–T8 已交付，T9 收口中）**：产品入口只有托盘 / Web 控制台 / `POST /mcp`；包内无 `bin`，`node dist/src/cli.js` 仅内部维护命令（§3.1/§19）。
+> 目标产品形态（M2，设计定稿）：常驻托盘服务 + Web 控制台 + HTTP MCP，无用户 CLI；见 [web-console-design.md](web-console-design.md)，开发任务见 [m2-implementation-plan.md](m2-implementation-plan.md)。**现状（T1–T8 已交付，T9 收口中）**：产品入口只有托盘 / Web 控制台 / `POST /mcp/<工作区ID>`；包内无 `bin`，`node dist/src/cli.js` 仅内部维护命令（§3.1/§19）。
 
 ## 1. 定位与边界
 
@@ -71,7 +71,7 @@ flowchart LR
 
 ## 3. 运行形态
 
-> 目标形态（M2）：Windows 常驻托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ HTTP `/mcp`，**不提供面向用户的 CLI**；详见 [web-console-design.md](web-console-design.md)。现状：**T1–T8 已交付**——T5 Web 控制台与 HTTP API、T6 `/mcp`、T7 用户面退出（包内无 `bin`、无用户 CLI）、T8 Windows 原生托盘宿主（§20）；T9 收口进行中，**Phase 1 验收记录见 [m2-phase1-acceptance.md](m2-phase1-acceptance.md)**（六行矩阵证据 + M1–M14 手工项 + 残余风险清单）；§3.1 为当前用户面/内部面清单。
+> 目标形态（M2）：Windows 常驻托盘服务 + Web 控制台（管理页 / 检索页 / 会话页）+ 项目 HTTP MCP，**不提供面向用户的 CLI**；详见 [web-console-design.md](web-console-design.md)。现状：**T1–T8 已交付**——T5 Web 控制台与 HTTP API、T6 `/mcp`、T7 用户面退出（包内无 `bin`、无用户 CLI）、T8 Windows 原生托盘宿主（§20）；T9 收口进行中，**Phase 1 验收记录见 [m2-phase1-acceptance.md](m2-phase1-acceptance.md)**（六行矩阵证据 + M1–M14 手工项 + 残余风险清单）；§3.1 为当前用户面/内部面清单。
 > 进程模型：HTTP/MCP/控制台与内嵌 DSH 在**同一 Node 进程**内；DSH 由 `src/dsh/boot.ts` 进程内 boot，检索/答案通过 `AnswerService`/`DshAnswerer` 接口调用，**不 spawn 独立 DSH 进程**；M2 托盘宿主只启动/守护这一个服务进程。
 > 实现原则：M2 允许重构现有 CLI-first 实现，**禁止最小改动打补丁**（详见 [web-console-design.md](web-console-design.md) §10）；行为兼容通过 API/MCP/配置/索引契约测试锁定。
 
@@ -83,7 +83,7 @@ flowchart LR
 | :--- | :--- |
 | 托盘宿主 | **已交付（T8，2026-12-08，§20）**：双击 `tray-host/synaptex-tray.vbs` 即启（无控制台、无需终端）；启动/守护一个服务进程、五项菜单、退出先优雅停 |
 | Web 控制台 | `GET /`（检索页）、`GET /settings`（服务台：概览 / 检索 / 会话 + 状态与设置弹框，弹框内含 MCP 接入）、`GET /sessions`（旧入口 → 302 `/settings#sessions`） |
-| MCP | `POST /mcp`（Streamable HTTP，无状态 + JSON 响应，§18） |
+| MCP | `POST /mcp/<工作区ID>`（Streamable HTTP，无状态 + JSON 响应，§18） |
 | 健康检查 | `GET /health` |
 
 **内部维护面**（开发者 / 维护者；非用户入口）：
@@ -103,7 +103,7 @@ flowchart LR
 | `synaptex start` | **删除** | `npm run serve`（`node dist/src/server/main.js`）；T8 起由托盘宿主启动（已交付，§20） |
 | `synaptex search` | 降为内部 | `POST /api/search` / `GET /` 检索页；内部命令保留 |
 | `synaptex answer` | 降为内部 | `POST /api/answer`；内部命令保留（需 LLM key） |
-| `synaptex mcp` | 降为内部 | `POST /mcp`（Streamable HTTP，§18）；stdio 仅内部兼容 |
+| `synaptex mcp` | 降为内部 | `POST /mcp/<工作区ID>`（Streamable HTTP，§18）；stdio 仅内部兼容 |
 | `synaptex check` | **删除** | `/settings` 概览 + `POST /api/settings/sources/test` + `POST /api/search` 抽检 |
 | `synaptex dsh-check` | 降为内部 | 内部命令保留（DSH 自检） |
 
@@ -221,6 +221,8 @@ flowchart LR
 
 ## 4. 数据模型
 
+SQLite 保存当前索引。工作区注册信息与知识源映射分别保存在服务数据目录的 `projects.json` 和 `workspaces.json`。
+
 ### 4.1 `index.db`
 
 | 表 | 内容 |
@@ -233,6 +235,8 @@ flowchart LR
 正文和章节可从 KB 重新获取。检索日志和反馈需随数据库备份保留。见 §10.2 和 §14.3。
 
 ## 5. 核心流程
+
+文档按章节建索引。网关检索得到候选章节后，回答服务可用模型生成带依据的答案。
 
 ### 5.1 索引构建
 
@@ -364,6 +368,8 @@ sequenceDiagram
 
 ## 6. 关键设计
 
+检索和回答分别控制候选范围、重排和证据校验。模型不可用时，项目 MCP 仍可返回本项目的检索结果。
+
 ### 6.1 章节粒度与分词
 
 * KB 文档按 `##` / `###` 切 section；`heading` 取原文（去掉 `#` 前缀），`uri + heading` 唯一。
@@ -432,9 +438,11 @@ DSH 只允许输出一个 JSON 对象：
 
 ## 7. 对外接口
 
+HTTP 提供服务台和检索接口。MCP 地址绑定已登记的项目，调用方不能借助参数切换工作区。
+
 ### 7.1 HTTP
 
-> T5 已实现 Web 控制台（`/`、`/settings`；`/sessions` 现为 302 兼容跳转）与设置/索引 API（详见 §17）；T6 已实现 MCP Streamable HTTP（`POST /mcp`，详见 §18）。下表 = **当前已实现**端点；除新增控制台路由、`/mcp` 与 2026-12-16 新增的 `/api/settings/workspaces`（§24.3）外，旧端点的响应形状逐字不变（现有测试锁定；`/api/answer` 以显式白名单序列化保持原形状，§24.8）。
+> T5 已实现 Web 控制台（`/`、`/settings`；`/sessions` 现为 302 兼容跳转）与设置/索引 API（详见 §17）；T6 已实现 MCP Streamable HTTP（`POST /mcp/<工作区ID>`，详见 §18）。下表 = **当前已实现**端点；除新增控制台路由、`/mcp` 与 2026-12-16 新增的 `/api/settings/workspaces`（§24.3）外，旧端点的响应形状逐字不变（现有测试锁定；`/api/answer` 以显式白名单序列化保持原形状，§24.8）。
 
 | 方法 / 路径 | 请求 | 返回 |
 | :--- | :--- | :--- |
@@ -462,18 +470,20 @@ DSH 只允许输出一个 JSON 对象：
 | `GET/HEAD /api/settings/openviking-memory` | — | **P2**：记忆查询开关视图（文件层解析值；§21.4） |
 | `POST /api/settings/openviking-memory` | `{queryAccess:'on'\|'off', expectedDigest?}` | **P2**：写 `plugin.dsh` 四键（备份+原子写+回读校验） |
 | `POST /api/settings/openviking-memory/restore` | `{name\|backup, expectedDigest?}` | **P2**：整文件回备份（采集守卫，§21.3） |
-| `GET/HEAD /api/integration/agents` | — | MCP 接入检测：手动接入提示词 + DSH / Claude Code / Codex 目录检测与配置片段（只读，不写外部工具配置） |
+| `GET/HEAD /api/projects`、`POST /api/projects/*` | 工作区注册和管理 | 注册列表或指定项目的接入与索引状态 |
 | `GET /api/sessions` | — | `{supported:false, reason:'coming in Phase 3', items:[]}` |
 | `POST /api/shutdown` | 空体 / `{}` | 202 `{ok:true, closing:true}`（先写响应，再在 flush 后优雅退出） |
-| `POST /mcp` | JSON-RPC 2.0（`Content-Type: application/json`；`Accept` 需含 `application/json` + `text/event-stream`） | MCP Streamable HTTP：`200` + JSON-RPC result/error（无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404（§18） |
+| `POST /mcp/<工作区ID>` | JSON-RPC 2.0（`Content-Type: application/json`；`Accept` 需含 `application/json` + `text/event-stream`） | MCP Streamable HTTP：`200` + JSON-RPC result/error（无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404（§18） |
 
-### 7.2 MCP 工具（stdio 与 `POST /mcp` 共用同一工厂）
+### 7.2 项目 MCP 工具
 
-> 工具定义的唯一来源是 `src/mcp.ts` 的 `createMcpServer()`：stdio（内部 `node dist/src/cli.js mcp`，非用户入口）与 HTTP `POST /mcp`（§18）共用，schema 与文案逐字一致；**当前（2026-12-16）两个入口共同的工具面只保留 `synaptex_answer`**（`synaptex_search`/`synaptex_expand` 已从 MCP 撤下；HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具保留，§24.8）。下表 = 当前工具面。
+正式服务每次从 `projects.json` 解析 `POST /mcp/<工作区ID>` 对应的根目录。根目录无效或已移出时返回 404，旧全局地址返回 410。后台选择仅影响页面显示和搜索默认值，不改变已经发出的项目地址。参见[项目接入](knowledge/project-access.md)。
 
 | 工具 | 输入 | 输出 |
 | :--- | :--- | :--- |
-| `synaptex_answer` | `query`（必填）、`workspace?`（项目根绝对路径）、`topK?`、`mode?`、`project?`、`scopes?` | 正常：纯文本最终答案正文（单 text block；带 `workspace` 时可含正文内代码引用，如 `src/gateway.ts:60-80`）。回退（内嵌 DSH 不可用/未产出答案）：KB 命中 JSON `{query,degraded,results:[...], error?/partial?/sources?}`，不含 DSH 提示/代码结果/`toolRefs`/`federation`；带 `workspace` 未命中组映射 → `results: []`，非法 `workspace` → `isError`。**不接联邦** |
+| `synaptex_answer` | `query` 必填，`topK` 可选，兼容同根 `workspace`。不允许切换范围 | 回答正文或本项目的检索结果 JSON，不接联邦 |
+
+项目文档索引优先。未配置文档时只接受根目录完全匹配的映射，不追加全局源。项目启用 CodeGraph 后，回答模型可以同时使用独立文档和本项目代码。内部 stdio 适配器保留旧参数，与生产服务分开验证。
 
 历史（M1.3 时点）：`synaptex_search` 接受 `query/topK?/project?/scopes?/federation?`，联邦开启时输出追加 `toolRefs`/`federation`；`synaptex_expand` 接受 `uri/heading` 返回 section 全文（≤6000 字）。二者自 2026-12-16 起不在 MCP 工具面，详见 §24.8。
 
@@ -1110,7 +1120,7 @@ preflight（sources-validate）→ patch
 | `src/server/api-errors.ts` | 控制台错误体 `{error:{code,message,fields?}}` 与 `SettingsError`/`SourcesRebuildError`/`HttpError` → 状态码的**唯一**映射；`sendApiMethodNotAllowed` | 输出 `details`、回显未知错误 `message`、加 CORS 头 |
 | `src/server/csrf.ts` | 写接口三条件（Content-Type / `X-Synaptex-Request` / Origin）+ 本连接端点推导（`requestOrigin`） | 在 router 做全局拦截（既有 3 个 POST 不得受影响） |
 | `src/server/routes-settings.ts` | R1-R7：`/api/settings/llm*`、`/api/settings/sources*`、`/api/index/rebuild`；P4 R16-R18（导出/备份） | 复制门面校验规则；guard 之前读 body |
-| `src/server/routes-console.ts` | R8-R14：overview / sessions / shutdown（关闭失败经 `deps.log` 诊断）/ 页面与静态分发；P4 R15 `/api/logs`；R19 `/api/integration/agents` | 新写 404 分支；遮蔽 `/mcp`（T6 路由必须插在本分发之前） |
+| `src/server/routes-console.ts` | R8-R14：overview / sessions / shutdown（关闭失败经 `deps.log` 诊断）/ 页面与静态分发；P4 R15 `/api/logs`；R19 `/api/projects` | 新写 404 分支；遮蔽 `/mcp`（T6 路由必须插在本分发之前） |
 | `src/server/overview.ts` | `SettingsOverview` 装配、`emptyRetrievalStats`/`emptyFeedbackCounts`（router 复用）、`packageVersion()` | 默认探测网络（`?probe=1` 才探测） |
 | `src/server/static.ts` | `web/` 目录服务：精确页路由、MIME 白名单、防穿越、读文件 | 服务白名单外扩展名；路径算术不做前缀断言；保留旧 `readIndexHtml` |
 | `src/server/request.ts` | 新增 `MAX_CONSOLE_BODY_BYTES`(256KB) / `readOptionalJsonObject`（空体 → `{}`） | 改动 `readJsonObject`（64KB / 空体 400 语义逐字不动） |
@@ -1140,7 +1150,7 @@ preflight（sources-validate）→ patch
 | R16 | `GET`/`HEAD` `/api/settings/export` | `?what=config` | 200 脱敏 `config.json` 文本 + `content-disposition: attachment`；`what` 缺省=config | 400 `EINVALID`（非法/重复 `what`、>1MiB）/ 405 / 503 `EUNAVAILABLE` |
 | R17 | `GET`/`HEAD` `/api/settings/backups` | — | 200 **裸数组** `[{name,createdAt,size}]`（倒序、≤200、无 path/内容） | 405 / 503 `EUNAVAILABLE` |
 | R18 | `GET`/`HEAD` `/api/settings/backups/download` | `?name=` | 200 备份**原样字节** + `attachment; filename="<name>"`；≤1MiB | 400 `EINVALID`（缺/穿越/名单外/非普通/0 字节/过大）/ 405 / 503 `EUNAVAILABLE` |
-| R19 | `GET`/`HEAD` `/api/integration/agents` | — | 200 `McpIntegrationView`：`server` + `manual.prompt` + `agents[]`（DSH / Claude Code / Codex 的 `detected/path/configPath/profiles/snippet/instructions`） | 405 `EMETHOD` + `allow: GET` / 503 `EUNAVAILABLE`（缺 `agentIntegration`） |
+| R19 | `GET /api/projects`、`POST /api/projects/*` | 写请求需 CSRF 头 | 工作区列表、状态或设置结果 | 400 参数、403 请求头、409 配置冲突、503 不可用 |
 | R20 | `GET`/`HEAD` `/sessions` | — | 302 `location: /settings#sessions`；不再服务 `sessions.html` | 405 `EMETHOD` |
 | R21 | `GET`/`HEAD` `PUT` `/api/settings/workspaces` | GET/HEAD 无 body；PUT `{workspaces:[{path,group}], expectedDigest}`（顶层键仅 `workspaces`/`expectedDigest`，条目键仅 `path`/`group`；`expectedDigest` 必填 16 位小写 hex） | GET/HEAD 200 `{version:1, workspaces, digest}`（不写盘）；PUT 200 同 GET 视图（原子写 `<dataDir>/workspaces.json`） | 400 `EINVALID`+fields（空/相对/重复路径、组不存在、未知字段、形状错）/ 409 `ECONFLICT`（digest 不一致）/ 403 CSRF（仅 PUT）/ 405 `EMETHOD`+`allow: GET, PUT`（方法不符）/ 503 `EUNAVAILABLE`（缺 console 或 `workspaces` 门面；读取失败非 ENOENT 同 503） |
 
@@ -1180,7 +1190,7 @@ preflight（sources-validate）→ patch
 | 文件 | 内容 |
 | :--- | :--- |
 | `web/index.html` | 原检索页 + 顶部导航（会话入口指向 `/settings#sessions`）+ `/console.css` 链接（内联样式/脚本原样保留） |
-| `web/settings.html` | **服务台壳**：顶部栏左侧是品牌标题 + 折叠按钮，右侧是“搜索功能 / 状态 / 设置”三个按钮；左侧是可收起的服务导航（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）。“搜索功能”是命令面板（可跳转服务视图与设置分区），“状态/设置”打开**非全屏 `<dialog>`**；弹框内部左侧是 **7 个设置分区**（服务状态 → LLM → OpenViking 源 → **工作区** → 记忆查询 → 日志与诊断 → MCP 接入；原 5 个源码顺序不变，`#workspaces` 于 2026-12-16 插在 `#sources` 之后，§24.3）。主区概览为服务卡片；MCP 接入放在设置弹框的 MCP 分区（端点/工具、手动接入提示词，以及 DSH / Claude Code / Codex 的目录检测与接入向导；工具表仅 `synaptex_answer`）；工作区分区维护 `<dataDir>/workspaces.json` 映射（路径/组表格、增删改/刷新/保存、字段错误与 409 刷新）。服务台不再有每个视图重复的全局页头。设置内容与 P2/P3/P4 既有区块原样保留 |
+| `web/settings.html` | **服务台壳**：顶部栏左侧是品牌标题 + 折叠按钮，右侧是“搜索功能 / 状态 / 设置”三个按钮；左侧是可收起的服务导航（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）。“搜索功能”是命令面板（可跳转服务视图与设置分区），“状态/设置”打开**非全屏 `<dialog>`**；弹框内部左侧是 **7 个设置分区**（服务状态 → LLM → OpenViking 源 → **工作区** → 记忆查询 → 日志与诊断 → MCP 接入；原 5 个源码顺序不变，`#workspaces` 于 2026-12-16 插在 `#sources` 之后，§24.3）。主区概览展示本项目的 CodeGraph、文档文件夹及项目 MCP 接入状态。设置弹框另提供当前项目的手动配置片段；工作区分区维护 `<dataDir>/workspaces.json` 映射（路径/组表格、增删改/刷新/保存、字段错误与 409 刷新）。服务台不再有每个视图重复的全局页头。设置内容与 P2/P3/P4 既有区块原样保留 |
 | `web/console.css` | 导航 + 管理页样式；**无裸 `body/main/header/form/button` 规则**（避免覆盖检索页内联样式）；P4 日志行/徽标/尾部样式 |
 | `web/console.js` | IIFE + 唯一网络出口 `api()`（自动 JSON 头 + CSRF 头 + 错误体解析）；全部渲染走 `textContent`/`createElement`/`replaceChildren`；密钥输入永不回填、请求后立即清空；请求在飞时按钮 `disabled`+`aria-busy`；409 提示刷新；重建索引 180s `AbortController`；P4 `logs`/`backups` 两路独立错误态、`<a download>` 直连、`formatBytes`；2026-12-16 工作区映射：`loadWorkspaces`/`renderWorkspaces`/`renderWorkspaceRows`/`onWorkspacesSave`/`onWorkspacesRefresh`，`refreshAll()` 独立错误块拉取映射，保存 `PUT {workspaces, expectedDigest}`、409 重新加载、字段错误 `fields[].path` 定位（§24.3） |
 
@@ -1207,7 +1217,7 @@ preflight（sources-validate）→ patch
 
 ## 18. M2 T6 MCP Streamable HTTP（2026-12-08）
 
-`POST /mcp` 把同一套 MCP 工具挂到常驻服务上（面向 DSH 宿主），与 stdio 入口共用工具定义。**无状态、无 session、JSON 响应**是本期唯一形态；设计取舍与实现依据见 `.tmp/m2/reports/t6-plan.md`（过程产物，不入库）。测试：`tests/mcp-http.test.ts`（24 例，真实 SDK 客户端）+ `tests/mcp-http-service.test.ts`（8 例，真实 `startService`）+ `tests/mcp-http-independent.test.ts`（27 例，独立端到端）。
+正式服务使用项目地址，按请求读取已注册工作区并绑定到工具。传输无状态，采用 JSON 响应。启动装配和隔离测试见 `tests/mcp-http-service.test.ts`、`tests/workspace-knowledge.test.ts`。
 
 ### 18.1 模块与职责
 
@@ -1225,7 +1235,7 @@ preflight（sources-validate）→ patch
 | 项 | 行为 |
 | :--- | :--- |
 | 方法 | 只 `POST`；`GET/DELETE/HEAD/OPTIONS/PUT/PATCH` → `405` + `allow: POST`，体是**旧的** `{error:'method not allowed; use POST'}`（字符串错误体，不套控制台 `{error:{code,message}}`，也不是 JSON-RPC） |
-| 路径 | 精确 `/mcp`；`/mcp/` 落回 router 的原 404 `{error:'not found', path:'/mcp/'}`；query 忽略 |
+| 路径 | 正式服务使用 `/mcp/<工作区ID>`，裸 `/mcp` 返回 410。独立传输层测试保留旧路径 |
 | `Accept` | 必须同时含 `application/json` 与 `text/event-stream`，否则 `406` + `-32000`（SDK 传输层校验） |
 | `Content-Type` | 必须 `application/json`，否则 `415` + `-32000` |
 | body | 由 SDK 读；上限 **4 MiB**（SDK `requestBody` 层，先看 `content-length` 再读），超限 `413` + `-32000`；坏 JSON `400` + `-32700`；batch >100 → `400` + `-32600` |
@@ -1628,12 +1638,12 @@ P4 把「日志只有 stdout/stderr、页面只显示路径、备份只能去文
 7. **不做**：配置导入、`<dataDir>` 整包备份/回滚（design `:202` 标「（后续）」）、日志轮转/级别配置/远程上报；记 backlog。
 8. **POSIX 权限**：备份/导出未在 Windows 之外实测 `0o600`；`deepRedact` 对 `Date/Buffer/undefined` 宿主注入形态不特殊处理（生产 raw 来自 JSON）。
 
-## 24. 工作区代码增强与 `synaptex_answer` 一站解答（2026-12-16）
+## 24. 历史设计记录：工作区代码增强与 `synaptex_answer` 一站解答（2026-12-16）
 
 > 设计依据：[workspace-code-answer-plan.md](workspace-code-answer-plan.md)（§3 决策与 §13 契约冻结；截至本文落盘该文件仍在工作区未入库，随待提交清单由 Lead 裁决）。实现：T1–T7 + 第二轮 R1–R6 修复/补测、R7 文档同步、R8 冒烟/门禁；**未 commit/push、未 bump 版本号（仍 `0.1.0`）**。
 > 测试与门禁（2026-12-16 实测）：`npm test` **1587 tests / 1586 pass / 0 fail / 1 skipped**（109 个测试文件，较基线 1566 +21 用例）；`npm run build` exit 0；`node scripts/cli-probe.mjs --self-test` → `SELFTEST OK`；`node scripts/release.mjs --check --skip-build` exit 0（9 PASS / 2 WARN / 1 SKIP；WARN = Unreleased 未折段 + git dirty）；`git diff --check` 干净。真实 CodeGraph 手工冒烟证据：`.tmp/workspace-code-answer/smoke-report.md`（不纳入自动门禁）。
 
-### 24.1 范围与决策（冻结契约落地）
+### 24.1 历史契约（当前项目 MCP 以 §7.2 为准）
 
 | 主题 | 决策 | 落点 |
 | :--- | :--- | :--- |
@@ -1793,6 +1803,8 @@ P4 把「日志只有 stdout/stderr、页面只显示路径、备份只能去文
 
 <a id="optimization-architecture"></a>
 ## 25. O1–O6 实施后的运行结构（2026-12-22）
+
+服务启动和应用设置共用运行组件，Web 控制台按原生模块交付。
 
 ### 25.1 控制台与发布
 

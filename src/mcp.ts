@@ -12,10 +12,11 @@ import type {
   WorkspaceAnswerResult,
   WorkspaceAnswerRunner,
 } from './types.js';
-import { WorkspaceInputError, validateWorkspaceInput } from './workspace/store.js';
+import { WorkspaceInputError, validateWorkspaceInput, workspacePathKey } from './workspace/store.js';
 import { packageVersion } from './package-version.js';
 
 export interface McpServerOptions {
+  boundWorkspace?: string;
   gateway: GatewayRunner;
   /** 旧构造参数（MCP 工具面已只保留 synaptex_answer；保留可选以兼容既有调用点）。 */
   sections?: SectionStore;
@@ -126,6 +127,30 @@ function isWorkspaceInputError(error: unknown): error is Error {
 export function createMcpServer(options: McpServerOptions): McpServer {
   const server = new McpServer({ name: 'synaptex', version: packageVersion() });
 
+  const root = options.boundWorkspace;
+  if (root !== undefined) {
+    server.registerTool('synaptex_answer', {
+      description: '回答当前项目的问题。工作区由接入地址固定，无需传路径。',
+      inputSchema: z.strictObject({
+        query: z.string(),
+        topK: z.number().int().min(1).max(50).optional(),
+        workspace: z.string().optional().describe('兼容旧请求，只接受当前项目根目录'),
+      }),
+      annotations: { readOnlyHint: true },
+    }, async ({ query, topK, workspace }) => {
+      if (workspace !== undefined) {
+        let same = false;
+        try { same = workspacePathKey(workspace) === workspacePathKey(root); }
+        catch { /* 非绝对路径与其他目录一并拒绝，不访问调用者指定的文件系统。 */ }
+        if (!same) {
+          return { isError: true, ...textResult('此地址仅能访问绑定的工作区。') };
+        }
+      }
+      return answerWorkspaceBranch(options, query, root, topK);
+    });
+    return server;
+  }
+
   server.registerTool(
     'synaptex_answer',
     {
@@ -174,6 +199,7 @@ async function answerWorkspaceBranch(
   const input: WorkspaceAnswerInput = {
     query,
     workspace: validation.path,
+    ...(options.boundWorkspace ? { projectBound: true } : {}),
     ...(topK === undefined ? {} : { topK }),
   };
   let result: WorkspaceAnswerResult;

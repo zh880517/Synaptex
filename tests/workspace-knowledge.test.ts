@@ -12,8 +12,12 @@ import { startService } from '../src/service/index.js';
 import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
 import { WorkspaceKnowledge } from '../src/workspace/knowledge.js';
 import { WorkspaceAnswerService } from '../src/answer/workspace.js';
+import { WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS } from '../src/answer/defaults.js';
+import { registerDshTools } from '../src/answer/dsh-tools.js';
+import { ToolState } from '../src/answer/tool-state.js';
 import { createWorkspaceRuntime } from '../src/workspace/runtime.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { registerProjectMcp } from './helpers/project-mcp.js';
 
 const gateway = defaultConfig().gateway;
 const offline = async () => { throw new Error('offline'); };
@@ -100,13 +104,25 @@ test('真实 HTTP MCP：并发激活两份检出，同路径同标题互不串�
     secretStore: createMemorySecretStore(), createAnswer: () => undefined,
     workspaceRuntime: { knowledge }, info: () => {}, error: () => {},
   });
-  const client = new Client({ name: 'workspace-e2e', version: '1' });
+  const clients: Client[] = [];
   try {
-    await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + service.port + '/mcp')));
-    const ask = async (workspace: string) => client.callTool({
+    const connect = async (root: string) => {
+      const client = new Client({ name: 'workspace-e2e', version: '1' });
+      clients.push(client);
+      const endpoint = await registerProjectMcp(service.url, root);
+      await client.connect(new StreamableHTTPClientTransport(endpoint));
+      return client;
+    };
+    const main = await connect(a.root);
+    const release = await connect(b.root);
+    const legacy = await connect(c.root);
+    const ask = async (client: Client, workspace?: string) => client.callTool({
       name: 'synaptex_answer', arguments: { query: 'DamageFormula', workspace },
     });
-    const results = await Promise.all([ask(a.root), ask(b.root), ask(a.root), ask(c.root)]);
+    const denied = await ask(main, b.root);
+    assert.equal(denied.isError, true);
+    assert.equal(batches, 0, '跨工作区请求不得激活任何一份索引');
+    const results = await Promise.all([ask(main), ask(release), ask(main, a.root), ask(legacy)]);
     for (const i of [0, 2]) {
       assert.match(JSON.stringify(results[i]), /mainAlpha/);
       assert.doesNotMatch(JSON.stringify(results[i]), /releaseBeta/);
@@ -120,11 +136,11 @@ test('真实 HTTP MCP：并发激活两份检出，同路径同标题互不串�
     assert.match(b.read(), /releaseBeta/);
     assert.equal(existsSync(path.join(service.dataDir, 'index.db')), false);
     writeFileSync(a.config, '{');
-    const invalid = await ask(a.root);
+    const invalid = await ask(main);
     assert.equal(invalid.isError, true);
     assert.match(JSON.stringify(invalid), /config.json/);
   } finally {
-    await client.close();
+    await Promise.all(clients.map(client => client.close()));
     await service.close();
   }
   await assert.rejects(knowledge.resolve(b.root, gateway), /已关闭/);
@@ -274,4 +290,47 @@ test('文档工作区跳过组映射、全局检索和代码检查，DSH 获得�
   const result = await runner.answerWorkspace({ workspace: w.root, query: 'DamageFormula' });
   assert.equal(result.text, 'docs/battle.md#DamageFormula');
   assert.equal(unexpected, 0);
+});
+
+test('项目 MCP 绑定工作区文档，只有该工作区 CodeGraph 可用时才叠加代码工具', async t => {
+  const { dir, checkout, knowledge } = fixture(t);
+  const w = checkout('project');
+  w.enable();
+  w.write('projectEvidence');
+  const runtime = createWorkspaceRuntime({ dataDir: dir, knowledge });
+  const checked: string[] = [];
+  let available = false;
+  let globalCalls = 0;
+  const runner = new WorkspaceAnswerService({
+    gateway: { async search() { globalCalls++; throw new Error('global'); } },
+    sources() { globalCalls++; return []; },
+    sections: undefined, workspaces: runtime.store,
+    documents: root => knowledge.resolve(root, gateway),
+    codeGraph: {
+      ...runtime.detector,
+      async ensureFresh(root) { checked.push(root); return { available, checkedAt: 0 }; },
+    },
+    codeGraphBackend: runtime.codeGraph,
+    grepBackend: runtime.grep,
+    dsh: { async answerWorkspace(input) {
+      assert.match(JSON.stringify(input.seeds), /projectEvidence/);
+      const names: string[] = [];
+      const tools = {
+        register(definition: { name: string }) { names.push(definition.name); },
+        schemas() { return names.map(name => ({ name })); },
+      };
+      await registerDshTools({ tools }, {
+        workspace: input, state: new ToolState(WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS),
+        log() {}, toolTimeoutMs: 500,
+      });
+      return names.sort().join(',');
+    } },
+  });
+  const input = { workspace: w.root, query: 'DamageFormula', projectBound: true };
+  assert.equal((await runner.answerWorkspace(input)).text, 'knowledge_expand,knowledge_search');
+  available = true;
+  assert.equal((await runner.answerWorkspace(input)).text,
+    'code_grep,codegraph_read,codegraph_search,knowledge_expand,knowledge_search');
+  assert.deepEqual(checked, [w.root, w.root]);
+  assert.equal(globalCalls, 0);
 });

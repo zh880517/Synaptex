@@ -12,6 +12,7 @@ export interface WorkspaceRegistration {
   kbEnabled: boolean;
   kbContext?: SearchContext;
   documentGateway?: GatewayRunner;
+  useProjectCode?: boolean;
   detector: Pick<CodeGraphDetector, 'invalidate'>;
   codeGraphAvailable: boolean;
   codeGraphBackend?: CodeGraphBackend;
@@ -154,7 +155,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
       }));
       keep.add('knowledge_expand');
     }
-    if (workspace && !local) {
+    if (workspace && (!local || workspace.useProjectCode)) {
       if (workspace.codeGraphAvailable && workspace.codeGraphBackend) {
         keep.add('codegraph_search');
         keep.add('codegraph_read');

@@ -16,7 +16,7 @@ var COMMANDS = [
   { label: '服务状态', hint: '设置 · 状态', run: function () { openSettingsDialog('status'); } },
   { label: 'LLM 设置', hint: '设置 · 模型 / 密钥', run: function () { openSettingsDialog('llm'); } },
   { label: '知识源', hint: '设置 · 本地 Markdown / OpenViking', run: function () { openSettingsDialog('sources'); } },
-  { label: '工作区', hint: '设置 · 工作区映射', run: function () { openSettingsDialog('workspaces'); } },
+  { label: '知识源映射', hint: '设置 · 工作区映射', run: function () { openSettingsDialog('workspaces'); } },
   { label: '记忆查询', hint: '设置 · 插件开关', run: function () { openSettingsDialog('memory'); } },
   { label: '日志 / 诊断', hint: '设置 · 日志', run: function () { openSettingsDialog('logs'); } },
   { label: 'MCP 接入', hint: '设置 · Agent 工具', run: function () { openSettingsDialog('mcp'); } },
@@ -151,8 +151,6 @@ function bindSettingsDialog() {
   var trigger = byId('settings-open');
   var close = byId('settings-close');
   if (trigger) trigger.addEventListener('click', function () { openSettingsDialog(); });
-  var overviewSettings = byId('overview-settings');
-  if (overviewSettings) overviewSettings.addEventListener('click', function () { openSettingsDialog(); });
   if (close) close.addEventListener('click', function () { closeSettingsDialog(); });
   if (dialog) {
     // 原生 close 事件异步分发。Esc 后紧接刷新时，需提前清掉旧分区的锚点。

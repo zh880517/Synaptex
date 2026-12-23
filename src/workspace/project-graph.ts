@@ -1,0 +1,95 @@
+import { lstatSync, realpathSync } from 'node:fs';
+import path from 'node:path';
+import { validateMarkdownRoot } from '../kb/markdown.js';
+import {
+  defaultCommandRunner, isCodeGraphIndexStale, isProjectIndex, locateCodeGraphCli,
+  parseCodeGraphStatus, runCommand, type CodeGraphCommand, type CommandRunner,
+} from './detect.js';
+import { normalizeWorkspacePath, workspacePathKey } from './store.js';
+
+export interface ProjectGraphStatus {
+  enabled: boolean;
+  running: boolean;
+  message: string;
+}
+
+const STATUS_MS = 30_000;
+const INIT_MS = 30 * 60_000;
+const inactive = (message: string): ProjectGraphStatus => ({ enabled: false, running: false, message });
+const initializing = (): ProjectGraphStatus => ({ enabled: false, running: true, message: '正在建立代码索引…' });
+
+/** 防止通过工作区链接、SQLite 辅助文件或 .gitignore 写到项目之外。 */
+function safeIndex(root: string): boolean {
+  if (validateMarkdownRoot(root) || path.relative(root, realpathSync.native(root)) !== '') return false;
+  const custom = process.env.CODEGRAPH_DIR?.trim();
+  if (custom && (custom === '.' || custom.includes('..') || /[\\/:]/.test(custom))) return false;
+  for (const name of custom ? [custom] : ['.codegraph', '.codegraph-wsl']) {
+    const dir = path.join(root, name);
+    const folder = lstatSync(dir, { throwIfNoEntry: false });
+    if (!folder) continue;
+    if (!folder.isDirectory() || folder.isSymbolicLink()) return false;
+    for (const file of ['codegraph.db', 'codegraph.db-wal', 'codegraph.db-shm', 'codegraph.db-journal', '.gitignore', 'writer.pid']) {
+      const info = lstatSync(path.join(dir, file), { throwIfNoEntry: false });
+      if (info && (!info.isFile() || info.nlink !== 1)) return false;
+    }
+  }
+  return true;
+}
+
+/** 概览只查看状态，不执行请求期的自动 sync。只有显式启用才允许 init。 */
+export class ProjectGraph {
+  private readonly running = new Map<string, Promise<ProjectGraphStatus>>();
+
+  constructor(
+    private readonly locate: () => CodeGraphCommand | undefined = locateCodeGraphCli,
+    private readonly run: CommandRunner = defaultCommandRunner,
+  ) {}
+
+  async status(root: string): Promise<ProjectGraphStatus> {
+    const key = workspacePathKey(root);
+    if (this.running.has(key)) return initializing();
+    const result = await this.check(normalizeWorkspacePath(root), false);
+    return this.running.has(key) ? initializing() : result;
+  }
+
+  async enable(root: string): Promise<ProjectGraphStatus> {
+    const key = workspacePathKey(root);
+    const existing = this.running.get(key);
+    if (existing) return existing;
+    const task = this.check(normalizeWorkspacePath(root), true).finally(() => this.running.delete(key));
+    this.running.set(key, task);
+    return task;
+  }
+
+  private async check(root: string, enable: boolean): Promise<ProjectGraphStatus> {
+    try {
+      if (!safeIndex(root)) return inactive('请检查工作区与 CodeGraph 目录，不能使用链接或用户根目录。');
+      const cli = this.locate();
+      if (!cli) return inactive('未找到 CodeGraph，请安装后刷新或设置 SYNAPTEX_CODEGRAPH_PATH。');
+      // 1.6.7 在禁用监听时会为 --yes 自动安装 Git 钩子。仅在本次进程关闭该回退。
+      const run: CommandRunner = (command, args, options) => this.run(command, args, {
+        ...options, env: { ...process.env, DO_NOT_TRACK: '1', CODEGRAPH_NO_WATCH: '0', CODEGRAPH_FORCE_WATCH: '1' },
+      });
+      const result = await runCommand(run, cli.command, [...cli.args, 'status', '--json', root], STATUS_MS);
+      if (result.timedOut) return inactive('CodeGraph 状态检查超时，请稍后刷新。');
+      const status = result.exitCode === 0 ? parseCodeGraphStatus(result.stdout) : undefined;
+      if (typeof status?.initialized !== 'boolean') return inactive('无法读取 CodeGraph 状态，请检查 CLI 和索引。');
+      if (status.initialized && isProjectIndex(status, root)) {
+        if (status.rebuildInProgress === true) return initializing();
+        const incomplete = ['indexing', 'failed', 'partial'].includes(String(status.index?.state));
+        const message = incomplete ? '已启用，但上次索引未完成，请在工作区运行 codegraph index。'
+          : isCodeGraphIndexStale(status) ? '已启用，索引有待同步的变更。' : '已启用';
+        return { enabled: true, running: false, message };
+      }
+      if (!enable) return inactive('当前工作区尚未建立代码索引。');
+      if (!safeIndex(root)) return inactive('CodeGraph 目录已变化，已停止初始化。');
+      const init = await runCommand(run, cli.command, [...cli.args, 'init', '--yes', '--local-only', root], INIT_MS);
+      if (init.timedOut) return inactive('CodeGraph 初始化超时，请刷新检查索引。');
+      if (init.exitCode !== 0) return inactive('CodeGraph 初始化失败，请检查工作区权限和磁盘空间。');
+      const confirmed = await this.check(root, false);
+      return confirmed.enabled || confirmed.running ? confirmed : inactive('初始化后未能确认索引。' + confirmed.message);
+    } catch {
+      return inactive('无法访问工作区或 CodeGraph，请检查目录和权限。');
+    }
+  }
+}

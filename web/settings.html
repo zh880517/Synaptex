@@ -34,7 +34,20 @@
   </header>
 
   <aside id="app-sidebar" class="syn-app-sidebar" aria-label="服务导航">
-    <p class="syn-sidebar-title">服务</p>
+    <div class="project-picker" id="project-picker">
+      <div class="project-tools">
+        <button id="project-current" type="button" aria-label="切换工作区" aria-expanded="false" aria-controls="project-menu">工作区</button>
+        <button id="project-add" type="button" aria-label="新增工作区" title="新增工作区"><svg aria-hidden="true"><use href="/icons.svg#plus"/></svg></button>
+        <button id="project-toggle" type="button" aria-label="工作区列表" title="工作区列表" aria-expanded="false" aria-controls="project-menu"><svg aria-hidden="true"><use href="/icons.svg#projects"/></svg></button>
+      </div>
+      <div id="project-menu" hidden>
+        <label class="project-filter"><svg aria-hidden="true"><use href="/icons.svg#search"/></svg>
+          <input id="project-filter" type="search" aria-label="搜索工作区" placeholder="搜索工作区…" autocomplete="off"/>
+        </label>
+        <button id="project-menu-add" type="button"><svg aria-hidden="true"><use href="/icons.svg#plus"/></svg>新增工作区</button>
+        <div id="project-list"></div>
+      </div>
+    </div>
     <nav class="syn-app-nav" aria-label="服务入口">
       <a class="syn-app-nav-item" href="#overview" data-app-view="overview" aria-current="true" aria-label="概览" title="概览">
         <svg class="syn-app-nav-icon" aria-hidden="true"><use href="/icons.svg#grid"/></svg><span class="syn-app-nav-label">概览</span>
@@ -54,32 +67,39 @@
     <ul id="flash" class="syn-flash" hidden></ul>
 
     <div id="overview" class="syn-view" data-app-view-panel="overview" role="region" aria-labelledby="overview-title">
-      <div class="syn-view-head">
-        <h2 id="overview-title">服务概览</h2>
-        <p class="syn-hint">在本机检索知识库，管理服务与模型连接。</p>
-      </div>
-
-      <div class="syn-service-grid">
-        <a class="syn-service-card" href="#search" data-app-view="search">
-          <span class="syn-service-icon" aria-hidden="true"><svg><use href="/icons.svg#search"/></svg></span>
-          <h3>检索</h3>
-          <p>查找相关章节，查看摘录与原文。</p>
-          <span class="syn-service-link">快速检索 →</span>
-        </a>
-        <a class="syn-service-card" href="#sessions" data-app-view="sessions">
-          <span class="syn-service-icon" aria-hidden="true"><svg><use href="/icons.svg#clock"/></svg></span>
-          <h3>会话</h3>
-          <p>会话记录功能尚未开放。</p>
-          <span class="syn-service-link">了解详情 →</span>
-        </a>
-      </div>
-
-      <div class="syn-panel syn-panel-plain">
-        <div>
-          <h2>状态与设置</h2>
-          <p class="syn-hint">切换亮暗主题，配置模型、知识源、工作区和 MCP 接入。</p>
+      <div class="syn-view-head project-head">
+        <div><h2 id="overview-title">工作区概览</h2><p id="project-root" class="syn-hint"></p></div>
+        <div class="syn-actions" id="project-actions" hidden>
+          <button type="button" id="project-edit" class="syn-btn syn-btn-ghost">管理工作区</button>
+          <button type="button" id="project-refresh" class="syn-btn syn-btn-ghost">刷新状态</button>
         </div>
-        <button type="button" id="overview-settings" class="syn-btn syn-btn-ghost" aria-haspopup="dialog" aria-controls="settings-dialog">打开设置</button>
+      </div>
+      <p class="syn-hint" id="project-feedback" role="status">正在读取工作区…</p>
+      <div class="syn-panel project-empty" id="project-empty" hidden>
+        <svg aria-hidden="true"><use href="/icons.svg#folder"/></svg>
+        <h3>添加第一个工作区</h3>
+        <p class="syn-hint">选择本机项目根目录，独立管理代码索引、文档和 MCP 接入。</p>
+        <button type="button" class="syn-btn" id="project-start">新增工作区</button>
+      </div>
+      <div id="project-details" hidden>
+        <section class="syn-panel project-panel">
+          <div class="project-row">
+            <svg aria-hidden="true"><use href="/icons.svg#graph"/></svg>
+            <div><h3>CodeGraph</h3><p class="syn-hint" id="graph-message"></p></div>
+            <span id="graph-state" class="project-badge"></span>
+            <button type="button" id="graph-enable" class="syn-btn syn-btn-small">启用</button>
+          </div>
+          <div class="project-row">
+            <svg aria-hidden="true"><use href="/icons.svg#folder"/></svg>
+            <div><h3>本地知识库文件夹</h3><p class="syn-hint" id="project-docs"></p></div>
+            <button type="button" class="syn-btn syn-btn-ghost syn-btn-small" id="folder-edit">设置文件夹</button>
+          </div>
+        </section>
+        <section class="syn-panel project-panel">
+          <div class="project-head"><h3>MCP 接入</h3><span class="syn-hint" id="agent-count"></span></div>
+          <div id="project-agents"></div>
+          <p class="syn-hint">只检查本项目的配置。接入后请重新打开客户端，按提示信任项目或批准连接。<code>.agents</code> 需要客户端支持。</p>
+        </section>
       </div>
     </div>
 
@@ -147,7 +167,7 @@
             <button type="button" class="syn-tab" id="tab-status" role="tab" aria-selected="true" aria-controls="status" data-tab="status" tabindex="0">服务状态</button>
             <button type="button" class="syn-tab" id="tab-llm" role="tab" aria-selected="false" aria-controls="llm" data-tab="llm" tabindex="-1">LLM 设置</button>
             <button type="button" class="syn-tab" id="tab-sources" role="tab" aria-selected="false" aria-controls="sources" data-tab="sources" tabindex="-1">知识源</button>
-            <button type="button" class="syn-tab" id="tab-workspaces" role="tab" aria-selected="false" aria-controls="workspaces" data-tab="workspaces" tabindex="-1">工作区</button>
+            <button type="button" class="syn-tab" id="tab-workspaces" role="tab" aria-selected="false" aria-controls="workspaces" data-tab="workspaces" tabindex="-1">知识源映射</button>
             <button type="button" class="syn-tab" id="tab-memory" role="tab" aria-selected="false" aria-controls="memory" data-tab="memory" tabindex="-1">记忆查询</button>
             <button type="button" class="syn-tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">日志 / 诊断</button>
             <button type="button" class="syn-tab" id="tab-mcp" role="tab" aria-selected="false" aria-controls="mcp" data-tab="mcp" tabindex="-1">MCP 接入</button>
@@ -331,17 +351,16 @@
 
   <!-- 区块 4：工作区 → 知识库组映射 -->
   <section id="workspaces" class="syn-panel" role="tabpanel" aria-labelledby="tab-workspaces" data-tabpanel="workspaces" hidden>
-    <h2>工作区</h2>
-    <p class="syn-hint">根目录有 <code>.synaptex/config.json</code> 时，首次传入该工作区就会建立独立索引并监听文档变化。此时只查配置选中的文档，下面的映射不生效。</p>
+    <h2>工作区知识源映射</h2>
+    <p class="syn-hint">根目录有 <code>.synaptex/config.json</code> 时，首次传入该工作区就会建立独立索引并监听文档变化。此时知识库只使用配置选中的文档，下面的映射不生效。</p>
     <p class="syn-hint">
-      把工作区项目根绝对路径映射到一个知识库组（source id）。组命中时 KB 范围 = 该 source + 启用的 global source；未命中不查 KB。
-      按路径段最长前缀匹配（前缀重叠取最长）。
+      把工作区项目根绝对路径映射到一个知识库组（source id）。项目 MCP 的 KB 范围仅限根目录完全匹配的组，不额外引入 global 源。
     </p>
     <table class="syn-table">
       <thead><tr><th>路径</th><th>组</th><th>操作</th></tr></thead>
       <tbody id="workspaces-rows"></tbody>
     </table>
-    <p><button type="button" id="workspaces-add" class="syn-btn syn-btn-ghost syn-btn-small">新增工作区</button></p>
+    <p><button type="button" id="workspaces-add" class="syn-btn syn-btn-ghost syn-btn-small">新增映射</button></p>
     <div class="syn-actions">
       <button type="button" id="workspaces-refresh" class="syn-btn syn-btn-ghost">刷新</button>
       <button type="button" id="workspaces-save" class="syn-btn">保存工作区映射</button>
@@ -456,9 +475,9 @@
   <!-- 区块 7：MCP 接入 -->
   <section id="mcp" class="syn-panel" role="tabpanel" aria-labelledby="tab-mcp" data-tabpanel="mcp" hidden>
     <h2 id="mcp-title">MCP 接入</h2>
-    <p class="syn-hint">供 AI Agent 通过 MCP Streamable HTTP 连接本机服务。</p>
+    <p class="syn-hint" id="integration-project">请先在概览选择工作区。</p>
     <dl class="syn-kv">
-      <dt>端点</dt><dd><code id="mcp-endpoint">http://127.0.0.1:4318/mcp</code></dd>
+      <dt>端点</dt><dd><code id="mcp-endpoint">请选择工作区</code></dd>
       <dt>传输</dt><dd><code>streamable-http</code></dd>
       <dt>Server name</dt><dd><code>synaptex</code></dd>
     </dl>
@@ -468,17 +487,14 @@
         <h3>接入 Agent 工具</h3>
         <button type="button" id="integration-refresh" class="syn-btn syn-btn-ghost syn-btn-small">重新检测</button>
       </div>
-      <p class="syn-hint">
-        手动接入：复制提示词给任意可对话的 Agent，由它自己写入 MCP 配置；
-        本机常用工具会先检测目录，检测到后才显示“接入”按钮。
-      </p>
+      <p class="syn-hint">可在工作区概览一键接入，或在此复制当前项目的配置。</p>
 
       <h3>手动接入</h3>
-      <pre id="integration-manual-prompt" class="syn-code-block">正在加载接入信息…</pre>
+      <pre id="integration-manual-prompt" class="syn-code-block">请先选择工作区</pre>
       <p><button type="button" id="integration-manual-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制接入提示词</button></p>
 
-      <h3>本机 Agent 工具</h3>
-      <p id="integration-status" class="syn-hint">正在检测本机目录…</p>
+      <h3>项目配置</h3>
+      <p id="integration-status" class="syn-hint">尚未选择工作区</p>
       <div id="integration-agents" class="syn-integration-agents"></div>
     </div>
 
@@ -486,18 +502,36 @@
     <table class="syn-table">
       <thead><tr><th>工具</th><th>用途</th></tr></thead>
       <tbody>
-        <tr><td><code>synaptex_answer</code></td><td>一站式解答。可传 <code>workspace</code>（项目根绝对路径）使用独立文档索引或工作区代码增强流程。</td></tr>
+        <tr><td><code>synaptex_answer</code></td><td>接入地址已绑定 <code>workspace</code>，只需传入问题 <code>query</code>。</td></tr>
       </tbody>
     </table>
 
     <h3>客户端配置</h3>
-    <pre id="mcp-snippet" class="syn-code-block">transport: streamable-http
-url: http://127.0.0.1:4318/mcp
-serverName: synaptex</pre>
+    <pre id="mcp-snippet" class="syn-code-block">请选择工作区</pre>
     <p class="syn-hint">只接受 POST；无状态、无 session；只监听回环地址，无鉴权，不要暴露到公网。</p>
   </section>
         </div>
       </div>
+    </dialog>
+
+    <dialog id="project-dialog" class="syn-settings-dialog syn-agent-dialog" aria-labelledby="project-title">
+      <form id="project-form">
+        <div class="syn-settings-dialog-head">
+          <h2 id="project-title">新增工作区</h2>
+          <button type="button" id="project-close" class="syn-btn syn-btn-ghost">取消</button>
+        </div>
+        <div class="syn-agent-dialog-body">
+          <label class="syn-field">工作区根目录<input type="text" id="project-path" required placeholder="本机项目的绝对路径" autocomplete="off" spellcheck="false"/></label>
+          <label class="syn-field" id="project-label">显示名称（选填）<input type="text" id="project-name" maxlength="80" placeholder="默认使用文件夹名" autocomplete="off"/></label>
+          <label class="syn-field" id="folder-label" hidden>文档文件夹<input type="text" id="project-folder" placeholder="例如 docs，输入 . 使用整个工作区" autocomplete="off"/></label>
+          <p id="project-help" class="syn-hint"></p>
+          <p id="project-error" role="alert"></p>
+          <div class="syn-actions">
+            <button id="project-remove" type="button" class="syn-btn syn-btn-danger" hidden>移出列表</button>
+            <button id="project-save" class="syn-btn" type="submit">保存</button>
+          </div>
+        </div>
+      </form>
     </dialog>
 
     <dialog id="agent-dialog" class="syn-settings-dialog syn-agent-dialog" aria-labelledby="agent-dialog-title">

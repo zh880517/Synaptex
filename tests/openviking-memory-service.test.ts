@@ -19,6 +19,7 @@ import { startService } from '../src/service/index.js';
 import type { ServiceHandle } from '../src/service/index.js';
 import type { GatewayRunner, SearchResponse } from '../src/types.js';
 import { cleanupTempDir, makeTempDir, TEMP_ROOT } from './helpers/tmp.js';
+import { registerProjectMcp } from './helpers/project-mcp.js';
 
 const CANARY_ACC = 'CANARY_P2_ACC_3f9a';
 const CANARY_KEY = 'sk-CANARY-P2-9d2f';
@@ -338,7 +339,7 @@ describe('P2 记忆查询：真实 startService 端到端', () => {
     }
   });
 
-  it('E10 零回归 + 关闭释放：/settings、/api/settings/llm、/mcp 均正常；close 后端口可重绑', async () => {
+  it('E10 零回归 + 关闭释放：/settings、/api/settings/llm、/mcp/<id> 均正常；close 后端口可重绑', async () => {
     const ctx = await startTestService();
     const port = ctx.service.port;
     try {
@@ -355,7 +356,8 @@ describe('P2 记忆查询：真实 startService 端到端', () => {
         'version', 'uptimeMs', 'server', 'dataDir', 'paths', 'config', 'llm', 'openviking', 'index', 'stats', 'sessions', 'tray',
       ], 'overview 键集不得因 P2 变化');
 
-      const mcp = await request(ctx.url, 'POST', '/mcp', {
+      const endpoint = await registerProjectMcp(ctx.url, ctx.dir);
+      const mcp = await request(ctx.url, 'POST', endpoint.pathname, {
         headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
         body: JSON.stringify({
           jsonrpc: '2.0',

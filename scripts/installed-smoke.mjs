@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { cleanupTempDir, makeTempDir, TEMP_ROOT } from '../dist/tests/helpers/tmp.js';
 import { startOpenVikingMock } from '../dist/tests/helpers/openviking-mock.js';
+import { registerProjectMcp } from '../dist/tests/helpers/project-mcp.js';
 
 assert.equal(process.platform, 'win32', 'requires Windows DPAPI');
 const entry = realpathSync(path.join(process.argv[2], 'dist/src/server/main.js'));
@@ -107,8 +108,9 @@ async function api(endpoint, body, method = body ? 'POST' : 'GET', status = 200)
   return text ? JSON.parse(text) : null;
 }
 let id = 0;
+let endpoint;
 async function rpc(method, params = {}) {
-  const result = await api('/mcp', { jsonrpc: '2.0', id: ++id, method, params });
+  const result = await api(endpoint.pathname, { jsonrpc: '2.0', id: ++id, method, params });
   assert(!result.error && !result.result.isError, JSON.stringify(result.error ?? result.result));
   return result.result;
 }
@@ -135,6 +137,8 @@ try {
   }
   assert(ready, 'installed service failed to start');
   for (const page of ['/', '/settings']) assert.equal((await fetch(url + page)).status, 200);
+  await api('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'POST', 410);
+  endpoint = await registerProjectMcp(url, workspace);
   await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } });
   assert.deepEqual((await rpc('tools/list')).tools.map(tool => tool.name), ['synaptex_answer']);
   const beforeKey = readFileSync(config, 'utf8');
@@ -144,7 +148,7 @@ try {
   await api('/api/answer', { query }, 'POST', 503);
   const hits = () => sources.reduce((sum, source) => sum + source.hits.length, 0);
   const before = hits();
-  report.workspace = await answer({ workspace });
+  report.workspace = await answer();
   assert.equal(report.workspace, 'LocalValue = 73 (example.txt:1)');
   assert.equal(hits(), before);
   assert.deepEqual(calls[0].names, ['code_grep']);
@@ -167,17 +171,26 @@ try {
   assert.equal(report.fast.answer.points[0]?.text, 'Alpha one');
   assert(report.fast.answer.citations[0].includes(same[0].sectionId));
   // 两者共用 deep runtime，各自的工具与输出必须隔离。
-  [report.deep, report.concurrentWorkspace] = await Promise.all([answer({ mode: 'deep' }), answer({ workspace })]);
-  assert.equal(report.deep, 'Alpha one');
+  [report.deep, report.concurrentWorkspace] = await Promise.all([
+    api('/api/answer', { query, mode: 'deep' }), answer({ workspace }),
+  ]);
+  assert.equal(report.deep.answer.points[0]?.text, 'Alpha one');
   assert.equal(report.concurrentWorkspace, report.workspace);
   assert(calls.some(call => call.tool === 'knowledge_search'));
   await setKey(true);
   assert.equal((await overview()).llm.answerAvailable, false);
-  report.fallback = JSON.parse(await answer({ topK: 10 }));
-  assert.equal(report.fallback.results.length, results.length);
   assert.deepEqual(JSON.parse(await answer({ workspace })).results, []);
+  const mappings = await api('/api/settings/workspaces');
+  await api('/api/settings/workspaces', {
+    workspaces: [{ path: workspace, group: 'a' }], expectedDigest: mappings.digest,
+  }, 'PUT');
+  report.fallback = JSON.parse(await answer({ topK: 10 }));
+  // 单源省略 source 字段，用同 URI、同标题的章节 ID 校验项目隔离。
+  const sectionIds = rows => rows.map(row => row.sectionId).sort();
+  assert.deepEqual(sectionIds(report.fallback.results), sectionIds(results.filter(row => row.source === 'a')));
+  assert.doesNotMatch(JSON.stringify(report.fallback.results), /Bravo/);
   await setKey(false);
-  assert.equal(await answer({ mode: 'fast' }), 'Alpha one');
+  assert.equal((await api('/api/answer', { query, mode: 'fast' })).answer.points[0]?.text, 'Alpha one');
   await setKey(true);
   report.passed = true;
 } finally {

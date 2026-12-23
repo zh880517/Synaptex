@@ -169,14 +169,14 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
         toolTimeoutMs: this.workspaceToolTimeoutMs,
         workspace: {
           workspace: input.workspace, kbEnabled, kbContext, detector: input.detector,
-          documentGateway: input.documentGateway,
+          documentGateway: input.documentGateway, useProjectCode: input.useProjectCode,
           codeGraphAvailable: input.codeGraphAvailable === true, codeGraphBackend: input.codeGraphBackend,
           grepBackend: input.grepBackend, deadlineMs,
         },
       }),
       prompt: buildWorkspacePrompt({
         query: input.query, seeds, kbEnabled, kbContext,
-        documentsOnly: !!input.documentGateway,
+        documentsOnly: !!input.documentGateway && !input.useProjectCode,
         codegraphAvailable: input.codeGraphAvailable === true, maxAnswerChars,
         sectionTextLimit: this.sectionTextLimit, promptCharLimit: this.promptCharLimit,
       }),

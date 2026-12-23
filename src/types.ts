@@ -200,6 +200,8 @@ export interface AnswerRunner {
 
 /** `synaptex_answer` 带 workspace 的请求（工作区绝对路径；topK 作为 KB 候选上限）。 */
 export interface WorkspaceAnswerInput {
+  /** 由项目 MCP 端点指定，禁止继承父目录映射和额外全局源。 */
+  projectBound?: boolean;
   query: string;
   workspace: string;
   topK?: number;

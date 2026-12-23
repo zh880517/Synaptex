@@ -3,9 +3,18 @@ import { byId, el, clear, formatMs, request } from './ui.js';
 
 // 目录列表与内容请求各自排序。切换工作区时中止旧请求，迟到的回包也不能更新界面。
 let listing = 0;
+let registered = [];
+let recent = [];
 let pending;
 let returnTo;
 let resultSummary = '';
+
+function selectProjectSearch(projects, active) {
+  registered = projects;
+  setChoices(recent, active?.path || '');
+  resetSearch();
+  showScope();
+}
 
 function option(value, label) {
   const node = el('option', null, label);
@@ -15,10 +24,13 @@ function option(value, label) {
 
 function setChoices(paths, selected) {
   const select = byId('service-search-workspace');
-  const choices = new Set(paths);
+  const choices = new Set([...registered.map(item => item.path), ...paths]);
   if (selected && selected !== 'manual') choices.add(selected);
   select.replaceChildren(option('', '全局知识库'));
-  for (const path of choices) select.append(option(path, path));
+  for (const path of choices) {
+    const item = registered.find(entry => entry.path === path);
+    select.append(option(path, item ? item.name + ' · ' + path : path));
+  }
   select.append(option('manual', '输入其他工作区路径…'));
   select.value = selected;
 }
@@ -32,7 +44,8 @@ async function refreshSearchWorkspaces() {
   try {
     const { workspaces } = await api('GET', '/api/workspace-docs');
     if (id !== listing) return;
-    setChoices(workspaces, select.value);
+    recent = workspaces;
+    setChoices(recent, select.value);
     info.hidden = true;
   } catch (err) {
     if (id === listing) info.textContent = '读取工作区失败：' + describeError(err);
@@ -195,4 +208,4 @@ function bindSearch() {
   showScope();
 }
 
-export { bindSearch, refreshSearchWorkspaces };
+export { bindSearch, refreshSearchWorkspaces, selectProjectSearch };

@@ -24,6 +24,7 @@ import type { CodeGraphDetector } from '../workspace/detect.js';
 import type { GrepBackend } from '../workspace/grep.js';
 import {
   WorkspaceInputError,
+  workspacePathKey,
   validateWorkspaceInput,
   type WorkspaceEntry,
   type WorkspacesStore,
@@ -99,8 +100,9 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       this.log(`[workspace] resolve mapping failed for ${workspace}: ${errorMessage(error)}`);
       entry = undefined;
     }
+    if (input.projectBound && entry && workspacePathKey(entry.path) !== workspacePathKey(workspace)) entry = undefined;
     const kbContext = documentGateway ? requestContext({ federation: false })
-      : entry ? requestContext({ workspaceScope: { sourceIds: [entry.group], includeGlobal: true }, federation: false })
+      : entry ? requestContext({ workspaceScope: { sourceIds: [entry.group], includeGlobal: !input.projectBound }, federation: false })
         : undefined;
     const kbEnabled = kbContext !== undefined;
 
@@ -157,7 +159,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
 
     // 4) CodeGraph 状态/新鲜度检查（每次请求一次；必要时 sync；失败清缓存）。
     let available = false;
-    if (!documentGateway) {
+    if (!documentGateway || input.projectBound) {
       try {
         const budget = Math.max(1, remaining());
         const status = typeof this.deps.codeGraph.ensureFresh === 'function'
@@ -196,6 +198,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
           ...(kbContext === undefined ? {} : { kbContext }),
           detector: this.deps.codeGraph,
           codeGraphAvailable: available,
+          useProjectCode: input.projectBound && available,
           ...(this.deps.codeGraphBackend === undefined ? {} : { codeGraphBackend: this.deps.codeGraphBackend }),
           ...(this.deps.grepBackend === undefined ? {} : { grepBackend: this.deps.grepBackend }),
           ...(this.deps.maxAnswerChars === undefined ? {} : { maxAnswerChars: this.deps.maxAnswerChars }),

@@ -2,9 +2,9 @@
 
 本地知识检索网关。将本机 Markdown 目录或 OpenViking 知识库转成**章节级指针**，并按需用内嵌 DSH Agent 生成 **1~5 条最小关键点 + citations**，减少 Agent 读长文、占上下文。
 
-> **使用入口**　从 Windows 托盘打开服务台 `/settings`，也可以直接使用检索页 `/` 或 HTTP `/mcp`。服务台的「状态与设置」弹框可配置 LLM、知识源、工作区和 MCP 接入。HTTP、Web、MCP 与内嵌 DSH 共用一个 Node 进程，无用户 CLI。
+> **使用入口**　从 Windows 托盘打开服务台 `/settings`，也可以直接使用检索页 `/`。在侧栏添加工作区，进入概览设置文档目录、启用 CodeGraph 和接入项目 MCP。详见[项目接入](docs/knowledge/project-access.md)。HTTP、Web、MCP 与内嵌 DSH 共用一个 Node 进程，无用户 CLI。
 >
-> **T7 已落地（2026-12-08）**：包内**无用户 bin**；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`。旧命令只剩**内部维护**形态（`node dist/src/cli.js <cmd>`，见文末「内部维护命令」），不得写进安装/升级/发布说明。
+> **T7 已落地（2026-12-08）**：包内**无用户 bin**；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp/<工作区ID>`。旧命令只剩**内部维护**形态（`node dist/src/cli.js <cmd>`，见文末「内部维护命令」），不得写进安装/升级/发布说明。
 >
 > **T8 已落地（2026-12-08）**：托盘宿主已交付——**双击 `tray-host/synaptex-tray.vbs`** 即启（**无控制台窗口**、无需终端）；单击图标打开管理页、右键五项菜单、退出先优雅停服务。功能/排障/自启见 [tray-host/README.md](tray-host/README.md)。`tray-host/` **0.2.0 起随 npm 包发布**（覆盖 R-61 旧决定；`package.json#files` 与发布检查白名单均包含，已装包内的托盘入口由 `deploy/install.ps1` 创建快捷方式）。
 >
@@ -47,13 +47,15 @@
 !/.synaptex/config.json
 ```
 
-在 MCP 调用 `synaptex_answer` 时传入实际检出目录，例如 `{"workspace":"D:/Projects/Game-release","query":"伤害如何计算？"}`。只检查指定根目录。首次访问自动创建 `.synaptex/index.db`，开始监听并校验当前内容。全文就绪即可搜索，首次建库超出请求时限时会提示稍后重试。向量由本机 Ollama 的 bge-m3 在后台补齐，缺失时使用全文检索。启用回答模型后，候选文档内容会发给已配置的回答模型。
+项目 MCP 地址已绑定检出目录，调用 `synaptex_answer` 时只需传 `{"query":"伤害如何计算？"}`。只检查指定根目录。首次访问自动创建 `.synaptex/index.db`，开始监听并校验当前内容。全文就绪即可搜索，首次建库超出请求时限时会提示稍后重试。向量由本机 Ollama 的 bge-m3 在后台补齐，缺失时使用全文检索。启用回答模型后，候选文档内容会发给已配置的回答模型。
 
-有配置时只用本工作区文档，跳过全局知识源、工作区映射和代码工具。无回答模型时返回本库检索结果。非法配置会报错。删除配置会停止监听并保留数据库，下次请求沿用旧工作区流程。空闲 30 分钟释放连接，重新访问时自动校验。工作区索引不参与全局检索页的查询和重建。
+有配置时只检索本工作区文档，跳过全局知识源和组映射。本项目 CodeGraph 可用时可同时查证代码。无回答模型时返回本库检索结果。非法配置会报错。删除配置会停止监听并保留数据库，下次请求沿用旧工作区流程。空闲 30 分钟释放连接，重新访问时自动校验。工作区索引不参与全局检索页的查询和重建。
 
 在服务台「检索」选择工作区，或输入已配置的根目录绝对路径。点击命中标题即可预览带格式的 Markdown。参见[使用与排障](docs/knowledge/workspace-documents.md)和[开发任务及验证](docs/workspace-knowledge.md)。
 
 ## 安装
+
+Windows 直接使用安装包部署，开发和测试可从源码启动。
 
 ### Windows 本地部署（推荐）
 
@@ -69,7 +71,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 
 1. 从开始菜单启动 **Synaptex** → 托盘图标出现（无控制台窗口），单击或右键「打开管理页」→ `http://127.0.0.1:4318/settings`。
 2. 在管理页配置「知识源」，测试连接并保存。本地目录首次使用要点击「重建索引」。打开 `http://127.0.0.1:4318/` 即可检索。需要生成回答时再配置 LLM。
-3. MCP 客户端（DSH 等）指向 `http://127.0.0.1:4318/mcp`（Streamable HTTP，MCP 唯一入口）；stdio `mcp` 仅为内部兼容。
+3. 在侧栏添加工作区，概览中按客户端一键接入。迁移时移除客户端里的旧全局条目。
 4. 安装/更新后的运行态、快捷方式归属：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\status.ps1`。卸载：`deploy\uninstall.ps1`（默认保留数据目录，`-PurgeData` 才删）。
 5. 开机自启默认**关闭**（安装时加 `-Autostart` 可在启动文件夹创建 `Synaptex 托盘.lnk`；之后也可用已安装包内 `tray-host\install.ps1 -Enable/-Disable` 开关；不写注册表）。
 
@@ -119,6 +121,8 @@ npm pack               # 门禁通过后生成 tgz，不发布
 `package.json#license` 为 `UNLICENSED`：内部专有软件，仅限授权内部使用，不授予再分发/子许可/发布/销售权利，详见 [LICENSE](LICENSE)。第三方组件各自按自身条款授权、不受本许可影响，见 [NOTICE](NOTICE)（17 个直接运行依赖均为 MIT；完整依赖图与版本以 `package-lock.json` 为准）。
 
 ## 升级
+
+升级前请确认安装目录并备份服务数据。旧全局 MCP 地址需要迁移到项目配置。
 
 ### 使用更新工具（Windows，推荐）
 
@@ -175,6 +179,8 @@ node dist/src/cli.js answer 技能施法主链路 --mode fast  # 答案与 citat
 CI（`.github/workflows/ci.yml`，Node 24.x 和 26.x）覆盖 `npm ci` → `npm run build` → `node scripts/release.mjs --check --skip-build` → `npm test` → `node scripts/cli-probe.mjs --self-test` → `npm pack --dry-run` → 干净目录安装冒烟（断言 `dist/src/server/main.js` 存在、无 `.bin/synaptex`、启动后 `/health` 200、SIGTERM 优雅退出 0、端口释放）。CI **不跑**需要 live OpenViking/KB 的任何命令，也不跑 Windows 部署脚本；真实 KB/部署验收属发布前人工门禁。**已在本地 Node 24.24.0 + Windows PowerShell 5.1 实跑** `npm test`、`release.mjs --check`、`deploy/install.ps1`、`deploy/update.ps1`（成功与失败回滚）、`uninstall.ps1`（证据见 [部署验收记录](docs/deployment-acceptance.md)）；当前已知限制：publish 尚未执行（缺内网 registry/凭据）、CI 未在 GitHub Actions 真跑、真实 LLM/OpenViking 与托盘桌面交互待人工（详见 [开发计划 §6.4](docs/development-plan.md)）。
 
 ## 配置
+
+项目接入和文档目录在工作区概览维护。模型、共享知识源和知识源映射由设置弹框管理。
 
 ### 在服务台切换主题和保存设置
 
@@ -339,9 +345,8 @@ HTTP：
 | `GET/HEAD /api/settings/backups` | 已有 `config.json.bak-*` 列表（裸数组、倒序、≤200、无路径/内容） |
 | `GET/HEAD /api/settings/backups/download?name=` | 单个备份**原样字节**下载（名单成员 + 路径 + ≤1MiB 守卫） |
 | `GET/HEAD /api/settings/workspaces`、`PUT /api/settings/workspaces` | 工作区 → 知识库组映射视图 `{version, workspaces:[{path,group}], digest}` / 保存（`PUT` body `{workspaces, expectedDigest}`，需 CSRF 三条件与 digest 乐观锁；原子写 `<dataDir>/workspaces.json`；字段错 400、冲突 409 `ECONFLICT`；详见 [架构说明 §24.3](docs/architecture.md#243-设置-api-与页面)） |
-| `GET/HEAD /api/integration/agents` | MCP 接入检测：手动接入提示词 + DSH / Claude Code / Codex 目录检测与配置片段（只读） |
-
-`/api/integration/agents` 的 `server.tools` 仅 `synaptex_answer`；手动接入提示词与设置页 MCP 分区的工具表同步（仅 `synaptex_answer`，含 `workspace` 说明）。
+| `GET/HEAD /api/projects` | 列出本机已登记的工作区（独立存储在数据目录的 `projects.json`） |
+| `POST /api/projects/{add,rename,remove,status,graph,folder,connect}` | 添加、改名、移出、状态、初始化代码索引、设置文档目录和写入项目配置。需要控制台写请求头。添加使用 `path` 和可选 `name`，其余操作使用已登记的 `id`。 |
 
 `/api/search`、`/api/answer` 成功请求各向 stderr 输出一条单行 JSON 结构化日志（`event/query/queryChars/project/scopes/degraded/latencyMs/resultCount`，answer 另含 `mode/answerChars/citations/abstain`；query 截断到 120 字符，不打印请求头/密钥），可用 `createHttpServer({log:null})` 关闭。字段与口径见架构文档 §14。
 
@@ -349,13 +354,9 @@ HTTP：
 
 `/api/answer` 与 MCP `synaptex_answer` **不接联邦**（答案/citation 仍以 KB 为准；MCP 工具面已收窄为仅 `synaptex_answer`）。
 
-MCP（2026-12-16 起）：工具面**只有 `synaptex_answer`**（`synaptex_search` / `synaptex_expand` 已从 MCP 撤下；对应检索/展开能力保留在 HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具）。`synaptex_answer` 入参 `query`（必填）+ 可选 `workspace`（项目根绝对路径）、`topK`、`mode`、`project`、`scopes`，**不接联邦**：
+正式服务通过 `POST /mcp/<工作区ID>` 提供 `synaptex_answer`。客户端只需传 `query`，可选 `topK`。兼容同一根目录的 `workspace`，拒绝其他路径和 `project`、`scopes`、`mode`。旧全局地址返回 410。
 
-* 正常成功只返回一个 text block 的最终答案正文（纯文本，可含 Markdown；带 `workspace` 时代码引用直接写在正文，如 `src/gateway.ts:60-80`）；不返回 KB `results`/citations、代码结果数组或 DSH 信息。
-* 带 `workspace` 且路径非绝对/不存在/不是目录 → `isError`。有根目录配置时使用[工作区独立文档索引](#工作区独立文档索引)。无配置时进入工作区代码增强流程（工作区 → 知识库组映射、KB 种子、CodeGraph/grep 代码工具、内嵌 DSH 一站解答，详见 [架构说明 §24](docs/architecture.md) 与 [设计依据](docs/workspace-code-answer-plan.md)）。
-* **内嵌 DSH 不可用/未产出答案**（无 LLM key、启动/调用失败、超时、空答案、弃权）是唯一回退：返回 KB 命中 JSON `{query, degraded, results:[...], 按需 error/partial/sources}`（沿用原 `synaptex_search` 的结果形状），不含代码结果、不含 DSH 提示/字段；带 `workspace`、没有独立文档配置且未命中组映射时 `results: []`（不查 KB）。
-* 不传 `workspace` 走既有 fast/deep/auto 逻辑，MCP 层把 `answer.points[].text` 按顺序以 `\n` 连接为纯文本；`points` 为空/弃权/degraded/文本为空同样按未产出答案回退 KB JSON（回退的 `error` 只保留 KB 侧错误，剔除 DSH 失败段）。
-* 文档和源码只读。独立文档模式会写入工作区内的派生索引。旧工作区映射细节见架构文档 §24。
+已配置文档目录时使用工作区独立索引。否则仅使用与项目根目录完全匹配的知识源映射，不继承父目录或附加全局源。成功时返回答案正文，模型不可用或未产出答案时返回本项目命中 JSON。没有可用知识库时，回退结果为空。
 
 服务默认只监听 `127.0.0.1`，无鉴权，不面向公网。
 
@@ -374,7 +375,7 @@ M1.2 新增：
 * 多 KB / 项目范围：`sources[]` 配置 + `defaultProject`，`scope` 支持 `project` / `global`；
 * index.db v2（`documents.source_id/project`、`retrieval_log.project/scopes_json`、自动迁移）；
 * Gateway 多 source 扇出（global 权重/配额、单源 5s 超时、部分失败 `partial` 降级）；
-* HTTP/MCP/CLI 的 `project` / `scopes`（HTTP 空数组 400）；单源省略归属字段，可附带 `sectionId`；
+* HTTP/内部维护命令的 `project` / `scopes`（HTTP 空数组 400）；单源省略归属字段，可附带 `sectionId`；
 * 真实旧库自动迁移 v2 + 真实 OpenViking 的单 source 检索回归已跑通（2026-12-06，结论见 git 历史）。
 
 M1.3 新增（默认关闭；历史口径：下列 MCP `synaptex_search` 已于 2026-12-16 从 MCP 撤下，现 MCP 仅 `synaptex_answer`，见下文「工作区代码增强」与 [架构说明 §24](docs/architecture.md)）：
@@ -396,7 +397,7 @@ M1.4 新增（发布与运维，2026-12-07）：
 
 M2 T7 新增（无 CLI 迁移，2026-12-08）：
 
-* **用户面退出**：删除 npm `bin` 与 `synaptex` 可执行入口；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp`，开发期用 `npm run serve`（= `node dist/src/server/main.js`，唯一服务入口）。
+* **用户面退出**：删除 npm `bin` 与 `synaptex` 可执行入口；用户入口 = 托盘宿主（T8）+ Web 控制台 + `POST /mcp/<工作区ID>`，开发期用 `npm run serve`（= `node dist/src/server/main.js`，唯一服务入口）。
 * **命令收敛 8 → 5**：删除 `init` / `check` / `start`；保留 `index/search/answer/mcp/dsh-check` 为**内部维护命令**（`node dist/src/cli.js <cmd>`，非用户入口）；退出码契约不变（未知/空命令 2、参数错 2、运行失败 1、成功 0）。
 * **包面与门禁同步**：`package.json` 删 `bin` / `scripts.check` / `scripts.start`；CI 安装冒烟改为「服务入口 + `/health` + SIGTERM 退出 0 + 端口释放」，并负断言 `.bin/synaptex` 不存在；`npm pack` 清单 **154 项**（含 `dist/src/server/main.js` 与 `dist/src/cli.js`）、无 `.bin/`。
 * **文档**：README 用户章节零裸命令；架构文档新增 §19「无 CLI 迁移」；`AGENTS.md` 门禁段补内部维护入口。
@@ -444,10 +445,10 @@ Phase 2 · P4 新增（日志与备份导出，2026-12-09）：
 
 * **MCP 工具面收窄（破坏性变更）**：`tools/list` 只保留 `synaptex_answer`（新增非必填 `workspace`）；`synaptex_search`/`synaptex_expand` 从 MCP 撤下（HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具保留，契约不变）。正常成功由 JSON 结构变为纯文本答案正文；DSH 不可用/未产出答案时回退 KB 命中 JSON（沿用原 `synaptex_search` 结果形状，不含 DSH 提示；非 workspace 回退的 `error` 只保留 KB 侧错误段）。
 * **工作区 → 知识库组映射**：`<dataDir>/workspaces.json`（`{version:1, workspaces:[{path,group}]}`，独立文件，不写入 `config.json`、不参与配置导出/备份；路径规范化后按**路径段最长前缀**匹配，Windows 不区分大小写、POSIX 区分；组必须是当前 source id，保存时不要求目录存在）+ `GET/HEAD/PUT /api/settings/workspaces`（PUT 需 CSRF、`expectedDigest` 16 位小写 hex 乐观锁、原子写；409 `ECONFLICT` / 400 字段级 / 503）。
-* **设置页「工作区」分区**：第 3 个设置分区（排在 OpenViking 源之后；设置弹框共 **7 个分区**），表格维护路径/组（组下拉来自当前 source 列表），支持增删改/刷新/保存、字段级错误与 409 刷新；页面只用安全 DOM API，不预渲染映射内容。MCP 接入分区的工具表只列 `synaptex_answer`；`/api/integration/agents` 的 `server.tools=['synaptex_answer']` 与手动接入提示词同步。
+* **设置页「工作区」分区**：第 3 个设置分区（排在 OpenViking 源之后；设置弹框共 **7 个分区**），表格维护路径/组（组下拉来自当前 source 列表），支持增删改/刷新/保存、字段级错误与 409 刷新；页面只用安全 DOM API，不预渲染映射内容。MCP 接入分区的工具表只列 `synaptex_answer`。
 * **CodeGraph 检测与代码工具（内嵌 DSH 内部工具，不暴露为 MCP 工具）**：真实 `codegraph` CLI 定位（`SYNAPTEX_CODEGRAPH_PATH` 优先；Windows 用平台包 `node.exe + lib/dist/bin/codegraph.js`，不经 `cmd.exe`）与工作区索引检测；仅内存正向缓存（不可用不缓存、并发单飞）；过期判定 = `pendingChanges` 任一 >0、`index.reindexRecommended===true`、或 `index.state` 存在（含空串）且 `!=='complete'`；过期先 `codegraph sync`（20s）、`status` 5s；失败清缓存并回退 grep，**永不 `init`**。`codegraph_search`/`codegraph_read`/`code_grep` 固定契约（路径限工作区、`codegraph_read` >8000 字符截断、工具失败返回 `CODE_TOOL_ERROR` 不抛异常；`code_grep` 后端顺序 `rg` → `git grep` → 内置 Node 扫描，`git grep` 仅覆盖已跟踪文件（无 `rg` 时未跟踪文件不命中），内置扫描跳过 `.git`/`node_modules`/`.codegraph`/`dist`/`build`、符号链接、二进制与 >1MiB 文件）。
-* **带 `workspace` 的统一内嵌 DSH 流程**：KB 范围 = 组 source + 启用的 global source（内部 `workspaceScope`）；命中为空/低分/degraded/partial 不提前弃权，KB 种子交给 DSH；未命中组不查 KB、不注册 KB 工具。DSH prompt 要求即使 KB 足够也读相关代码、正文内用 workspace 相对路径 + 行范围引用、只输出答案正文；请求级固定预算（总 12 次调用，`knowledge_search` 4、`knowledge_expand` 2、`codegraph_search` 4、`codegraph_read` 4、`code_grep` 3；单工具 8s），整体 **55s 单一 deadline 从入口起算**（覆盖 KB 检索 + CodeGraph status/sync + DSH boot/create/followup/whenIdle），不读 `answer.budget`；最终正文按 `answer.maxAnswerChars`（默认 900）截断。
-* **装配与运行期**：workspace store/detector/代码工具后端在 `startService` 构造一次并跨热应用复用（CodeGraph 正向缓存不丢）；CLI `mcp`（内部 stdio）与 HTTP `/mcp` 共用同一 `createMcpServer` 工具契约。
+* **带 `workspace` 的统一内嵌 DSH 流程**：项目 MCP 的 KB 范围仅限本项目文档或同根映射的 source（内部 `workspaceScope`）；命中为空/低分/degraded/partial 不提前弃权，KB 种子交给 DSH；未命中组不查 KB、不注册 KB 工具。DSH prompt 要求即使 KB 足够也读相关代码、正文内用 workspace 相对路径 + 行范围引用、只输出答案正文；请求级固定预算（总 12 次调用，`knowledge_search` 4、`knowledge_expand` 2、`codegraph_search` 4、`codegraph_read` 4、`code_grep` 3；单工具 8s），整体 **55s 单一 deadline 从入口起算**（覆盖 KB 检索 + CodeGraph status/sync + DSH boot/create/followup/whenIdle），不读 `answer.budget`；最终正文按 `answer.maxAnswerChars`（默认 900）截断。
+* **装配与运行期**：workspace store/detector/代码工具后端在 `startService` 构造一次并跨热应用复用（CodeGraph 正向缓存不丢）；CLI `mcp`（内部 stdio）与项目 HTTP MCP 共享工具工厂，后者强制绑定工作区。
 * **测试与冒烟**：新增 12 个测试文件（映射存储/设置 API/导出备份、CodeGraph 检测、代码工具、MCP 工具面、answer workspace 流程/并发隔离/运行期复用、设置页行为等），全量 `npm test` **1587** 项 / 109 个测试文件 / 0 fail / 1 skipped；真实 CodeGraph 手工冒烟（不纳入自动门禁）已执行并留证（含 F1 修复后的真实 `git grep` 复验：已跟踪命中、未跟踪不命中、参数不含 `-s`），见下方「测试」与架构文档 §24.6/§24.9/§24.10。
 
 测试 **1587** 项（109 个测试文件，2026-12-16 工作区代码增强收口；用例只增：基线 1019 → 1036（T9）→ 1150（P2）→ 1237（P3）→ 1245（P3 返修 F1–F8）→ 1251（P3 独立测试）→ 1323（P4-A）→ 1363（P4-B）→ 1391（P4-C）→ 1434（P4-D 返修）→ 1445（P4 独立测试）→ 1451（管理页页签 +6）→ 1452（服务台壳 7 例，净 +1）→ 1459（MCP Agent 接入 +7）→ 1460（清理会话页残留 +1）→ 1461（MCP 接入移入设置弹框 +1）→ 1462（弹框叠加滚动锁 +1）→ 1566（第一轮工作区代码增强）→ 1587（第二轮修复/补测 +21））。

@@ -62,7 +62,8 @@ function formValue(id) {
 function syncModalOpenClass() {
   var settings = byId('settings-dialog');
   var agent = byId('agent-dialog');
-  var open = (settings && settings.open === true) || (agent && agent.open === true);
+  var project = byId('project-dialog');
+  var open = project?.open || (settings && settings.open === true) || (agent && agent.open === true);
   if (open) document.body.classList.add('syn-modal-open');
   else document.body.classList.remove('syn-modal-open');
 }

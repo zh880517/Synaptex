@@ -8,7 +8,7 @@
  * - CLI：空/未知/`--help`/已删命令/参数错误全部 exit 2，USAGE 恰 5 个内部命令；
  * - CI：YAML 合法 9 步、安装冒烟断言服务入口 + `/health` + SIGTERM 0 + 端口释放 + `.bin` 负断言；
  * - 静态迁移锁：`cli.ts` 5 case、无旧命令实现/裸命令、`startService` 唯一调用点、旧文案回归锁；
- * - 服务入口真实回归：spawn `dist/src/server/main.js` → `/health`、`/settings`、`POST /mcp` → 退出释放端口。
+ * - 服务入口真实回归：spawn `dist/src/server/main.js` → `/health`、`/settings`、`POST /mcp/<id>` → 退出释放端口。
  *
  * 全程只写 `makeTempDir` 的 `<repo>/.tmp/tests/**`（CLI 子进程用其临时 home）；不写用户目录、不触网。
  */
@@ -21,6 +21,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { WORKSPACE_ROOT, cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { registerProjectMcp } from './helpers/project-mcp.js';
 
 const PACKAGE_PATH = path.join(WORKSPACE_ROOT, 'package.json');
 const README_PATH = path.join(WORKSPACE_ROOT, 'README.md');
@@ -379,7 +380,7 @@ describe('T7 独立验收：迁移落地与服务入口', () => {
     assert.match(agents, /内部维护/);
   });
 
-  it('服务入口真实回归：main.js → /health、/settings、POST /mcp，退出后端口释放', async () => {
+  it('服务入口真实回归：main.js → /health、/settings、POST /mcp/<id>，退出后端口释放', async () => {
     const dir = makeTempDir('t7-entry-independent-');
     const reserved = await reservePort();
     const port = reserved.port;
@@ -428,7 +429,8 @@ describe('T7 独立验收：迁移落地与服务入口', () => {
       assert.match(settings.headers.get('content-security-policy') ?? '', /default-src 'self'/);
 
       // 3) T6 `/mcp` 在真实入口下可用：initialize 200 + serverInfo + 无 session。
-      const mcp = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      const endpoint = await registerProjectMcp(`http://127.0.0.1:${port}`, dir);
+      const mcp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
         body: JSON.stringify({

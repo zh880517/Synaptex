@@ -1,86 +1,35 @@
 import { state } from './state.js';
-import { describeError, api } from './api.js';
-import { byId, el, clear, syncModalOpenClass, request, copyText } from './ui.js';
-
-/** MCP 分区首次打开 / 重新检测时的并发去重（同一时刻只发一次检测请求）。 */
-var integrationLoading = false;
+import { byId, el, clear, syncModalOpenClass, copyText } from './ui.js';
+import { bindProjects, loadIntegration } from './projects.js';
 
 function renderAppDetails() {
-  var endpoint = window.location.origin + '/mcp';
-  var code = byId('mcp-endpoint');
-  if (code) code.textContent = endpoint;
-  var snippet = byId('mcp-snippet');
-  if (snippet) {
-    snippet.textContent = 'transport: streamable-http\nurl: ' + endpoint + '\nserverName: synaptex';
-  }
+  bindProjects(renderIntegration);
 }
 
-function renderIntegration(view) {
-  var manual = byId('integration-manual-prompt');
-  var status = byId('integration-status');
-  var list = byId('integration-agents');
-  if (manual) {
-    manual.textContent = view && view.manual && typeof view.manual.prompt === 'string'
-      ? view.manual.prompt
-      : '接入信息不可用。';
-  }
-  if (!list) return;
+function renderIntegration(view, project) {
+  state.integration = view;
+  const url = view?.server.url;
+  byId('integration-project').textContent = project ? project.name + ' · ' + project.path : '请先在概览选择工作区。';
+  byId('mcp-endpoint').textContent = url || '暂无可用地址';
+  byId('mcp-snippet').textContent = url ? 'transport: streamable-http\nurl: ' + url + '\nserverName: synaptex' : '暂无配置';
+  byId('integration-manual-prompt').textContent = view?.manual.prompt || '请选择可用的工作区';
+  byId('integration-manual-copy').hidden = !url;
+  const list = byId('integration-agents');
   clear(list);
-  if (!view || !Array.isArray(view.agents)) {
-    if (status) status.textContent = '未获取到本机 Agent 检测结果。';
-    return;
-  }
-  var detected = view.agents.filter(function (agent) { return agent.detected === true; }).length;
-  if (status) {
-    status.textContent = '检测完成：' + detected + '/' + view.agents.length
-      + ' 个工具可用；未检测到目录的工具不显示接入按钮。';
-  }
-  for (var i = 0; i < view.agents.length; i += 1) {
-    (function (agent) {
-      var card = el('div', 'syn-agent-card');
-      var head = el('div', 'syn-agent-head');
-      head.append(el('h3', null, String(agent.label)));
-      head.append(el(
-        'span',
-        agent.detected === true ? 'syn-agent-status syn-agent-status-ok' : 'syn-agent-status syn-agent-status-missing',
-        agent.detected === true ? '已检测到' : '未检测到',
-      ));
-      card.append(head);
-      card.append(el('p', 'syn-hint', '目录：' + String(agent.path || '-')));
-      if (agent.configPath) card.append(el('p', 'syn-agent-path', '配置：' + String(agent.configPath)));
-      if (agent.detected === true) {
-        var actions = el('div', 'syn-actions');
-        var button = el('button', 'syn-btn syn-btn-small', '接入');
-        button.type = 'button';
-        button.addEventListener('click', function () { openAgentDialog(agent); });
-        actions.append(button);
-        card.append(actions);
-      } else {
-        card.append(el('p', 'syn-hint', '未检测到目录，接入按钮已隐藏。'));
-      }
-      list.append(card);
-    })(view.agents[i]);
-  }
-}
-
-async function loadIntegration() {
-  if (integrationLoading) return;
-  integrationLoading = true;
-  var status = byId('integration-status');
-  if (status) status.textContent = '正在检测本机 Agent 目录…';
-  try {
-    await request(async function () {
-      try {
-        state.integration = await api('GET', '/api/integration/agents');
-        renderIntegration(state.integration);
-      } catch (err) {
-        state.integration = null;
-        renderIntegration(null);
-        if (status) status.textContent = '检测失败：' + describeError(err);
-      }
-    });
-  } finally {
-    integrationLoading = false;
+  byId('integration-status').textContent = view ? '配置仅适用于当前项目。' : '尚未加载项目配置。';
+  for (const agent of view?.agents || []) {
+    const card = el('div', 'syn-agent-card');
+    const button = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '查看配置片段');
+    button.type = 'button';
+    button.addEventListener('click', () => openAgentDialog({
+      label: agent.label, path: project.name, configPath: agent.path,
+      connected: agent.connected,
+      instructions: agent.error || '仅合并到当前项目中，保留其他配置。',
+      snippet: agent.id === 'codex' ? '[mcp_servers.synaptex]\nurl = "' + url + '"'
+        : JSON.stringify({ mcpServers: { synaptex: { type: 'http', url } } }, null, 2),
+    }));
+    card.append(el('h3', null, agent.label), el('p', 'syn-agent-path', agent.path), button);
+    list.append(card);
   }
 }
 
@@ -93,7 +42,7 @@ function openAgentDialog(agent) {
   var target = byId('agent-dialog-path');
   var snippet = byId('agent-dialog-snippet');
   if (title) title.textContent = String(agent.label) + ' 接入';
-  if (sub) sub.textContent = (agent.detected === true ? '已检测到：' : '未检测到：') + String(agent.path || '');
+  if (sub) sub.textContent = (agent.connected ? '已配置：' : '未接入：') + String(agent.path || '');
   if (instructions) instructions.textContent = String(agent.instructions || '');
   if (target) target.textContent = '配置目标：' + String(agent.configPath || '');
   if (snippet) snippet.textContent = String(agent.snippet || '');

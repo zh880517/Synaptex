@@ -33,7 +33,7 @@ export interface CommandResult {
 export type CommandRunner = (
   command: string,
   args: readonly string[],
-  options: { timeoutMs: number; cwd?: string },
+  options: { timeoutMs: number; cwd?: string; env?: NodeJS.ProcessEnv },
 ) => Promise<CommandResult>;
 
 /** 旧内部执行器形状（保留给 codegraph/grep 内部兼容）。 */
@@ -68,7 +68,7 @@ export const defaultCommandRunner: CommandRunner = (command, args, options) => n
   try {
     child = spawn(command, [...args], {
       cwd: options.cwd,
-      env: process.env,
+      env: options.env ?? process.env,
       windowsHide: true,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -358,10 +358,18 @@ export function locateCodeGraphCli(options: LocateCliOptions = {}): CodeGraphCom
 
 export interface CodeGraphStatusJson {
   initialized?: unknown;
+  projectPath?: unknown;
   version?: unknown;
   pendingChanges?: { added?: unknown; modified?: unknown; removed?: unknown } | null;
   index?: { reindexRecommended?: unknown; state?: unknown } | null;
   [key: string]: unknown;
+}
+
+/** status 会向上查找最近的索引。不能用父级的索引回答子工作区的问题。 */
+export function isProjectIndex(status: CodeGraphStatusJson, root: string, platform = process.platform): boolean {
+  if (status.projectPath === undefined) return true; // 兼容未返回 projectPath 的旧版。
+  return typeof status.projectPath === 'string' && joinImpl(platform).isAbsolute(status.projectPath)
+    && workspacePathKey(status.projectPath, platform) === workspacePathKey(root, platform);
 }
 
 /** 解析 `codegraph status --json` 输出（容忍前后噪声文本；取首个 `{` 到末个 `}` 兜底）。 */
@@ -679,6 +687,7 @@ export class CodeGraphDetectorImpl implements CodeGraphDetectLike {
     const parsed = parseCodeGraphStatus(status.stdout);
     if (parsed === undefined) return fail('status output is not valid JSON');
     if (parsed.initialized !== true) return fail('index not initialized');
+    if (!isProjectIndex(parsed, normalized, this.platform)) return fail('index belongs to another workspace');
     if (isCodeGraphIndexStale(parsed)) {
       const syncBudget = budgetLeft();
       if (syncBudget !== undefined && syncBudget <= 0) return fail('budget exhausted before sync');

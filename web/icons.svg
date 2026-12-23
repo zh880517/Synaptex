@@ -25,4 +25,8 @@
   <symbol id="moon" viewBox="0 0 24 24">
     <path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/>
   </symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="projects" viewBox="0 0 24 24"><path d="M3 6h18M3 12h14M3 18h9"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M2 7V5h7l3 3h10v12H2z"/></symbol>
+  <symbol id="graph" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 7.5v9M18 8.5c0 6-12 2-12 8"/></symbol>
 </svg>

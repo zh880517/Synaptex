@@ -1,196 +1,128 @@
-/**
- * MCP 接入检测（模块 + HTTP 契约）。
- *
- * 检测只读：测试在 `.tmp/tests` 里造 `~/.dsh`、`~/.claude.json`、`~/.codex`，
- * 断言不会碰真实用户目录；接入片段只做字符串，不写外部工具配置。
- */
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { defaultConfig } from '../src/config.js';
-import { buildMcpIntegrationView } from '../src/integration/agents.js';
-import { createHttpServer } from '../src/server/index.js';
-import type { HttpConsoleDeps } from '../src/server/index.js';
-import type { GatewayRunner, SearchResponse } from '../src/types.js';
+import { Projects } from '../src/integration/agents.js';
+import { ProjectGraph } from '../src/workspace/project-graph.js';
+import { createHttpServer, type HttpConsoleDeps } from '../src/server/index.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 
-const URL = 'http://127.0.0.1:4318/mcp';
-
-const gateway: GatewayRunner = {
-  async search(query: string): Promise<SearchResponse> {
-    return { query, results: [], latencyMs: 1, degraded: false };
-  },
-};
-
-function makeHome(): string {
-  const dir = makeTempDir('agent-integration-');
-  mkdirSync(path.join(dir, '.dsh', 'profiles', 'desktop'), { recursive: true });
-  writeFileSync(path.join(dir, '.claude.json'), '{}\n', 'utf8');
-  mkdirSync(path.join(dir, '.codex'), { recursive: true });
-  writeFileSync(path.join(dir, '.codex', 'config.toml'), '[features]\n', 'utf8');
-  return dir;
+async function setup(t: TestContext, enabled = true) {
+  const data = makeTempDir('project-api-');
+  const root = makeTempDir('repo-', data);
+  const graph = new ProjectGraph(() => undefined);
+  const server = createHttpServer({
+    gateway: { async search(query) { return { query, results: [], latencyMs: 0, degraded: false }; } },
+    config: defaultConfig(), log: null,
+    console: enabled ? { projects: new Projects(data, graph) } as HttpConsoleDeps : undefined,
+  });
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    cleanupTempDir(data);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const post = async (action: string, body: object, status = 200) => {
+    const result = await fetch(url + '/api/projects/' + action, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-synaptex-request': '1' },
+      body: JSON.stringify(body),
+    });
+    const text = await result.text();
+    assert.equal(result.status, status, text);
+    return JSON.parse(text);
+  };
+  return { root, post, url, data };
 }
 
-const created: string[] = [];
-
-after(() => {
-  for (const dir of created) cleanupTempDir(dir);
+test('添加工作区不写项目，文件夹名兜底，改名与重新装配保留地址', async t => {
+  const { root, post, data } = await setup(t);
+  const p = await post('add', { path: root });
+  assert.equal(p.name, path.basename(root));
+  await post('add', { path: root + path.sep }, 400);
+  await post('rename', { id: p.id, name: ' 分支甲 ' });
+  assert.deepEqual(new Projects(data).list(), [{ ...p, name: '分支甲' }]);
+  assert.equal(existsSync(path.join(root, '.synaptex')), false);
+  assert.equal(existsSync(path.join(root, '.codex')), false);
 });
 
-describe('MCP 接入检测（模块）', () => {
-  it('检测 DSH / Claude Code / Codex 目录并生成各自格式的配置片段', () => {
-    const home = makeHome();
-    created.push(home);
-    const view = buildMcpIntegrationView({ mcpUrl: URL, home });
-
-    assert.equal(view.server.name, 'synaptex');
-    assert.equal(view.server.transport, 'streamable-http');
-    assert.equal(view.server.url, URL);
-    assert.deepEqual(view.server.tools, ['synaptex_answer']);
-    assert.match(view.manual.prompt, /synaptex_answer/);
-    assert.match(view.manual.prompt, /workspace/);
-    assert.equal(view.manual.prompt.includes('synaptex_search'), false);
-    assert.equal(view.manual.prompt.includes('synaptex_expand'), false);
-    assert.match(view.manual.prompt, /streamable-http/);
-    assert.ok(view.manual.prompt.includes(URL));
-
-    const dsh = view.agents.find((agent) => agent.id === 'dsh');
-    const claude = view.agents.find((agent) => agent.id === 'claude');
-    const codex = view.agents.find((agent) => agent.id === 'codex');
-    assert.ok(dsh && claude && codex);
-    assert.equal(dsh.detected, true);
-    assert.equal(claude.detected, true);
-    assert.equal(codex.detected, true);
-    assert.equal(dsh.path, '~/.dsh');
-    assert.equal(dsh.configPath, '~/.dsh/profiles/desktop/cordis.patch.yml');
-    assert.deepEqual(dsh.profiles, ['desktop']);
-    assert.match(dsh.snippet, /@deepseek-ai\/dsh-mcp-client/);
-    assert.ok(dsh.snippet.includes(URL));
-
-    assert.equal(claude.configPath, '~/.claude.json');
-    const claudeConfig = JSON.parse(claude.snippet) as {
-      mcpServers: { synaptex: { type: string; url: string } };
-    };
-    assert.equal(claudeConfig.mcpServers.synaptex.type, 'http');
-    assert.equal(claudeConfig.mcpServers.synaptex.url, URL);
-
-    assert.equal(codex.configPath, '~/.codex/config.toml');
-    assert.ok(codex.snippet.includes('[mcp_servers.synaptex]'));
-    assert.ok(codex.snippet.includes(`url = "${URL}"`));
-  });
-
-  it('目录不存在时 detected=false，仍给出预期目标但 UI 可隐藏按钮', () => {
-    const home = makeTempDir('agent-integration-empty-');
-    created.push(home);
-    const view = buildMcpIntegrationView({ mcpUrl: URL, home });
-    for (const agent of view.agents) {
-      assert.equal(agent.detected, false, `${agent.id} 不应被检测到`);
-      assert.ok(agent.configPath.startsWith('~/'), `${agent.id} 应有展示用目标路径`);
-    }
-    assert.equal(view.agents.find((agent) => agent.id === 'dsh')?.configPath, '~/.dsh/profiles/<profile>/cordis.patch.yml');
-  });
-
-  it('DSH 多个 profile 时使用 <profile> 占位并列出 profile', () => {
-    const home = makeTempDir('agent-integration-multi-');
-    created.push(home);
-    mkdirSync(path.join(home, '.dsh', 'profiles', 'web'), { recursive: true });
-    mkdirSync(path.join(home, '.dsh', 'profiles', 'desktop'), { recursive: true });
-    const view = buildMcpIntegrationView({ mcpUrl: URL, home });
-    const dsh = view.agents.find((agent) => agent.id === 'dsh');
-    assert.ok(dsh);
-    assert.deepEqual(dsh.profiles, ['desktop', 'web']);
-    assert.equal(dsh.configPath, '~/.dsh/profiles/<profile>/cordis.patch.yml');
-    assert.match(dsh.instructions, /desktop \/ web/);
-  });
-
-  it('CODEX_HOME 可覆盖检测目录', () => {
-    const home = makeTempDir('agent-integration-env-');
-    created.push(home);
-    const codexHome = path.join(home, 'custom-codex');
-    mkdirSync(codexHome, { recursive: true });
-    const view = buildMcpIntegrationView({
-      mcpUrl: URL,
-      home,
-      env: { CODEX_HOME: codexHome },
-    });
-    const codex = view.agents.find((agent) => agent.id === 'codex');
-    assert.ok(codex);
-    assert.equal(codex.detected, true);
-    assert.equal(codex.path, '~/custom-codex');
-    assert.equal(codex.configPath, '~/custom-codex/config.toml');
-  });
+test('项目接口拒绝缺请求头、非法目录、未注册 ID 和未知客户端', async t => {
+  const { root, post, url } = await setup(t);
+  assert.equal((await fetch(url + '/api/projects/add', { method: 'POST', body: '{}' })).status, 403);
+  await post('add', { path: 'relative' }, 400);
+  await post('add', { path: path.parse(root).root }, 400);
+  await post('connect', { path: root, agent: 'codex' }, 400);
+  const p = await post('add', { path: root });
+  await post('connect', { id: p.id, agent: '../' }, 400);
+  assert.equal((await fetch(url + '/api/integration/agents')).status, 404);
 });
 
-describe('GET /api/integration/agents', () => {
-  const servers: ReturnType<typeof createHttpServer>[] = [];
-
-  async function start(consoleDeps: HttpConsoleDeps | undefined): Promise<number> {
-    const server = createHttpServer({
-      gateway,
-      config: defaultConfig(),
-      log: null,
-      ...(consoleDeps === undefined ? {} : { console: consoleDeps }),
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', () => resolve());
-    });
-    servers.push(server);
-    return (server.address() as AddressInfo).port;
+test('项目配置仅写选中的客户端，检测使用当前实际端口与项目地址', async t => {
+  const { root, post, url } = await setup(t);
+  const { id } = await post('add', { path: root });
+  const { integration, graph } = await post('status', { id });
+  assert.equal(graph.enabled, false);
+  assert.equal(integration.server.url, url + '/mcp/' + id);
+  assert.deepEqual(integration.server.tools, ['synaptex_answer']);
+  assert.ok(integration.manual.prompt.includes(integration.server.url));
+  assert.deepEqual(integration.agents.map((a: any) => a.connected), [false, false, false]);
+  for (const agent of integration.agents) {
+    assert.equal(existsSync(path.join(root, agent.path)), false);
+    const result = await post('connect', { id, agent: agent.id });
+    assert.equal(result.integration.agents.find((a: any) => a.id === agent.id).connected, true);
+    assert.ok(readFileSync(path.join(root, agent.path), 'utf8').includes(integration.server.url));
   }
+});
 
-  after(async () => {
-    for (const server of servers) {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  });
-
-  function fakeDeps(): HttpConsoleDeps {
-    return {
-      settings: { snapshot: () => ({ digest: 'd', invalid: [], exists: true }) },
-      llm: {} as HttpConsoleDeps['llm'],
-      sources: {} as HttpConsoleDeps['sources'],
-      dataDir: 'C:\\integration',
-      startedAt: Date.now(),
-      agentIntegration: {
-        view: (input) => {
-          const view = buildMcpIntegrationView({ mcpUrl: input.mcpUrl, home: 'C:\\empty-home' });
-          return view;
-        },
-      },
-    };
+test('文档目录必须在工作区内，保留排除规则，拒绝陈旧提交', async t => {
+  const { root, post, data } = await setup(t);
+  const { id } = await post('add', { path: root });
+  const docs = path.join(root, 'docs');
+  mkdirSync(docs);
+  const { digest } = (await post('status', { id })).docs;
+  for (const folder of [data, '../', 'missing', '.hidden', 'docs/**']) {
+    await post('folder', { id, digest, folder }, 400);
   }
+  const first = await post('folder', { id, digest, folder: docs });
+  assert.equal(first.docs.folder, 'docs');
+  assert.deepEqual(first.docs.include, ['docs/**/*.md']);
+  await post('folder', { id, digest, folder: '.' }, 409);
+  const file = path.join(root, '.synaptex/config.json');
+  writeFileSync(file, JSON.stringify({ version: 1, include: ['docs/**/*.md'], exclude: ['docs/draft/**'] }));
+  const latest = await post('status', { id });
+  const all = await post('folder', { id, folder: '.', digest: latest.docs.digest });
+  assert.deepEqual(all.docs.include, ['**/*.md']);
+  assert.deepEqual(all.docs.exclude, ['docs/draft/**']);
+});
 
-  it('200：使用实际监听端点生成 mcpUrl，返回手动提示词与 agent 列表', async () => {
-    const port = await start(fakeDeps());
-    const response = await fetch(`http://127.0.0.1:${port}/api/integration/agents`);
-    assert.equal(response.status, 200);
-    const body = await response.json() as {
-      server: { url: string };
-      manual: { prompt: string };
-      agents: { id: string }[];
-    };
-    assert.equal(body.server.url, `http://127.0.0.1:${port}/mcp`);
-    assert.match(body.manual.prompt, new RegExp(`127\\.0\\.0\\.1:${port}/mcp`));
-    assert.deepEqual(body.agents.map((agent) => agent.id), ['dsh', 'claude', 'codex']);
-  });
+test('不能从概览覆盖自定义范围和损坏的配置', async t => {
+  const { root, post } = await setup(t);
+  const { id } = await post('add', { path: root });
+  mkdirSync(path.join(root, '.synaptex'));
+  const file = path.join(root, '.synaptex/config.json');
+  const value = JSON.stringify({ version: 1, include: ['**/*.md', 'README.md'] });
+  writeFileSync(file, value);
+  const { docs } = await post('status', { id });
+  assert.equal(docs.folder, null);
+  await post('folder', { id, digest: docs.digest, folder: '.' }, 400);
+  assert.equal(readFileSync(file, 'utf8'), value);
+  writeFileSync(file, '{');
+  assert.match((await post('status', { id })).docs.error, /配置|config/);
+});
 
-  it('HEAD 200；POST 405 + allow GET', async () => {
-    const port = await start(fakeDeps());
-    const head = await fetch(`http://127.0.0.1:${port}/api/integration/agents`, { method: 'HEAD' });
-    assert.equal(head.status, 200);
-    const post = await fetch(`http://127.0.0.1:${port}/api/integration/agents`, { method: 'POST' });
-    assert.equal(post.status, 405);
-    assert.equal(post.headers.get('allow'), 'GET');
-  });
+test('工作区列表 HEAD 与方法保护，损坏时禁止覆盖', async t => {
+  const { url, post, data, root } = await setup(t);
+  const endpoint = url + '/api/projects';
+  assert.equal((await fetch(endpoint, { method: 'HEAD' })).status, 200);
+  assert.equal((await fetch(endpoint, { method: 'POST' })).status, 405);
+  const file = path.join(data, 'projects.json');
+  writeFileSync(file, '{');
+  await post('add', { path: root }, 503);
+  assert.equal(readFileSync(file, 'utf8'), '{');
+});
 
-  it('未装配 console/agentIntegration → 503 EUNAVAILABLE', async () => {
-    const port = await start(undefined);
-    const response = await fetch(`http://127.0.0.1:${port}/api/integration/agents`);
-    assert.equal(response.status, 503);
-    const body = await response.json() as { error?: { code?: string } };
-    assert.equal(body.error?.code, 'EUNAVAILABLE');
-  });
+test('未装配项目管理时返回 503', async t => {
+  const { url } = await setup(t, false);
+  assert.equal((await fetch(url + '/api/projects')).status, 503);
 });

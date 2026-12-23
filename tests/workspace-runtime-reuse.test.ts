@@ -23,6 +23,7 @@ import type {
 } from '../src/types.js';
 import { createCodeGraphDetector, type CodeGraphDetector } from '../src/workspace/detect.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { registerProjectMcp } from './helpers/project-mcp.js';
 
 const STATUS_JSON = JSON.stringify({
   initialized: true,
@@ -153,7 +154,7 @@ describe('R5 workspace runtime 跨热应用复用（行为级）', () => {
 
       // HTTP /mcp 的 workspace 分支：走热应用后新装配的 WorkspaceAnswerService + 同一 runtime/store。
       const client = new Client({ name: 'ws-runtime-reuse-test', version: '0.0.0' });
-      const transport = new StreamableHTTPClientTransport(new URL(`${handle.url}/mcp`));
+      const transport = new StreamableHTTPClientTransport(await registerProjectMcp(handle.url, workspace));
       await client.connect(transport);
       try {
         const result = await client.callTool({
@@ -178,9 +179,9 @@ describe('R5 workspace runtime 跨热应用复用（行为级）', () => {
       assert.equal(ensureFreshCalls.length, 1);
       assert.equal(statusRuns, 1);
       assert.equal(handle.workspaceRuntime.detector, spyDetector);
-      // gateway 面向新配置装配（g1 仍在），检索 context 为组 g1 + global。
+      // gateway 面向新配置装配（g1 仍在），项目端点只查组 g1，排除 global。
       assert.deepEqual(gatewayCalls[0]?.context, {
-        workspaceScope: { sourceIds: ['g1'], includeGlobal: true },
+        workspaceScope: { sourceIds: ['g1'], includeGlobal: false },
         federation: false,
       });
     } finally {

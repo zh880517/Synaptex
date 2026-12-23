@@ -1,187 +1,145 @@
-/**
- * MCP 接入信息（只读检测 + 配置片段）：
- *
- * - 只检查本机是否**存在** DSH / Claude Code / Codex 的用户目录，不读取它们的配置内容；
- * - 不写入任何外部工具配置：页面只展示目标路径、配置片段和手动接入提示词，由用户复制/合并；
- * - 所有路径只在展示层折叠为 `~/...`，不改变实际检测位置。
- */
-import { existsSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
+import { isVisiblePath, validateMarkdownRoot } from '../kb/markdown.js';
+import { digestOf, serializeConfig, writeConfigAtomic } from '../settings/config-store.js';
+import { SettingsError } from '../settings/errors.js';
+import { readKnowledgeConfig } from '../workspace/knowledge-config.js';
+import { ProjectGraph } from '../workspace/project-graph.js';
+import { validateWorkspaceInput, workspacePathKey } from '../workspace/store.js';
+import { connectProjectAgent, projectAgents } from './project-files.js';
 
-export type AgentIntegrationId = 'dsh' | 'claude' | 'codex';
-export type AgentConfigFormat = 'yaml' | 'json' | 'toml';
+const name = z.string().trim().max(80).refine(value => !/[\u0000-\u001f]/.test(value));
+const project = z.object({
+  id: z.string().uuid(),
+  path: z.string().refine(root => !validateMarkdownRoot(root) && path.resolve(root) === root),
+  name,
+}).strict();
+const registry = z.object({ version: z.literal(1), projects: z.array(project) }).strict();
+type Project = z.infer<typeof project>;
 
-export interface McpAgentIntegration {
-  id: AgentIntegrationId;
-  label: string;
-  detected: boolean;
-  /** 展示用目录（`~/...`）。 */
-  path: string;
-  /** 展示用配置文件（`~/...`）；未检测到目录也给出预期目标。 */
-  configPath: string;
-  format: AgentConfigFormat;
-  /** DSH 当前检测到的 profile 目录名（其它工具为空）。 */
-  profiles?: readonly string[];
-  snippet: string;
-  instructions: string;
+function invalid(message: string): never {
+  throw new SettingsError(message, { code: 'EINVALID' });
 }
 
-export interface McpIntegrationView {
-  server: {
-    name: 'synaptex';
-    transport: 'streamable-http';
-    url: string;
-    tools: readonly string[];
-  };
-  manual: {
-    prompt: string;
-  };
-  agents: readonly McpAgentIntegration[];
+function rootDirectory(input: unknown): string {
+  if (typeof input !== 'string') invalid('请填写本机项目绝对路径。');
+  const unsafe = validateMarkdownRoot(input.trim());
+  if (unsafe) invalid(unsafe);
+  const result = validateWorkspaceInput(input);
+  if (!result.ok) invalid(result.message);
+  const root = realpathSync.native(result.path);
+  if (path.relative(root, result.path) || lstatSync(result.path).isSymbolicLink()) invalid('请选择真实目录，不能经过符号链接。');
+  return root;
 }
 
-export interface BuildMcpIntegrationOptions {
-  mcpUrl: string;
-  home?: string;
-  env?: NodeJS.ProcessEnv;
+function displayName(value: unknown, root: string) {
+  const parsed = name.safeParse(value ?? '');
+  if (!parsed.success) invalid('工作区名称最多 80 个字符，不能包含控制字符。');
+  return parsed.data || path.basename(root).slice(0, 80);
 }
 
-const TOOL_NAMES = ['synaptex_answer'] as const;
-
-function displayPath(target: string, home: string): string {
-  const relative = path.relative(home, target);
-  if (relative === '') return '~';
-  if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
-    return `~/${relative.split(path.sep).join('/')}`;
-  }
-  return target;
+function knowledge(root: string) {
+  const config = readKnowledgeConfig(root);
+  const include = config?.include ?? [];
+  const first = include[0];
+  const folder = !first ? '' : include.length !== 1 ? null : first === '**/*.md' ? '.'
+    : /^[^*?]+\/\*\*\/\*\.md$/.test(first) ? first.slice(0, -8) : null;
+  return { folder, include, exclude: config?.exclude ?? [], digest: digestOf(JSON.stringify(config ?? null)) };
 }
 
-function readProfileNames(profilesDir: string): string[] {
-  try {
-    return readdirSync(profilesDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort();
-  } catch {
-    return [];
-  }
+function setFolder(root: string, raw: unknown, digest: unknown) {
+  let current;
+  try { current = knowledge(root); }
+  catch { invalid('无法读取 .synaptex/config.json，请先检查配置。'); }
+  if (current.digest !== digest) throw new SettingsError('索引配置已变化，请刷新后重试。', { code: 'ECONFLICT' });
+  if (current.folder === null) invalid('请在 .synaptex/config.json 中编辑自定义范围。');
+  if (typeof raw !== 'string' || !raw.trim()) invalid('请填写已有目录。');
+  const value = raw.trim().replaceAll('\\', '/');
+  const relative = path.isAbsolute(value) ? path.relative(root, value).split(path.sep).join('/') || '.' : value;
+  if (relative !== '.' && (!isVisiblePath(relative) || /[!*?{}\[\]()|]/.test(relative) || relative.length > 504
+    || relative !== relative.trim())) invalid('请选择工作区内的普通文件夹。');
+  const target = path.resolve(root, relative);
+  rootDirectory(target);
+  const include = [relative === '.' ? '**/*.md' : relative + '/**/*.md'];
+  const text = serializeConfig({ version: 1, include, exclude: current.exclude });
+  if (Buffer.byteLength(text) > 65536) invalid('索引配置过大。');
+  writeConfigAtomic(path.join(root, '.synaptex', 'config.json'), text);
 }
 
-function manualPrompt(url: string): string {
-  return [
-    '你正在接入本机 Synaptex 提供的 MCP 服务。请把它加入你自己的 MCP 工具配置并验证：',
-    '',
-    '  serverName: synaptex',
-    '  transport: streamable-http',
-    `  url: ${url}`,
-    '',
-    '接入后调用 tools/list，确认存在以下工具：',
-    '  - synaptex_answer：一站式解答，一次调用返回最终答案正文；可传 workspace（项目根绝对路径）',
-    '    若根目录有 .synaptex/config.json，首次调用自动建库并只查该工作区文档。其他工作区按映射和代码查证。',
-    '然后用 synaptex_answer 提问（例如“技能释放主链路”）做一次端到端验证；',
-    '若在项目内使用，可同时传 workspace 参数验证文档或代码引用。',
-    '',
-    '注意：只修改你自己的 MCP 配置；已有同名 server 先检查并复用/更新，不要重复添加；',
-    '不要修改 Synaptex 的配置。服务只监听 127.0.0.1，不要尝试公网访问。',
-  ].join('\n');
-}
-
-export function buildMcpIntegrationView(options: BuildMcpIntegrationOptions): McpIntegrationView {
-  const home = path.resolve(options.home ?? homedir());
-  const env = options.env ?? process.env;
-  const url = String(options.mcpUrl || '').trim().replace(/\/+$/, '')
-    || 'http://127.0.0.1:4318/mcp';
-
-  const dshHome = path.join(home, '.dsh');
-  const dshProfilesDir = path.join(dshHome, 'profiles');
-  const dshProfiles = readProfileNames(dshProfilesDir);
-  const dshDetected = existsSync(dshHome) || dshProfiles.length > 0;
-  const dshProfileName = dshProfiles.length === 1 ? dshProfiles[0]! : '<profile>';
-  const dshConfig = path.join(dshProfilesDir, dshProfileName, 'cordis.patch.yml');
-  const dshSnippet = [
-    '- insert:',
-    '    - id: synaptex-mcp',
-    "      name: '@deepseek-ai/dsh-mcp-client'",
-    '      config:',
-    '        serverName: synaptex',
-    '        transport: streamable-http',
-    `        url: ${url}`,
-    '        failOnStartupError: true',
-  ].join('\n');
-
-  const claudeHome = env.CLAUDE_CONFIG_DIR?.trim()
-    ? path.resolve(env.CLAUDE_CONFIG_DIR.trim())
-    : path.join(home, '.claude');
-  const claudeJson = path.join(home, '.claude.json');
-  const claudeDetected = existsSync(claudeJson) || existsSync(claudeHome);
-  const claudeSnippet = JSON.stringify({
-    mcpServers: {
-      synaptex: {
-        type: 'http',
-        url,
-      },
-    },
-  }, null, 2);
-
-  const codexHome = env.CODEX_HOME?.trim()
-    ? path.resolve(env.CODEX_HOME.trim())
-    : path.join(home, '.codex');
-  const codexConfig = path.join(codexHome, 'config.toml');
-  const codexDetected = existsSync(codexHome);
-  const codexSnippet = [
-    '[mcp_servers.synaptex]',
-    `url = "${url}"`,
-  ].join('\n');
-
-  const profilesText = dshProfiles.length === 0
-    ? '未检测到 profile 子目录，请按实际 profile 名替换 <profile>'
-    : dshProfiles.length === 1
-      ? `profile：${dshProfiles[0]}`
-      : `检测到 profile：${dshProfiles.join(' / ')}，请选择 DSH 当前使用的那个`;
-
+export function buildMcpIntegrationView(url: string, root: string) {
   return {
-    server: {
-      name: 'synaptex',
-      transport: 'streamable-http',
-      url,
-      tools: [...TOOL_NAMES],
-    },
-    manual: {
-      prompt: manualPrompt(url),
-    },
-    agents: [
-      {
-        id: 'dsh',
-        label: 'DSH',
-        detected: dshDetected,
-        path: displayPath(dshHome, home),
-        configPath: displayPath(dshConfig, home),
-        format: 'yaml',
-        profiles: dshProfiles,
-        snippet: dshSnippet,
-        instructions: `把下面的 insert 条目追加到 DSH 当前 profile 的 ${displayPath(dshConfig, home)}（${profilesText}），重启 DSH 生效。`,
-      },
-      {
-        id: 'claude',
-        label: 'Claude Code',
-        detected: claudeDetected,
-        path: displayPath(claudeHome, home),
-        configPath: displayPath(claudeJson, home),
-        format: 'json',
-        snippet: claudeSnippet,
-        instructions: `把 synaptex 条目合并进 ${displayPath(claudeJson, home)} 的 mcpServers（不要覆盖其他 server），重启 Claude Code；也可以运行 claude mcp add --transport http synaptex ${url}。`,
-      },
-      {
-        id: 'codex',
-        label: 'Codex',
-        detected: codexDetected,
-        path: displayPath(codexHome, home),
-        configPath: displayPath(codexConfig, home),
-        format: 'toml',
-        snippet: codexSnippet,
-        instructions: `把下面的表追加到 ${displayPath(codexConfig, home)}（用户级；也可放在项目的 .codex/config.toml），重启 Codex。`,
-      },
-    ],
+    server: { name: 'synaptex', transport: 'streamable-http', url, tools: ['synaptex_answer'] },
+    manual: { prompt: '只在当前项目配置 synaptex（streamable-http），地址 ' + url
+      + '。保留其他服务器，不修改用户级配置。验证 synaptex_answer，仅需传 query，workspace 已由地址绑定。' },
+    agents: projectAgents(root, url),
   };
+}
+
+/** 注册表独立于旧知识源映射。每次从服务数据目录读，写操作在同一事件循环内完成。 */
+export class Projects {
+  private readonly file: string;
+  constructor(dir: string, private readonly graph = new ProjectGraph()) {
+    this.file = path.join(dir, 'projects.json');
+  }
+
+  list(): Project[] {
+    const stat = lstatSync(this.file, { throwIfNoEntry: false });
+    if (!stat) return [];
+    try {
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error();
+      const { projects } = registry.parse(JSON.parse(readFileSync(this.file, 'utf8')));
+      if (new Set(projects.map(p => p.id)).size !== projects.length
+        || new Set(projects.map(p => workspacePathKey(p.path))).size !== projects.length) throw new Error();
+      return projects;
+    } catch {
+      throw new SettingsError('工作区列表无法读取，请检查 projects.json。', { code: 'EUNAVAILABLE' });
+    }
+  }
+
+  private save(projects: Project[]) {
+    writeConfigAtomic(this.file, serializeConfig({ version: 1, projects }));
+  }
+
+  find(id: unknown): Project {
+    const item = this.list().find(entry => entry.id === id);
+    if (!item) invalid('工作区未注册，请刷新工作区列表。');
+    rootDirectory(item.path);
+    return item;
+  }
+
+  async action(action: string, body: Record<string, unknown>, origin: string) {
+    if (action === 'add') {
+      const root = rootDirectory(body.path);
+      const projects = this.list();
+      if (projects.some(p => workspacePathKey(p.path) === workspacePathKey(root))) invalid('该目录已添加，请从列表切换。');
+      const item = { id: randomUUID(), path: root, name: displayName(body.name, root) };
+      this.save([...projects, item]);
+      return item;
+    }
+    if (action === 'rename' || action === 'remove') {
+      const projects = this.list();
+      const item = projects.find(p => p.id === body.id);
+      if (!item) invalid('工作区未注册。');
+      if (action === 'rename') item.name = displayName(body.name, item.path);
+      this.save(action === 'remove' ? projects.filter(p => p !== item) : projects);
+      return item;
+    }
+    const item = this.find(body.id);
+    const root = item.path;
+    const url = origin + '/mcp/' + item.id;
+    if (action === 'graph') return this.graph.enable(root);
+    if (action === 'connect') {
+      if (typeof body.agent !== 'string') invalid('请选择接入工具。');
+      try { connectProjectAgent(root, url, body.agent); }
+      catch (error) { invalid(error instanceof Error ? error.message : '写入失败，请检查项目配置。'); }
+    } else if (action === 'folder') {
+      setFolder(root, body.folder, body.digest);
+    } else if (action !== 'status') invalid('未知工作区操作。');
+    let docs;
+    try { docs = knowledge(root); }
+    catch { docs = { error: '无法读取 .synaptex/config.json，请检查格式和目录权限。' }; }
+    return { project: item, docs, integration: buildMcpIntegrationView(url, root), graph: await this.graph.status(root) };
+  }
 }

@@ -10,7 +10,7 @@
  *   Starting→Running、崩溃→Restarting 退避、Attached 连续失败、Quitting 两阶段；
  *   `install.ps1` 临时 `-StartupDir` 的 Status/Enable/Status/Disable/拒绝删除/互斥；
  * - 日志脱敏（敏感字段名丢弃、userinfo 打码、单行、截断、未知事件归一）；
- * - 服务侧退出契约：真实 `main.js` → `/health`/`/settings`/`POST /mcp` → 403（缺头）/202（三条件）→ 端口释放。
+ * - 服务侧退出契约：真实 `main.js` → `/health`/`/settings`/`POST /mcp/<id>` → 403（缺头）/202（三条件）→ 端口释放。
  *
  * 全程只写 `makeTempDir` 的 `<repo>/.tmp/tests/**`；不启动托盘、不创建 Mutex、不写真实用户 Startup。
  */
@@ -23,6 +23,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { WORKSPACE_ROOT, cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { registerProjectMcp } from './helpers/project-mcp.js';
 
 const TRAY_DIR = path.join(WORKSPACE_ROOT, 'tray-host');
 const TRAY_PS1 = path.join(TRAY_DIR, 'synaptex-tray.ps1');
@@ -696,7 +697,7 @@ describe('T8 独立验收：dot-source 行为探针（不启动托盘）', () =>
 });
 
 describe('T8 独立验收：服务侧退出契约（真实 main.js）', () => {
-  it('/health、/settings、POST /mcp 可用；缺 CSRF 头 403、三条件 202；退出后端口释放', async (t) => {
+  it('/health、/settings、POST /mcp/<id> 可用；缺 CSRF 头 403、三条件 202；退出后端口释放', async (t) => {
     const dir = makeTempDir('t8-service-');
     const reserved = await reservePort();
     const port = reserved.port;
@@ -734,7 +735,8 @@ describe('T8 独立验收：服务侧退出契约（真实 main.js）', () => {
       assert.equal(settings.status, 200);
       assert.match(settings.headers.get('content-security-policy') ?? '', /default-src 'self'/);
 
-      const mcp = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      const endpoint = await registerProjectMcp(`http://127.0.0.1:${port}`, dir);
+      const mcp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
         body: JSON.stringify({

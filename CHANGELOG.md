@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* MCP 改为项目级接入，旧全局地址返回 410。在侧栏添加工作区后，从概览为 Codex、Claude Code 或支持 `.agents/mcp.json` 的客户端写入本项目配置。概览支持初始化 CodeGraph 和设置文档目录。
+
 * Windows 安装和更新支持系统 Node 26.x，保留 Node 24.9+ 的 24.x 兼容性。只需安装其中一个版本。
 
 * MCP 支持按工作区独立索引 Markdown。根目录配置 `.synaptex/config.json` 后，首次访问自动建立本地数据库并监听文件变化。不同分支目录互相隔离，未配置的项目沿用已有映射和代码查证。

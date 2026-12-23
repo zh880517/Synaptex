@@ -1,15 +1,15 @@
 /**
- * `POST /mcp` 的 Streamable HTTP 处理（M2 T6）。
+ * 项目级 Streamable HTTP 处理。
  *
  * 契约（见 docs/architecture.md §18）：
- * - 只认精确路径 `/mcp`；其它路径返回 false（后续分发/404 逐字不变）；
+ * - 正式服务要求项目地址，独立协议适配器使用 `/mcp`；其它路径返回 false（后续分发/404 逐字不变）；
  * - 只接受 POST，其它方法走**旧** `sendMethodNotAllowed`（字符串体 + `allow: POST`）——
  *   `/mcp` 是协议端点，非 POST 属传输层语义，不套 T5 控制台的 `{error:{code,message}}`；
  * - 不复用 T5 CSRF：DSH 客户端不带 `X-Synaptex-Request`/`Origin`（实测），浏览器侧由 SDK 强制的
  *   `content-type: application/json` + 无 CORS 头挡住；
  * - 每请求现场 `createMcpServer(当前快照)` + 新建无状态 transport（SDK 硬约束，不复用）；
  * - 工具在进程内执行：`gateway` 就是快照里已预包联邦的 gateway，`answer` 是同一
- *   `AnswerService`，`index` 直接作为 `SectionStore`；**不 spawn 任何子进程**；
+ *   `AnswerService`，`index` 直接作为 `SectionStore`；协议层不独立启动 DSH；
  * - 响应与错误体归 SDK（JSON-RPC）；只有兜底异常才由本层写 500 `-32603`（固定文案）。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -42,7 +42,22 @@ export async function handleMcpRequest(
   res: ServerResponse,
   url: URL,
 ): Promise<boolean> {
-  if (url.pathname !== MCP_PATH) return false;
+  const projects = options.console?.projects;
+  const match = projects && /^\/mcp\/([a-f0-9-]{36})$/.exec(url.pathname);
+  if (!match && url.pathname !== MCP_PATH) return false;
+  let boundWorkspace: string | undefined;
+  if (projects) {
+    if (!match) {
+      sendJson(res, 410, { error: '全局 MCP 已停用，请在 Synaptex 工作区概览重新接入。' });
+      return true;
+    }
+    try {
+      boundWorkspace = projects.find(match[1]).path;
+    } catch {
+      sendJson(res, 404, { error: '工作区未注册或目录不可用。' });
+      return true;
+    }
+  }
 
   const method = (req.method ?? 'GET').toUpperCase();
   if (method !== MCP_ALLOWED_METHOD) {
@@ -53,6 +68,7 @@ export async function handleMcpRequest(
   // 每请求一份：不缓存、不共享（stateless 的硬约束）。sections 缺省用空源保持 stdio 契约。
   const server = createMcpServer({
     gateway: options.gateway,
+    boundWorkspace,
     sections: options.index ?? NO_INDEX_SECTIONS,
     ...(options.answer === undefined ? {} : { answer: options.answer }),
     ...(options.workspaceAnswer === undefined ? {} : { workspaceAnswer: options.workspaceAnswer }),

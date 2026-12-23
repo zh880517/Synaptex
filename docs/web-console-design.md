@@ -106,6 +106,8 @@ Windows CI 在 PowerShell 5.1 和 Node 24 下执行部署、托盘与服务入�
 
 ## 4. 管理页设计
 
+在侧栏新增工作区、按名称或路径切换。概览负责当前项目的索引与 MCP 接入，右上角设置用于管理服务。
+
 ### 4.1 服务状态
 
 * 版本、运行时长、端口、数据目录、单实例/托盘状态；
@@ -263,7 +265,7 @@ Windows CI 在 PowerShell 5.1 和 Node 24 下执行部署、托盘与服务入�
 | `POST /api/settings/openviking-memory/restore` | `{name}`（备份文件名）；整份文件回到该备份（**已实现**，P2/D6） |
 | `GET/HEAD /api/settings/workspaces` | 工作区 → 知识库组映射视图 `{version, workspaces:[{path,group}], digest}`（**已实现，2026-12-16**） |
 | `PUT /api/settings/workspaces` | 保存映射 `{workspaces, expectedDigest}`（CSRF + 乐观锁 + 原子写 `<dataDir>/workspaces.json`；400/409/403/405/503；**已实现，2026-12-16**） |
-| `GET /api/integration/agents` | MCP 接入检测：手动提示词 + DSH / Claude Code / Codex 目录检测与配置片段（**已实现**；`server.tools` 仅 `synaptex_answer`） |
+| `GET /api/projects`、`POST /api/projects/*` | 已注册工作区列表、状态与配置（§6） |
 | `GET /api/sessions` | 会话页占位数据（本期返回未实现） |
 | `POST /mcp` | MCP Streamable HTTP 查询接口（**工具面仅 `synaptex_answer`**；可选 `workspace`，正常纯文本、DSH 不可用/未产出回退 KB JSON；2026-12-16） |
 | `POST /api/shutdown` | 托盘/页面请求优雅退出（本地回环 + 同源保护） |
@@ -274,18 +276,15 @@ Windows CI 在 PowerShell 5.1 和 Node 24 下执行部署、托盘与服务入�
 `ERESTORE`（备份名非法/不存在/不可解析，或**备份会改变采集开关**）→ **400**；`EBACKUP` / `EWRITE`（备份或写入/读回校验失败）→ **500**，且错误体沿用
 `{error:{code,message,fields?}}`，不回显文件内容。
 
-## 6. MCP 接口与 Agent 接入
+## 6. 项目 MCP 与 Agent 接入
 
-* `/mcp` 使用 MCP Streamable HTTP，复用 `src/mcp.ts` 的 `createMcpServer()` 工具定义（**2026-12-16 起工具面仅 `synaptex_answer`**，可选 `workspace`；`synaptex_search` / `synaptex_expand` 已从 MCP 撤下，对应检索/展开能力保留在 HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具），与 stdio 共用同一份契约；工具调用直接走**本进程内**的 Gateway/AnswerService，`synaptex_answer` 经内嵌 DSH 接口执行，不 spawn 独立 DSH 进程。正常成功返回纯文本最终答案正文；内嵌 DSH 不可用/未产出答案时回退 KB 命中 JSON（不含 DSH 提示/代码结果）；带 `workspace` 时走工作区代码增强流程（`docs/architecture.md` §24）。
-* DSH 接入用 `@deepseek-ai/dsh-mcp-client`：`transport: streamable-http`、`url: http://127.0.0.1:4318/mcp`、`serverName: synaptex`。
-* 过渡期 stdio 入口保留为内部兼容，但**不再作为产品文档入口**；M2 实施完成后评估移除。
-* 若同时使用 OpenViking 插件：建议在管理页把“查询”关掉（§4.5），保留其采集；Agent 只看到 Synaptex 的 1 个工具（`synaptex_answer`），避免上下文膨胀。
+服务台侧栏按名称或路径切换工作区，概览显示当前目录的 CodeGraph、文档范围与项目接入状态。只有用户点击启用或接入才初始化代码索引或写入所选客户端配置。设置弹框的 MCP 分区只展示该项目的手动配置片段。
 
-**Agent 接入（2026-12-14）**：设置弹框的 MCP 分区提供两种方式——① 手动接入：给一段提示词，用户复制到任意可对话 Agent，由 Agent 自己写 MCP 配置；② 常用工具：只读检测本机 `~/.dsh`、`~/.claude(.json)`、`~/.codex`，检测到目录后才显示“接入”按钮，点击打开配置向导（DSH YAML / Claude JSON / Codex TOML 片段 + 复制），**不自动改写外部工具配置**。目录检测与片段由 `GET/HEAD /api/integration/agents` 提供。
+正式服务的 Streamable HTTP 地址为 `/mcp/<工作区ID>`。只有 `synaptex_answer` 一个工具，直接使用绑定的工作区。客户端接入、旧地址迁移和冲突处理见[项目接入](knowledge/project-access.md)。
 
 ## 7. 无 CLI 化与迁移
 
-目标产品入口只有：托盘图标、Web 控制台、HTTP `/mcp`。现有 CLI 子命令的迁移：
+目标产品入口只有：托盘图标、Web 控制台、项目 HTTP MCP。现有 CLI 子命令的迁移：
 
 | 现有 CLI | 目标形态 |
 | :--- | :--- |

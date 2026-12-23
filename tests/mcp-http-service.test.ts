@@ -1,5 +1,5 @@
 /**
- * `/mcp` 服务级端到端（M2 T6，t6-plan §4.2）：真实 `startService`，不假装配。
+ * 项目 MCP 服务级端到端：真实 `startService`，不假装配。
  *
  * 断言口径（对齐验收）：真实监听端口上的 MCP 握手/工具执行、热应用后**新**快照被使用、
  * answer 关闭/开启两条真实装配路径、关闭释放端口、既有 HTTP 面不回归。
@@ -16,14 +16,14 @@ import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
 import { startService } from '../src/service/index.js';
 import type { ServiceHandle } from '../src/service/index.js';
 import type {
-  AnswerMode,
-  AnswerResult,
   AppConfig,
   GatewayRunner,
   SearchContext,
   SearchResponse,
+  WorkspaceAnswerInput,
 } from '../src/types.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { registerProjectMcp } from './helpers/project-mcp.js';
 
 const KEY_ENV = 'SYNAPTEX_T6_SERVICE_KEY';
 /** 假 answer 的专属标记：MCP 返回文本里出现它，才能证明命中的是同一条真实装配路径。 */
@@ -90,25 +90,19 @@ async function startForTest(options: { answer?: boolean } = {}): Promise<Started
         const state: FakeAnswer = { calls: 0 };
         answers.push(state);
         return {
-          async answer(
-            query: string,
-            _topK?: number,
-            mode?: AnswerMode,
-            _context?: SearchContext,
-          ): Promise<AnswerResult> {
+          async answer(): Promise<never> {
+            throw new Error('项目 MCP 不应调用全局 answer');
+          },
+          async answerWorkspace({ query, workspace }: WorkspaceAnswerInput) {
+            assert.equal(workspace, dir);
             state.calls += 1;
             return {
               query,
-              answer: {
-                points: [{ text: ANSWER_MARKER, citations: [] }],
-                citations: [],
-                chars: ANSWER_MARKER.length,
-                tokensEstimate: 4,
-              },
+              answered: true,
+              text: ANSWER_MARKER,
               results: [],
               latencyMs: 1,
               degraded: false,
-              mode: mode ?? 'fast',
             };
           },
           async dispose(): Promise<void> {
@@ -173,10 +167,17 @@ function postJson(baseUrl: string, pathname: string, payload: unknown): Promise<
   return sendJson(baseUrl, 'POST', pathname, payload);
 }
 
-/** 连一次真实 SDK 客户端到 `<baseUrl>/mcp`，跑完即关。 */
-async function withClient(baseUrl: string, run: (client: Client) => Promise<void>): Promise<void> {
+function mapSource({ service, dir }: Started): void {
+  service.workspaces.save({
+    workspaces: [{ path: dir, group: 'default' }],
+    expectedDigest: service.workspaces.view().digest,
+  });
+}
+
+/** 连一次真实 SDK 客户端到已注册的项目，跑完即关。 */
+async function withClient(endpoint: URL, run: (client: Client) => Promise<void>): Promise<void> {
   const client = new Client({ name: 'synaptex-service-test', version: '0.0.0' });
-  const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
+  const transport = new StreamableHTTPClientTransport(endpoint);
   await client.connect(transport);
   try {
     await run(client);
@@ -203,7 +204,62 @@ function rebindPort(port: number): Promise<void> {
 
 const TOOL_NAMES = ['synaptex_answer'];
 
-describe('`/mcp` 真实服务端到端（T6）', () => {
+describe('`/mcp/<id>` 真实服务端到端', () => {
+  it('旧全局端点拒绝接入，不能触发检索或模型', async () => {
+    const started = await startForTest({ answer: true });
+    try {
+      const response = await postJson(started.url, '/mcp', {
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'synaptex_answer', arguments: { query: '旧端点', workspace: started.dir } },
+      });
+      assert.equal(response.status, 410);
+      assert.equal(started.gateways[0]?.calls, 0);
+      assert.equal(started.answers[0]?.calls, 0);
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('嵌套工作区不继承上级的知识源映射，旧 project/scopes 参数也不能改写范围', async () => {
+    const started = await startForTest();
+    try {
+      mapSource(started);
+      const nested = makeTempDir('child-', started.dir);
+      await withClient(await registerProjectMcp(started.url, nested), async (client) => {
+        const name = 'synaptex_answer';
+        const response = await client.callTool({ name, arguments: { query: '子项目' } });
+        assert.notEqual(response.isError, true);
+        assert.deepEqual(JSON.parse(firstText(response)).results, []);
+        for (const selector of [{ project: 'other' }, { scopes: ['global'] }, { workspace: started.dir }]) {
+          const denied = await client.callTool({ name, arguments: { query: '子项目', ...selector } });
+          assert.equal(denied.isError, true);
+        }
+      });
+      assert.equal(started.gateways[0]?.calls, 0);
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('移除后旧 MCP 地址立即失效，同目录再次注册不复用旧地址', async () => {
+    const started = await startForTest();
+    try {
+      const endpoint = await registerProjectMcp(started.url, started.dir);
+      const id = endpoint.pathname.split('/').at(-1);
+      const removed = await postJson(started.url, '/api/projects/remove', { id });
+      assert.equal(removed.status, 200, removed.text);
+      const next = await registerProjectMcp(started.url, started.dir);
+      assert.notEqual(next.pathname, endpoint.pathname);
+      const stale = await postJson(started.url, endpoint.pathname, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      assert.equal(stale.status, 404);
+      await withClient(next, async client => {
+        assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), TOOL_NAMES);
+      });
+    } finally {
+      await stop(started);
+    }
+  });
+
   it('真实挂载：/health 200 + MCP initialize/tools/list 200 且仅 1 个工具', async () => {
     const started = await startForTest();
     try {
@@ -211,10 +267,11 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
       assert.equal(health.status, 200);
       assert.equal(health.body.status, 'ok');
 
-      await withClient(started.url, async (client) => {
+      await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
         assert.equal(client.getServerVersion()?.name, 'synaptex');
         const { tools } = await client.listTools();
         assert.deepEqual(tools.map((tool) => tool.name).sort(), TOOL_NAMES);
+        assert.deepEqual(Object.keys(tools[0]!.inputSchema.properties ?? {}).sort(), ['query', 'topK', 'workspace']);
       });
       // R-53：`server.listening === true` 只证明 socket 绑上了，不证明能服务——改成真实请求。
       const home = await fetch(`${started.url}/`);
@@ -226,13 +283,14 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
     }
   });
 
-  it('tools/call synaptex_answer（无 answer 后端）走真实快照 gateway 回退 KB JSON（query/project 透传）', async () => {
+  it('无 answer 后端，项目 MCP 只查显式映射，透传 query 和 topK', async () => {
     const started = await startForTest();
     try {
-      await withClient(started.url, async (client) => {
+      mapSource(started);
+      await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
         const result = await client.callTool({
           name: 'synaptex_answer',
-          arguments: { query: '服务级检索', topK: 2, project: 'svc-proj' },
+          arguments: { query: '服务级检索', topK: 2 },
         });
         assert.notEqual(result.isError, true);
         const text = firstText(result);
@@ -244,7 +302,9 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
       const gateway = started.gateways[0];
       assert.ok(gateway);
       assert.deepEqual(gateway.seen, [
-        { query: '服务级检索', topK: 2, context: { project: 'svc-proj', federation: false } },
+        { query: '服务级检索', topK: 2, context: {
+          workspaceScope: { sourceIds: ['default'], includeGlobal: false }, federation: false,
+        } },
       ]);
     } finally {
       await stop(started);
@@ -254,7 +314,7 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
   it('answer 未装配：synaptex_answer 回退 KB 命中 JSON，服务不崩', async () => {
     const started = await startForTest();
     try {
-      await withClient(started.url, async (client) => {
+      await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
         const result = await client.callTool({
           name: 'synaptex_answer',
           arguments: { query: '没有答案后端' },
@@ -276,6 +336,8 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
   it('热应用：PUT /api/settings/sources 后 MCP 打到新 gateway、旧实例零调用', async () => {
     const started = await startForTest();
     try {
+      mapSource(started);
+      const project = await registerProjectMcp(started.url, started.dir);
       assert.equal(started.gateways.length, 1);
       const before = await getJson(started.url, '/api/settings/sources');
       assert.equal(before.status, 200, before.text);
@@ -299,7 +361,7 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
       assert.ok(newGateway);
       assert.equal(newGateway.id, 2);
 
-      await withClient(started.url, async (client) => {
+      await withClient(project, async (client) => {
         const result = await client.callTool({
           name: 'synaptex_answer',
           arguments: { query: '热应用之后' },
@@ -319,10 +381,10 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
     const started = await startForTest({ answer: true });
     try {
       assert.equal(started.answers.length, 1, '启动装配应构造一次 answer');
-      await withClient(started.url, async (client) => {
+      await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
         const result = await client.callTool({
           name: 'synaptex_answer',
-          arguments: { query: '有答案后端', mode: 'fast' },
+          arguments: { query: '有答案后端' },
         });
         assert.notEqual(result.isError, true);
         assert.equal(firstText(result), ANSWER_MARKER);
@@ -338,10 +400,11 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
     try {
       assert.equal(started.answers.length, 1);
       // 先打一笔，拿到旧实例的调用计数基线。
-      await withClient(started.url, async (client) => {
+      const project = await registerProjectMcp(started.url, started.dir);
+      await withClient(project, async (client) => {
         const result = await client.callTool({
           name: 'synaptex_answer',
-          arguments: { query: '热应用前', mode: 'fast' },
+          arguments: { query: '热应用前' },
         });
         assert.notEqual(result.isError, true);
       });
@@ -362,10 +425,10 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
       assert.equal(saved.status, 200, saved.text);
       assert.equal(started.answers.length, 2, '热应用必须重建 answer（新快照）');
 
-      await withClient(started.url, async (client) => {
+      await withClient(project, async (client) => {
         const result = await client.callTool({
           name: 'synaptex_answer',
-          arguments: { query: '热应用后', mode: 'fast' },
+          arguments: { query: '热应用后' },
         });
         assert.notEqual(result.isError, true);
         assert.match(firstText(result), new RegExp(ANSWER_MARKER));
@@ -381,7 +444,7 @@ describe('`/mcp` 真实服务端到端（T6）', () => {
     const started = await startForTest();
     const port = started.service.port;
     try {
-      await withClient(started.url, async (client) => {
+      await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
         const result = await client.callTool({
           name: 'synaptex_answer',
           arguments: { query: '关闭前最后一笔' },

@@ -29,6 +29,7 @@ import { startService } from '../src/service/index.js';
 import type { ServiceHandle } from '../src/service/index.js';
 import type { AppConfig, GatewayRunner, SearchResponse } from '../src/types.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { registerProjectMcp } from './helpers/project-mcp.js';
 
 const KEY_ENV = 'SYNAPTEX_T9_CORRUPT_INDEX_KEY';
 /** 非 SQLite 的文件内容：`new IndexStore()` 构造时以 `file is not a database` 抛错。 */
@@ -128,10 +129,10 @@ function postJson(baseUrl: string, pathname: string, payload: unknown): Promise<
   return sendJson(baseUrl, 'POST', pathname, payload);
 }
 
-/** 连一次真实 SDK 客户端到 `<baseUrl>/mcp`，跑完即关。 */
-async function withClient(baseUrl: string, run: (client: Client) => Promise<void>): Promise<void> {
+/** 连一次真实 SDK 客户端到 项目 MCP 端点，跑完即关。 */
+async function withClient(endpoint: URL, run: (client: Client) => Promise<void>): Promise<void> {
   const client = new Client({ name: 'synaptex-corrupt-index-test', version: '0.0.0' });
-  const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
+  const transport = new StreamableHTTPClientTransport(endpoint);
   await client.connect(transport);
   try {
     await run(client);
@@ -223,7 +224,7 @@ describe('R-48 损坏 index.db：降级不崩（真实 startService）', () => {
     assert.match(String(overview.body.openviking.warnings), /索引状态不可读/);
   });
 
-  it('C5 POST /api/search 200（实时检索照常）+ /mcp tools/list 仅 synaptex_answer + expand 已移除', async () => {
+  it('C5 POST /api/search 200（实时检索照常）+ /mcp/<id> tools/list 仅 synaptex_answer + expand 已移除', async () => {
     const search = await postJson(started.url, '/api/search', { query: '损坏索引下的检索' });
     assert.equal(search.status, 200, search.text);
     assert.equal(search.body.query, '损坏索引下的检索');
@@ -231,7 +232,7 @@ describe('R-48 损坏 index.db：降级不崩（真实 startService）', () => {
     assert.equal(search.body.queryId, undefined, '无索引时不得写检索日志（不虚构 queryId）');
     assert.equal(started.gatewayCalls(), 1, '检索必须照常走快照 gateway');
 
-    await withClient(started.url, async (client) => {
+    await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
       const { tools } = await client.listTools();
       assert.deepEqual(tools.map((tool) => tool.name), TOOL_NAMES);
       const expanded = await client.callTool({

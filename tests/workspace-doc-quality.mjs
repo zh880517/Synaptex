@@ -53,7 +53,14 @@ const validation = [
   ['为什么通过 MCP 提问，有时只拿到几条相关文档，没有直接答案？', [/模型/, /未配置|未产出|失败/, /检索结果/, /JSON/]],
   ['第一次提问提示正在建索引，过一阵又提示索引不可用，该检查哪里？', [/config.json/, /可读|权限/, /可写|权限/]],
 ];
-const questions = [...cases, ...followups, ...validation, ...controls];
+const access = [
+  ['我的旧 MCP 地址怎么突然不能用了', [/410/, /重新接入/, /工作区ID/]],
+  ['在 Claude 里接入项目会改到哪个配置', [/Claude/, /\.mcp\.json/, /一键接入/]],
+  ['如何给仓库取个别名', [/名称/, /文件夹名/, /改名/]],
+  ['怎么让项目用上代码索引', [/启用/, /CodeGraph/, /初始化/]],
+  ['从列表里移除一个项目还会保留文档吗', [/移出/, /保留/, /地址/]],
+];
+const questions = [...cases, ...followups, ...validation, ...access, ...controls];
 const hybrid = process.argv.includes('--hybrid');
 const root = makeTempDir('workspace-quality-');
 const manager = new WorkspaceKnowledge(hybrid ? {} : { embed: async () => { throw new Error('offline'); } });
@@ -83,7 +90,7 @@ async function evaluate(label) {
       assert.ok(section);
       const text = section.heading + '\n' + section.text;
       // 旧代码查证方案中的重启、映射、校验等词不能证明独立索引的行为。
-      const relevant = hit.uri.endsWith('/' + doc) || hit.uri.endsWith('/docs/workspace-knowledge.md')
+      const relevant = hit.uri.endsWith('/docs/knowledge/project-access.md') || hit.uri.endsWith('/' + doc) || hit.uri.endsWith('/docs/workspace-knowledge.md')
         || (hit.uri.endsWith('/README.md') && section.heading === '工作区独立文档索引');
       return { section, ok: (controls.some(([q]) => query === q) || relevant) && facts.every(re => re.test(text)) };
     });
@@ -98,7 +105,8 @@ async function evaluate(label) {
   const summarize = items => ({ top1: items.filter(n => n === 1).length, top5: items.filter(Boolean).length, total: items.length });
   const n = cases.length + followups.length;
   console.log(label, summarize(ranks.slice(0, n)), 'validation',
-    summarize(ranks.slice(n, -controls.length)), 'controls', summarize(ranks.slice(-controls.length)));
+    summarize(ranks.slice(n, n + validation.length)), 'projects',
+    summarize(ranks.slice(n + validation.length, -controls.length)), 'controls', summarize(ranks.slice(-controls.length)));
   return ranks;
 }
 
@@ -123,6 +131,7 @@ try {
   for (const file of ['README.md', ...readdirSync(path.join(WORKSPACE_ROOT, 'docs')).filter(f => f.endsWith('.md')).map(f => 'docs/' + f)]) {
     copyFileSync(path.join(WORKSPACE_ROOT, file), path.join(root, file));
   }
+  copyFileSync(path.join(WORKSPACE_ROOT, 'docs/knowledge/project-access.md'), path.join(root, 'docs/knowledge/project-access.md'));
   const before = await evaluate('baseline');
   // 可将改写前的 Markdown 经标准输入传入，保证对照时语料和模型一致。
   if (process.argv.includes('--draft')) await addGuide(readFileSync(0, 'utf8').replace(/\r\n/g, '\n'), 'draft');

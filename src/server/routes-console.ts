@@ -3,7 +3,7 @@
  *
  *   GET  /api/settings/overview   （`?probe=1` 才探测 OpenViking）
  *   GET  /api/logs                （P4：`source=buffer` 缺省 = 进程内日志缓冲；`source=file&name=` = 托盘日志尾部）
- *   GET  /api/integration/agents  （DSH / Claude Code / Codex 目录检测 + MCP 接入片段）
+ *   GET /api/projects、POST /api/projects/* （项目管理与接入）
  *   GET  /api/sessions            （恒返回 supported:false，不假装有数据）
  *   POST /api/shutdown            （先写 202，再在响应 flush 后优雅退出）
  *   GET|HEAD /、/settings、/<asset>   （`web/` 目录服务）
@@ -187,19 +187,21 @@ export async function handleConsoleRequest(
       return true;
     }
 
-    if (pathname === '/api/integration/agents') {
-      if (!isReadMethod(method)) {
-        sendApiMethodNotAllowed(res, 'GET');
+    if (pathname === '/api/projects' || pathname.startsWith('/api/projects/')) {
+      const list = pathname === '/api/projects';
+      if (list ? !isReadMethod(method) : method !== 'POST') {
+        sendApiMethodNotAllowed(res, list ? 'GET' : 'POST');
         return true;
       }
-      const integration = options.console?.agentIntegration;
-      if (integration === undefined) {
+      if (!list && guardWriteRequest(req, res)) return true;
+      const projects = options.console?.projects;
+      const origin = requestOrigin(req);
+      if (!projects || !origin) {
         sendApiError(res, 503, 'EUNAVAILABLE', CONSOLE_UNAVAILABLE_MESSAGE);
         return true;
       }
-      const origin = requestOrigin(req);
-      const base = (origin?.url ?? 'http://127.0.0.1:4318').replace(/\/+$/, '');
-      sendJson(res, 200, integration.view({ mcpUrl: `${base}/mcp` }));
+      if (list) sendJson(res, 200, { projects: projects.list() });
+      else sendJson(res, 200, await projects.action(pathname.slice('/api/projects/'.length), await readJsonObject(req), origin.url));
       return true;
     }
 

@@ -17,6 +17,7 @@ export interface WorkspaceDshInput {
   kbContext?: SearchContext;
   /** 纯文档工作区的独立检索入口。只在当前请求使用。 */
   documentGateway?: GatewayRunner;
+  useProjectCode?: boolean;
   detector: CodeGraphDetector;
   codeGraphAvailable: boolean;
   codeGraphBackend?: CodeGraphBackend;

@@ -364,6 +364,79 @@ async function verifyWorkspaceDocuments({ page, url, sandbox, shot }) {
   assert.equal(await results.locator('li').count(), 0);
 }
 
+async function verifyProjectOverview({ page, url, sandbox, shot }) {
+  await page.setViewportSize({ width: 1240, height: 850 });
+  await page.goto(url + '/settings');
+  await ready(page);
+  const main = makeTempDir('main-', sandbox);
+  const other = makeTempDir('release-', sandbox);
+  mkdirSync(path.join(main, 'docs'));
+  writeFileSync(path.join(main, 'sample.ts'), 'export const double = (n: number) => n * 2;');
+  const add = async (root, name) => {
+    await page.click('#project-add');
+    await page.fill('#project-path', root);
+    await page.fill('#project-name', name);
+    await page.click('#project-save');
+    await page.locator('#project-root').filter({ hasText: root }).waitFor();
+    await page.locator('#project-details').waitFor();
+  };
+  await add(main, '主干文档');
+  assert.equal(await page.textContent('#project-current'), '主干文档');
+  if (process.env.SYNAPTEX_TEST_GRAPH === '1') {
+    const done = page.waitForResponse(r => r.url().endsWith('/api/projects/graph'), { timeout: 120000 });
+    await page.click('#graph-enable');
+    await page.locator('#graph-state').filter({ hasText: '初始化中' }).waitFor();
+    const graph = await (await done).json();
+    assert.equal(graph.enabled, true, JSON.stringify(graph));
+    await page.locator('#graph-state').filter({ hasText: '已启用' }).waitFor();
+  }
+  await page.click('#folder-edit');
+  await page.fill('#project-folder', 'docs');
+  await page.click('#project-save');
+  await page.locator('#project-docs').filter({ hasText: 'docs' }).waitFor();
+  for (const agent of ['codex', 'claude', 'agents']) {
+    const button = page.locator('[data-agent="' + agent + '"]');
+    await button.click();
+    await button.waitFor({ state: 'detached' });
+  }
+  await page.locator('#agent-count').filter({ hasText: '3 / 3' }).waitFor();
+  await add(other, '');
+  assert.equal(await page.textContent('#project-current'), path.basename(other));
+  assert.match(await page.textContent('#agent-count'), /0 \/ 3/);
+  await page.click('#project-toggle');
+  await shot(page, 'project-list');
+  await page.fill('#project-filter', '主干');
+  assert.equal(await page.locator('#project-list button').count(), 1);
+  await page.click('#project-list button');
+  await page.reload();
+  await page.locator('#agent-count').filter({ hasText: '3 / 3' }).waitFor();
+  assert.equal(await page.inputValue('#service-search-workspace'), main);
+  await shot(page, 'project-overview');
+  await page.click('[data-app-view="search"]');
+  await page.selectOption('#service-search-workspace', other);
+  assert.equal(await page.textContent('#project-current'), path.basename(other));
+  await page.selectOption('#service-search-workspace', main);
+  await page.click('[data-app-view="overview"]');
+  await page.locator('#project-details').waitFor();
+  assert.equal(await page.textContent('#project-current'), '主干文档');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await shot(page, 'project-mobile');
+  await page.click('#project-edit');
+  await page.fill('#project-name', '新名称');
+  await page.click('#project-save');
+  await page.locator('#project-current').filter({ hasText: '新名称' }).waitFor();
+  await page.locator('#agent-count').filter({ hasText: '3 / 3' }).waitFor();
+  await page.click('#settings-open');
+  await page.click('#tab-mcp');
+  assert.match(await page.textContent('#mcp-endpoint'), /\/mcp\/[a-f0-9-]{36}$/);
+  await page.click('#settings-close');
+  await page.click('#project-edit');
+  await page.click('#project-remove');
+  await page.locator('#project-root').filter({ hasText: other }).waitFor();
+  await page.locator('#agent-count').filter({ hasText: '0 / 3' }).waitFor();
+}
+
 export async function exercise({ context, output, packageDir, sandbox }) {
   const dist = file => import(pathToFileURL(path.join(packageDir, 'dist/src', file)));
   const { defaultConfig } = await dist('config.js');
@@ -399,7 +472,7 @@ export async function exercise({ context, output, packageDir, sandbox }) {
     const args = { page, peer, base, url, service, release, dataDir, shot, writes, context, sandbox };
     const passed = [];
     for (const scenario of [verifyForms, verifyRebuild, verifyThemes, verifyWorkspaceAndLogs,
-      verifyStorageAndDirectLink, verifyWorkspaceDocuments]) {
+      verifyStorageAndDirectLink, verifyWorkspaceDocuments, verifyProjectOverview]) {
       await scenario(args);
       assert.deepEqual(errors, []);
       passed.push(scenario.name);

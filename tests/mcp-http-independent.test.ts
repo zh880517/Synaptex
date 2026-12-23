@@ -41,6 +41,7 @@ import type {
   SearchResponse,
 } from '../src/types.js';
 import { WORKSPACE_ROOT, cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { registerProjectMcp } from './helpers/project-mcp.js';
 
 // ---------------------------------------------------------------------------
 // 夹具：与 dev 测试不同的一组值，避免「抄同一个 fixture 导致同错同过」
@@ -241,9 +242,10 @@ function sendDeclaredOversize(port: number, declaredBytes: number): Promise<RawR
   });
 }
 
-async function withClient(port: number, run: (client: Client) => Promise<void>): Promise<void> {
+async function withClient(endpoint: number | URL, run: (client: Client) => Promise<void>): Promise<void> {
   const client = new Client({ name: 'synaptex-independent-test', version: '0.0.0' });
-  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`));
+  const url = typeof endpoint === 'number' ? new URL(`http://127.0.0.1:${endpoint}/mcp`) : endpoint;
+  const transport = new StreamableHTTPClientTransport(url);
   await client.connect(transport);
   try {
     await run(client);
@@ -1159,7 +1161,7 @@ function seedRealIndex(dir: string): void {
   }
 }
 
-describe('`/mcp` 独立验收：真实 startService 服务级', () => {
+describe('项目 MCP 独立验收：真实 startService 服务级', () => {
   it('真实 index.db：MCP 工具面仍只有 synaptex_answer；/api/index/status built=true；只 bind 回环', async () => {
     const dir = makeTempDir('t6-e2e-real-index-');
     seedRealIndex(dir);
@@ -1170,7 +1172,7 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
       assert.equal((await getJson(started.url, '/health')).status, 200);
 
       // 工具面切换后 expand 不再暴露；MCP 仍可用 synaptex_answer（无 answer 后端时回退 KB 命中 JSON）。
-      await withClient(started.service.port, async (client) => {
+      await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
         const { tools } = await client.listTools();
         assert.deepEqual(tools.map((tool) => tool.name), TOOL_NAMES);
         const fallback = await client.callTool({
@@ -1191,17 +1193,14 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
     }
   });
 
-  it('热应用：PUT /api/settings/sources 后 MCP 用新 gateway 与新 answer（旧实例零新增调用）', async () => {
+  it('热应用：项目 MCP 用新 gateway，HTTP 用新 answer（旧实例零新增调用）', async () => {
     const started = await startForTest({ answer: true });
     try {
       // 基线：先打一笔 answer，让新旧实例的调用计数可区分。
-      await withClient(started.service.port, async (client) => {
-        const answerResult = await client.callTool({
-          name: 'synaptex_answer',
-          arguments: { query: '热应用前答案', mode: 'fast' },
-        });
-        assert.notEqual(answerResult.isError, true);
-      });
+      const endpoint = await registerProjectMcp(started.url, started.dir);
+      const first = await postJson(started.url, '/api/answer', { query: '热应用前答案', mode: 'fast' });
+      assert.equal(first.status, 200, first.text);
+      assert.equal(first.body.answer.points[0].text, ANSWER_MARKER);
       assert.equal(started.gateways.length, 1);
       assert.equal(started.answers.length, 1);
       const oldGateway = started.gateways[0];
@@ -1252,14 +1251,10 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
       });
       assert.equal(wsSaved.status, 200, wsSaved.text);
 
-      await withClient(started.service.port, async (client) => {
-        const answerResult = await client.callTool({
-          name: 'synaptex_answer',
-          arguments: { query: '热应用后答案', mode: 'fast' },
-        });
-        assert.notEqual(answerResult.isError, true);
-        assert.match(firstText(answerResult), new RegExp(ANSWER_MARKER));
-
+      const second = await postJson(started.url, '/api/answer', { query: '热应用后答案', mode: 'fast' });
+      assert.equal(second.status, 200, second.text);
+      assert.equal(second.body.answer.points[0].text, ANSWER_MARKER);
+      await withClient(endpoint, async (client) => {
         const workspaceResult = await client.callTool({
           name: 'synaptex_answer',
           arguments: { query: '热应用后工作区', workspace: started.dir },
@@ -1274,7 +1269,7 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
 
       assert.equal(newGateway.calls, 1, 'MCP workspace 回退必须用热应用后的新 gateway');
       assert.equal(oldGateway.calls, 0, '旧 gateway 不得再被调用');
-      assert.equal(newAnswer.calls, 1, 'MCP answer 必须用热应用后的新 answer');
+      assert.equal(newAnswer.calls, 1, 'HTTP answer 必须用热应用后的新 answer');
       assert.equal(oldAnswer.calls, 1, '旧 answer 不得再被调用');
     } finally {
       await stop(started);
@@ -1285,7 +1280,7 @@ describe('`/mcp` 独立验收：真实 startService 服务级', () => {
     const started = await startForTest();
     const port = started.service.port;
     try {
-      await withClient(port, async (client) => {
+      await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
         const result = await client.callTool({
           name: 'synaptex_answer',
           arguments: { query: '关闭前最后一笔' },

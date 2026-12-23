@@ -5,7 +5,7 @@
  * 因此热应用后 `/api/settings/*` 天然看到新配置（本层不做缓存）。
  */
 import type { ConfigBackupInfo } from '../settings/config-store.js';
-import type { McpIntegrationView } from '../integration/agents.js';
+import type { Projects } from '../integration/agents.js';
 import type { LlmSettings } from '../settings/llm.js';
 import type { OpenVikingMemory } from '../settings/openviking-memory.js';
 import type { RebuildHistoryView, RebuildStatusView } from '../settings/rebuild-monitor.js';
@@ -89,13 +89,7 @@ export interface HttpConsoleDeps {
   shutdown?: () => void | Promise<void>;
   /** 诊断通道（不打印请求头/密钥）：用于 shutdown 失败等受控诊断。 */
   log?: (line: string) => void;
-  /**
-   * MCP 接入信息（只读检测 DSH / Claude Code / Codex 用户目录）。
-   * **可选**：缺省时 `/api/integration/agents` 返回 503 `EUNAVAILABLE`。
-   */
-  readonly agentIntegration?: {
-    view(input: { mcpUrl: string }): McpIntegrationView;
-  };
+  readonly projects?: Projects;
   /**
    * 工作区 → 知识库组映射门面（`GET/HEAD/PUT /api/settings/workspaces`）。
    * **可选**：缺省时该路由一律 503 `EUNAVAILABLE`（避免破坏既有假 deps 测试）。

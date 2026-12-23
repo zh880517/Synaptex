@@ -245,7 +245,7 @@ export async function handleRequest(
       return;
     }
 
-    // `/mcp`（M2 T6）：Streamable HTTP 端点，只认精确路径 `/mcp` + POST。必须在下面两条分发
+    // `/mcp`（M2 T6）：Streamable HTTP 端点，正式服务按注册地址绑定项目。必须在下面两条分发
     // 之前处理：控制台分发只认精确页路由与白名单扩展名，落到那里失败会变成 404 而不是 MCP 语义。
     if (await handleMcpRequest(options, req, res, url)) return;
 

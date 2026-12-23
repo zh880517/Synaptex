@@ -15,7 +15,7 @@ import path from 'node:path';
 import { dataDir, defaultConfig, loadConfig } from '../config.js';
 import { MARKDOWN_URL } from '../kb/markdown.js';
 import type { FederationTool } from '../federation.js';
-import { buildMcpIntegrationView } from '../integration/agents.js';
+import { Projects } from '../integration/agents.js';
 import { createHttpServer } from '../server/index.js';
 import type { HttpConsoleDeps, HttpLogEntry, HttpServerOptions } from '../server/index.js';
 import { buildHttpSearchGateway } from '../server/federated.js';
@@ -574,9 +574,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
         }
         return closed;
       },
-      agentIntegration: {
-        view: (input) => buildMcpIntegrationView({ mcpUrl: input.mcpUrl }),
-      },
+      projects: new Projects(dir),
       log: info,
     };
 
