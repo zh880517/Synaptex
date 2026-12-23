@@ -63,7 +63,7 @@ function syncModalOpenClass() {
   var settings = byId('settings-dialog');
   var agent = byId('agent-dialog');
   var project = byId('project-dialog');
-  var open = project?.open || (settings && settings.open === true) || (agent && agent.open === true);
+  var open = byId('status-dialog')?.open || project?.open || (settings && settings.open === true) || (agent && agent.open === true);
   if (open) document.body.classList.add('syn-modal-open');
   else document.body.classList.remove('syn-modal-open');
 }
@@ -122,7 +122,7 @@ async function request(task) {
 }
 
 function noticeHosts() {
-  var ids = ['flash', 'flash-dialog', 'flash-agent'];
+  var ids = byId('status-dialog')?.open ? ['flash-status'] : ['flash', 'flash-dialog', 'flash-agent'];
   var hosts = [];
   for (var i = 0; i < ids.length; i += 1) {
     var host = byId(ids[i]);

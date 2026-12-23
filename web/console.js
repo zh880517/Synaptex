@@ -4,7 +4,7 @@ import { byId, request, clearNotices, clearFieldErrors, bindRefresh } from './ui
 import { bindSettingsTabs, bindSettingsDialog, bindAppShell, bindTopbar } from './shell.js';
 import { bindSearch } from './search.js';
 import { renderAppDetails, bindIntegration } from './integration.js';
-import { renderStatus } from './status.js';
+import { renderStatus, refreshStatus } from './status.js';
 import { reloadLogs, reloadBackups, bindLogs } from './logs.js';
 import { renderLlm, bindLlm } from './llm.js';
 import { renderSources, onStatusProbe, bindSources, reloadOverviewAndSources } from './sources.js';
@@ -50,7 +50,7 @@ async function refreshAll() {
 function bindStaticControls() {
   bindRefresh(refreshAll);
   var refresh = byId('status-refresh');
-  if (refresh) refresh.addEventListener('click', function () { void refreshAll(); });
+  if (refresh) refresh.addEventListener('click', refreshStatus);
   var probe = byId('status-probe');
   if (probe) probe.addEventListener('click', function () { void onStatusProbe(); });
   bindSearch();

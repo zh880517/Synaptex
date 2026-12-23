@@ -472,7 +472,6 @@ body[data-page="settings"] .syn-view-head h2 {
 }
 
 .syn-search-scope,
-.syn-search-manual,
 .syn-document-head {
   display: flex;
   align-items: center;
@@ -483,9 +482,7 @@ body[data-page="settings"] .syn-view-head h2 {
 }
 
 .syn-search-scope select { flex: 1 1 0; text-overflow: ellipsis; }
-.syn-search-manual { flex-wrap: wrap; padding: 4px 0 8px; }
 .syn-search-form .syn-hint { flex-basis: 100%; }
-.syn-search-manual input { font-family: var(--mono); }
 #search { overflow-wrap: anywhere; }
 #service-workspace-info { color: var(--muted); }
 
@@ -718,6 +715,13 @@ body[data-page="settings"] .syn-agent-card h3 {
   color: var(--text);
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.28);
 }
+
+#status-dialog { max-width: 780px; }
+#status-dialog .syn-settings-dialog-head { gap: 8px; }
+#status-dialog #status-refresh { margin-left: auto; }
+#status-dialog .syn-panels { overscroll-behavior: contain; }
+#status-dialog .syn-table-wrap { overflow-x: auto; }
+#status-dialog .syn-table th { white-space: nowrap; }
 
 .syn-settings-dialog:not([open]) {
   display: none;
@@ -1346,7 +1350,8 @@ body[data-page] .syn-theme-switch svg { width: 16px; height: 16px; }
 .project-panel, #overview-title, #project-root { overflow-wrap: anywhere; }
 .project-panel { padding: 4px 22px; }
 .project-panel .project-head { padding: 18px 0 14px; border-bottom: 1px solid var(--border); }
-.project-row { padding: 18px 0; }
+.project-row { padding: 18px 0; flex-wrap: wrap; }
+.project-row > div { flex-basis: 180px; }
 .project-row + .project-row { border-top: 1px solid var(--border); }
 .project-row svg { color: var(--muted); }
 body[data-page] .project-panel h3 { margin: 0; font-size: 15px; }
@@ -1366,6 +1371,16 @@ body[data-page] .project-empty svg { width: 36px; height: 36px; stroke-width: 1.
 #project-dialog input { display: block; width: 100%; margin-top: 6px; box-sizing: border-box; }
 #project-dialog .syn-actions { justify-content: end; }
 #project-remove { margin-right: auto; }
+#project-dialog .project-directory { display: block; margin-bottom: 16px; }
+#project-dialog .project-directory label { margin: 0 0 6px; }
+.project-directory > div { display: flex; align-items: stretch; gap: 8px; }
+#project-dialog .project-directory input { flex: 1; min-width: 0; margin: 0; }
+.project-directory button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding-inline: 12px; }
+body[data-page] .project-directory svg { width: 16px; height: 16px; }
+@media (max-width: 460px) {
+  .project-directory > div { flex-direction: column; }
+  #project-dialog .project-directory input { flex: auto; }
+}
 #project-error, .project-error, #project-feedback.project-error { color: var(--danger); }
 @media (min-width: 861px) {
   .syn-app-sidebar--collapsed :is(#project-current, #project-add) { display: none; }

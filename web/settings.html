@@ -23,7 +23,7 @@
     </div>
     <div class="syn-topbar-right">
       <button type="button" id="app-search-jump" class="syn-topbar-icon" aria-expanded="false" aria-controls="app-command" aria-label="搜索功能" title="搜索功能"><svg aria-hidden="true"><use href="/icons.svg#search"/></svg></button>
-      <button type="button" id="app-status" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="状态" title="状态"><svg aria-hidden="true"><use href="/icons.svg#pulse"/></svg></button>
+      <button type="button" id="app-status" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="status-dialog" aria-expanded="false" aria-label="服务状态" title="服务状态"><svg aria-hidden="true"><use href="/icons.svg#pulse"/></svg></button>
       <button type="button" id="settings-open" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-expanded="false" aria-label="设置" title="设置"><svg aria-hidden="true"><use href="/icons.svg#settings"/></svg><span>设置</span></button>
       <div id="app-command" class="syn-command" hidden>
         <label class="syn-visually-hidden" for="app-command-input">搜索功能</label>
@@ -91,14 +91,16 @@
           </div>
           <div class="project-row">
             <svg aria-hidden="true"><use href="/icons.svg#folder"/></svg>
-            <div><h3>本地知识库文件夹</h3><p class="syn-hint" id="project-docs"></p></div>
-            <button type="button" class="syn-btn syn-btn-ghost syn-btn-small" id="folder-edit">设置文件夹</button>
+            <div><h3>本地工作区知识库</h3><p class="syn-hint" id="project-docs"></p></div>
+            <span id="docs-state" class="project-badge" role="status"></span>
+            <button type="button" class="syn-btn syn-btn-ghost syn-btn-small" id="docs-sync" hidden>同步索引</button>
+            <button type="button" class="syn-btn syn-btn-small" id="folder-edit">选择文件夹并启用</button>
           </div>
         </section>
-        <section class="syn-panel project-panel">
+        <section class="syn-panel project-panel" id="project-mcp" hidden>
           <div class="project-head"><h3>MCP 接入</h3><span class="syn-hint" id="agent-count"></span></div>
           <div id="project-agents"></div>
-          <p class="syn-hint">只检查本项目的配置。接入后请重新打开客户端，按提示信任项目或批准连接。<code>.agents</code> 需要客户端支持。</p>
+          <p class="syn-hint">只检查本项目的配置。接入后请重新打开客户端，按提示信任项目或批准连接。<span id="project-agents-hint" hidden><code>.agents</code> 需要客户端支持。</span></p>
         </section>
       </div>
     </div>
@@ -111,16 +113,10 @@
             <label for="service-search-workspace">工作区</label>
             <select id="service-search-workspace">
               <option value="">全局知识库</option>
-              <option value="manual">输入其他工作区路径…</option>
             </select>
             <button type="button" class="syn-btn syn-btn-ghost" id="service-workspace-refresh">刷新列表</button>
           </div>
           <p class="syn-hint" id="service-workspace-info" role="status" hidden></p>
-          <div class="syn-search-manual" id="service-workspace-manual" hidden>
-            <label for="service-workspace-path">工作区根目录</label>
-            <input id="service-workspace-path" type="text" autocomplete="off" spellcheck="false" placeholder="请输入本机绝对路径" aria-describedby="service-workspace-help" disabled />
-            <p class="syn-hint" id="service-workspace-help">仅检索已配置 .synaptex/config.json 的工作区。首次检索会建立索引并启动监听。</p>
-          </div>
           <label class="syn-visually-hidden" for="service-search-query">查询</label>
           <input id="service-search-query" type="search" placeholder="输入问题或关键词" required />
           <button type="submit" id="service-search-submit" class="syn-btn">检索</button>
@@ -147,10 +143,43 @@
       </div>
     </div>
 
+    <dialog id="status-dialog" class="syn-settings-dialog" aria-labelledby="status-title">
+      <div class="syn-settings-dialog-head">
+        <h2 id="status-title">服务状态</h2>
+        <button type="button" id="status-refresh" class="syn-btn syn-btn-ghost">刷新</button>
+        <button type="button" id="status-close" class="syn-btn syn-btn-ghost">关闭</button>
+      </div>
+      <div class="syn-panels">
+        <ul id="flash-status" class="syn-flash" role="status" hidden></ul>
+        <section id="status" class="syn-panel" aria-labelledby="status-title">
+          <dl id="status-kv" class="syn-kv"></dl>
+          <h3>配置校验</h3>
+          <ul id="status-invalid" class="syn-flash" hidden></ul>
+          <p id="status-config-ok" class="syn-hint" hidden>配置有效。</p>
+          <h3>知识源连通性</h3>
+          <p class="syn-hint">检测首个启用的源，扫描本地目录或请求 OpenViking。检测不会重建索引。</p>
+          <p>
+            <button type="button" id="status-probe" class="syn-btn syn-btn-ghost syn-btn-small">检测连通性</button>
+            <span id="status-probe-result" class="syn-hint"></span>
+          </p>
+          <h3>索引状态</h3>
+          <div class="syn-table-wrap">
+            <table class="syn-table">
+              <thead><tr><th>source</th><th>配置</th><th>索引</th><th>documents</th><th>sections</th></tr></thead>
+              <tbody id="status-index-rows"></tbody>
+            </table>
+          </div>
+          <h3>告警</h3>
+          <ul id="status-warnings" class="syn-flash" hidden></ul>
+          <p class="syn-hint">日志尾部、配置导出与备份见 <a href="#logs">日志 / 诊断</a>。</p>
+        </section>
+      </div>
+    </dialog>
+
     <dialog id="settings-dialog" class="syn-settings-dialog" aria-labelledby="settings-dialog-title">
       <div class="syn-settings-dialog-head">
         <div>
-          <h2 id="settings-dialog-title">状态与设置</h2>
+          <h2 id="settings-dialog-title">设置</h2>
           <p class="syn-hint">主题即时生效，服务配置需保存后应用。</p>
         </div>
         <div class="syn-theme-switch" role="radiogroup" aria-label="页面主题">
@@ -164,8 +193,7 @@
         <aside class="syn-sidebar" aria-label="设置分区">
           <p class="syn-sidebar-title">设置分区</p>
           <nav id="settings-tabs" class="syn-tabs" role="tablist" aria-label="设置分区" aria-orientation="vertical">
-            <button type="button" class="syn-tab" id="tab-status" role="tab" aria-selected="true" aria-controls="status" data-tab="status" tabindex="0">服务状态</button>
-            <button type="button" class="syn-tab" id="tab-llm" role="tab" aria-selected="false" aria-controls="llm" data-tab="llm" tabindex="-1">LLM 设置</button>
+            <button type="button" class="syn-tab" id="tab-llm" role="tab" aria-selected="true" aria-controls="llm" data-tab="llm" tabindex="0">LLM 设置</button>
             <button type="button" class="syn-tab" id="tab-sources" role="tab" aria-selected="false" aria-controls="sources" data-tab="sources" tabindex="-1">知识源</button>
             <button type="button" class="syn-tab" id="tab-workspaces" role="tab" aria-selected="false" aria-controls="workspaces" data-tab="workspaces" tabindex="-1">知识源映射</button>
             <button type="button" class="syn-tab" id="tab-memory" role="tab" aria-selected="false" aria-controls="memory" data-tab="memory" tabindex="-1">记忆查询</button>
@@ -176,33 +204,8 @@
 
         <div class="syn-panels">
           <ul id="flash-dialog" class="syn-flash" hidden></ul>
-  <!-- 区块 1：服务状态 -->
-  <section id="status" class="syn-panel" role="tabpanel" aria-labelledby="tab-status" data-tabpanel="status">
-    <h2>服务状态
-      <button type="button" id="status-refresh" class="syn-btn syn-btn-ghost syn-btn-small">刷新</button>
-    </h2>
-    <dl id="status-kv" class="syn-kv"></dl>
-    <h3>配置校验</h3>
-    <ul id="status-invalid" class="syn-flash" hidden></ul>
-    <p id="status-config-ok" class="syn-hint" hidden>配置有效。</p>
-    <h3>知识源连通性</h3>
-    <p class="syn-hint">检测首个启用的源，扫描本地目录或请求 OpenViking。检测不会重建索引。</p>
-    <p>
-      <button type="button" id="status-probe" class="syn-btn syn-btn-ghost syn-btn-small">检测连通性</button>
-      <span id="status-probe-result" class="syn-hint"></span>
-    </p>
-    <h3>索引状态</h3>
-    <table class="syn-table">
-      <thead><tr><th>source</th><th>配置</th><th>索引</th><th>documents</th><th>sections</th></tr></thead>
-      <tbody id="status-index-rows"></tbody>
-    </table>
-    <h3>告警</h3>
-    <ul id="status-warnings" class="syn-flash" hidden></ul>
-    <p class="syn-hint">日志尾部、配置导出与备份见 <a href="#logs">日志 / 诊断</a>。</p>
-  </section>
-
   <!-- 区块 2：LLM 设置 -->
-  <section id="llm" class="syn-panel" role="tabpanel" aria-labelledby="tab-llm" data-tabpanel="llm" hidden>
+  <section id="llm" class="syn-panel" role="tabpanel" aria-labelledby="tab-llm" data-tabpanel="llm">
     <h2>LLM 设置</h2>
     <form id="llm-form" autocomplete="off">
       <div class="syn-field">
@@ -493,7 +496,7 @@
       <pre id="integration-manual-prompt" class="syn-code-block">请先选择工作区</pre>
       <p><button type="button" id="integration-manual-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制接入提示词</button></p>
 
-      <h3>项目配置</h3>
+      <h3 id="integration-config-title" hidden>项目配置</h3>
       <p id="integration-status" class="syn-hint">尚未选择工作区</p>
       <div id="integration-agents" class="syn-integration-agents"></div>
     </div>
@@ -521,9 +524,20 @@
           <button type="button" id="project-close" class="syn-btn syn-btn-ghost">取消</button>
         </div>
         <div class="syn-agent-dialog-body">
-          <label class="syn-field">工作区根目录<input type="text" id="project-path" required placeholder="本机项目的绝对路径" autocomplete="off" spellcheck="false"/></label>
+          <div class="syn-field project-directory">
+            <label for="project-path">工作区根目录</label>
+            <div>
+              <input type="text" id="project-path" required placeholder="选择项目根目录或粘贴路径" autocomplete="off" spellcheck="false"/>
+              <button type="button" id="project-browse" class="syn-btn syn-btn-ghost"><svg aria-hidden="true"><use href="/icons.svg#folder"/></svg>选择文件夹</button>
+            </div>
+          </div>
           <label class="syn-field" id="project-label">显示名称（选填）<input type="text" id="project-name" maxlength="80" placeholder="默认使用文件夹名" autocomplete="off"/></label>
-          <label class="syn-field" id="folder-label" hidden>文档文件夹<input type="text" id="project-folder" placeholder="例如 docs，输入 . 使用整个工作区" autocomplete="off"/></label>
+          <div class="syn-field project-directory" id="folder-label" hidden>
+            <label for="project-folder">文档文件夹</label>
+            <div>
+              <input type="text" id="project-folder" placeholder="选择工作区内的文档目录" autocomplete="off"/>
+            </div>
+          </div>
           <p id="project-help" class="syn-hint"></p>
           <p id="project-error" role="alert"></p>
           <div class="syn-actions">

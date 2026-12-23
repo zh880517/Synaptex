@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -183,7 +183,19 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
     for (const name of ['light', 'dark']) {
       await switchTo(page, name);
       await theme(peer, name);
-      for (const tab of ['status', 'llm', 'sources', 'workspaces', 'memory', 'mcp', 'logs']) {
+      await page.click('#settings-close');
+      await page.click('#app-status');
+      await page.locator('#status-dialog #status').waitFor();
+      assert.equal(await page.isVisible('#settings-dialog'), false);
+      assert.equal(new URL(page.url()).hash, '#status');
+      assert.ok(await page.locator('#status-dialog .syn-panels').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      if (width === 1280 || width === 320) await shot(page, name + '-' + width + '-status');
+      await page.keyboard.press('Escape');
+      await page.locator('#status-dialog').waitFor({ state: 'hidden' });
+      assert.equal(new URL(page.url()).hash, '#search');
+      await page.click('#settings-open');
+      assert.equal(await page.inputValue('#llm-model'), 'theme-draft');
+      for (const tab of ['llm', 'sources', 'workspaces', 'memory', 'mcp', 'logs']) {
         await page.click('#tab-' + tab);
         assert.equal(await page.isVisible('#' + tab), true);
         const fits = await page.locator('#settings-dialog').evaluate(dialog => {
@@ -317,20 +329,22 @@ async function verifyWorkspaceDocuments({ page, url, sandbox, shot }) {
   }
   const main = checkout('main', 'AmberFox');
   const release = checkout('release', 'BlueCrane');
-  // 模拟另一位使用者已经激活的工作区，随后通过服务台手动打开尚未注册的目录。
-  const response = await fetch(url + '/api/workspace-docs/search', {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-synaptex-request': '1' },
-    body: JSON.stringify({ workspace: release, query }),
-  });
-  assert.equal(response.status, 200, await response.text());
+  for (const workspace of [release, main]) {
+    const response = await fetch(url + '/api/workspace-docs/search', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-synaptex-request': '1' },
+      body: JSON.stringify({ workspace, query }),
+    });
+    assert.equal(response.status, 200, await response.text());
+  }
   await page.bringToFront();
   await page.goto(url + '/settings#search');
   await ready(page);
   const select = page.locator('#service-search-workspace');
   const option = select.locator('option').filter({ hasText: path.basename(release) });
   await option.waitFor({ state: 'attached' });
-  await select.selectOption('manual');
-  await page.fill('#service-workspace-path', main);
+  assert.equal(await select.locator('option[value="manual"]').count(), 0);
+  assert.equal(await page.locator('#service-workspace-path').count(), 0);
+  await select.selectOption(main);
   const results = page.locator('#service-search-results');
   const preview = page.locator('#service-document-body');
   async function searchAndRead(marker, excluded) {
@@ -368,13 +382,54 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   await page.setViewportSize({ width: 1240, height: 850 });
   await page.goto(url + '/settings');
   await ready(page);
+  assert.equal(await page.locator('.syn-topbar [aria-controls="settings-dialog"]').count(), 1);
+  await page.click('#app-search-jump');
+  await page.fill('#app-command-input', '服务状态');
+  await page.press('#app-command-input', 'Enter');
+  await page.locator('#status-dialog #status').waitFor();
+  await page.click('#status-close');
+  await page.click('#settings-open');
+  assert.equal(await page.isVisible('#llm'), true);
+  await page.fill('#llm-model', 'preserve-draft');
+  await page.click('#settings-close');
+  await page.click('#app-status');
+  await page.click('#status-refresh');
+  await page.click('#status-close');
+  await page.click('#settings-open');
+  assert.equal(await page.inputValue('#llm-model'), 'preserve-draft');
+  await page.click('#settings-close');
+  await page.goto(url + '/settings#status');
+  await ready(page);
+  await page.click('#status-dialog a[href="#logs"]');
+  await page.locator('#settings-dialog #logs').waitFor();
+  assert.equal(await page.isVisible('#status-dialog'), false);
+  assert.equal(new URL(page.url()).hash, '#logs');
+  await page.click('#settings-close');
   const main = makeTempDir('main-', sandbox);
   const other = makeTempDir('release-', sandbox);
   mkdirSync(path.join(main, 'docs'));
+  writeFileSync(path.join(main, 'docs', 'hello.md'), '# Sample\n\nIndexed on selection');
+  for (const dir of ['.codex', '.claude', '.agents']) mkdirSync(path.join(main, dir));
   writeFileSync(path.join(main, 'sample.ts'), 'export const double = (n: number) => n * 2;');
+  async function pick(button, selected, folder = false) {
+    await page.route('**/api/projects/pick-folder', async route => {
+      const request = route.request();
+      assert.equal(request.method(), 'POST');
+      assert.equal(request.headers()['x-synaptex-request'], '1');
+      assert.equal(!!request.postDataJSON().id, folder);
+      await route.fulfill({ json: { path: selected } });
+    }, { times: 1 });
+    await page.click(button);
+    await page.locator(button + ':enabled').waitFor();
+  }
   const add = async (root, name) => {
     await page.click('#project-add');
-    await page.fill('#project-path', root);
+    await pick('#project-browse', root);
+    assert.equal(await page.inputValue('#project-path'), root);
+    assert.equal(await page.getAttribute('#project-name', 'placeholder'), path.basename(root));
+    await pick('#project-browse', null);
+    assert.equal(await page.inputValue('#project-path'), root);
+    await shot(page, 'project-browse');
     await page.fill('#project-name', name);
     await page.click('#project-save');
     await page.locator('#project-root').filter({ hasText: root }).waitFor();
@@ -390,10 +445,17 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
     assert.equal(graph.enabled, true, JSON.stringify(graph));
     await page.locator('#graph-state').filter({ hasText: '已启用' }).waitFor();
   }
-  await page.click('#folder-edit');
-  await page.fill('#project-folder', 'docs');
-  await page.click('#project-save');
-  await page.locator('#project-docs').filter({ hasText: 'docs' }).waitFor();
+  const configFile = path.join(main, '.synaptex/config.json');
+  await pick('#folder-edit', null, true);
+  assert.equal(existsSync(configFile), false);
+  await pick('#folder-edit', 'docs', true);
+  await page.locator('#project-docs').filter({ hasText: 'docs · 1 篇文档' }).waitFor();
+  assert.ok(existsSync(path.join(main, '.synaptex/index.db')));
+  assert.deepEqual(JSON.parse(readFileSync(configFile, 'utf8')).include, ['docs/**/*.md']);
+  assert.equal(await page.textContent('#docs-state'), '已启用');
+  const synced = page.waitForResponse(r => r.url().endsWith('/api/projects/sync'));
+  await page.click('#docs-sync');
+  assert.equal((await synced).status(), 200);
   for (const agent of ['codex', 'claude', 'agents']) {
     const button = page.locator('[data-agent="' + agent + '"]');
     await button.click();
@@ -402,7 +464,18 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   await page.locator('#agent-count').filter({ hasText: '3 / 3' }).waitFor();
   await add(other, '');
   assert.equal(await page.textContent('#project-current'), path.basename(other));
-  assert.match(await page.textContent('#agent-count'), /0 \/ 3/);
+  assert.equal(await page.isVisible('#project-mcp'), false);
+  assert.equal(await page.locator('#project-agents .project-row').count(), 0);
+  mkdirSync(path.join(other, '.codex'));
+  await page.click('#project-refresh');
+  await page.locator('#agent-count').filter({ hasText: '0 / 1' }).waitFor();
+  assert.deepEqual(await page.locator('#project-agents strong').allTextContents(), ['Codex']);
+  assert.equal(await page.isVisible('#project-agents-hint'), false);
+  await page.click('#settings-open');
+  await page.click('#tab-mcp');
+  assert.deepEqual(await page.locator('#integration-agents h3').allTextContents(), ['Codex']);
+  await page.click('#settings-close');
+  await shot(page, 'project-single-agent');
   await page.click('#project-toggle');
   await shot(page, 'project-list');
   await page.fill('#project-filter', '主干');
@@ -434,7 +507,7 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   await page.click('#project-edit');
   await page.click('#project-remove');
   await page.locator('#project-root').filter({ hasText: other }).waitFor();
-  await page.locator('#agent-count').filter({ hasText: '0 / 3' }).waitFor();
+  await page.locator('#agent-count').filter({ hasText: '0 / 1' }).waitFor();
 }
 
 export async function exercise({ context, output, packageDir, sandbox }) {

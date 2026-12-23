@@ -16,7 +16,9 @@ function renderIntegration(view, project) {
   byId('integration-manual-copy').hidden = !url;
   const list = byId('integration-agents');
   clear(list);
-  byId('integration-status').textContent = view ? '配置仅适用于当前项目。' : '尚未加载项目配置。';
+  byId('integration-config-title').hidden = !view?.agents.length;
+  list.hidden = !view?.agents.length;
+  byId('integration-status').textContent = view?.agents.length ? '配置仅适用于当前项目。' : '';
   for (const agent of view?.agents || []) {
     const card = el('div', 'syn-agent-card');
     const button = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '查看配置片段');

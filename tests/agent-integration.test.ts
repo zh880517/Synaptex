@@ -1,25 +1,29 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { defaultConfig } from '../src/config.js';
+import type { FolderPicker } from '../src/integration/folder-picker.js';
 import { Projects } from '../src/integration/agents.js';
+import { WorkspaceKnowledge } from '../src/workspace/knowledge.js';
 import { ProjectGraph } from '../src/workspace/project-graph.js';
 import { createHttpServer, type HttpConsoleDeps } from '../src/server/index.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 
-async function setup(t: TestContext, enabled = true) {
+async function setup(t: TestContext, enabled = true, picker?: FolderPicker) {
   const data = makeTempDir('project-api-');
   const root = makeTempDir('repo-', data);
+  const documents = new WorkspaceKnowledge({ embed: async () => { throw new Error('offline'); } });
   const graph = new ProjectGraph(() => undefined);
   const server = createHttpServer({
     gateway: { async search(query) { return { query, results: [], latencyMs: 0, degraded: false }; } },
     config: defaultConfig(), log: null,
-    console: enabled ? { projects: new Projects(data, graph) } as HttpConsoleDeps : undefined,
+    console: enabled ? { projects: new Projects(data, graph, picker), documents } as HttpConsoleDeps : undefined,
   });
   t.after(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
+    documents.close();
     cleanupTempDir(data);
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -33,8 +37,49 @@ async function setup(t: TestContext, enabled = true) {
     assert.equal(result.status, status, text);
     return JSON.parse(text);
   };
-  return { root, post, url, data };
+  return { root, post, url, data, documents };
 }
+
+test('选择文件夹仅返回路径，支持取消，无 CSRF 头或无效项目不能启动对话框', async t => {
+  const inputs: Array<string | undefined> = [];
+  let selection: string | null = null;
+  const { root, post, url, data } = await setup(t, true, async start => {
+    inputs.push(start);
+    return selection;
+  });
+  const denied = await fetch(url + '/api/projects/pick-folder', { method: 'POST', body: '{}' });
+  assert.equal(denied.status, 403);
+  await post('pick-folder', { id: 'unknown' }, 400);
+  assert.deepEqual(inputs, []);
+  assert.deepEqual(await post('pick-folder', {}), { path: null });
+  selection = root;
+  assert.deepEqual(await post('pick-folder', {}), { path: root });
+  assert.equal(existsSync(path.join(data, 'projects.json')), false);
+  const { id } = await post('add', { path: root });
+  assert.deepEqual(await post('pick-folder', { id }), { path: '.' });
+  selection = path.join(root, '文档 甲');
+  mkdirSync(selection);
+  assert.deepEqual(await post('pick-folder', { id }), { path: '文档 甲' });
+  selection = data;
+  await post('pick-folder', { id }, 400);
+  assert.deepEqual(inputs, [undefined, undefined, root, root, root]);
+  assert.equal(existsSync(path.join(root, '.synaptex')), false);
+});
+
+test('选择器同一时间只打开一个，取消后能再次选择', async t => {
+  const root = makeTempDir('picker-');
+  t.after(() => cleanupTempDir(root));
+  let finish!: (result: string | null) => void;
+  const projects = new Projects(root, undefined, () => new Promise(resolve => { finish = resolve; }));
+  const signal = new AbortController().signal;
+  const first = projects.chooseFolder(undefined, signal);
+  await assert.rejects(projects.chooseFolder(undefined, signal), /已打开/);
+  finish(null);
+  assert.deepEqual(await first, { path: null });
+  const again = projects.chooseFolder(undefined, signal);
+  finish(root);
+  assert.deepEqual(await again, { path: root });
+});
 
 test('添加工作区不写项目，文件夹名兜底，改名与重新装配保留地址', async t => {
   const { root, post, data } = await setup(t);
@@ -58,8 +103,25 @@ test('项目接口拒绝缺请求头、非法目录、未注册 ID 和未知客�
   assert.equal((await fetch(url + '/api/integration/agents')).status, 404);
 });
 
+test('接入项只认工作区根目录的客户端文件夹，刷新后按实际目录计数', async t => {
+  const { root, post } = await setup(t);
+  const { id } = await post('add', { path: root });
+  const visible = async () => (await post('status', { id })).integration.agents.map((a: { id: string }) => a.id);
+  writeFileSync(path.join(root, '.mcp.json'), '{}');
+  writeFileSync(path.join(root, '.codex'), 'file');
+  mkdirSync(path.join(root, 'nested', '.agents'), { recursive: true });
+  assert.deepEqual(await visible(), []);
+  await post('connect', { id, agent: 'agents' }, 400);
+  assert.equal(existsSync(path.join(root, '.agents')), false);
+  mkdirSync(path.join(root, '.agents'));
+  assert.deepEqual(await visible(), ['agents']);
+  mkdirSync(path.join(root, '.claude'));
+  assert.deepEqual(await visible(), ['claude', 'agents']);
+});
+
 test('项目配置仅写选中的客户端，检测使用当前实际端口与项目地址', async t => {
   const { root, post, url } = await setup(t);
+  for (const dir of ['.codex', '.claude', '.agents']) mkdirSync(path.join(root, dir));
   const { id } = await post('add', { path: root });
   const { integration, graph } = await post('status', { id });
   assert.equal(graph.enabled, false);
@@ -73,6 +135,70 @@ test('项目配置仅写选中的客户端，检测使用当前实际端口与�
     assert.equal(result.integration.agents.find((a: any) => a.id === agent.id).connected, true);
     assert.ok(readFileSync(path.join(root, agent.path), 'utf8').includes(integration.server.url));
   }
+});
+
+test('保存文档目录立即建立独立库并监听，重选范围清理旧条目，同步不覆盖配置', async t => {
+  const { root, post, documents } = await setup(t);
+  const { id } = await post('add', { path: root });
+  for (const name of ['docs', 'other']) {
+    mkdirSync(path.join(root, name));
+    writeFileSync(path.join(root, name, 'a.md'), '# ' + name + '\n\nWorkspace document');
+  }
+  const db = path.join(root, '.synaptex/index.db');
+  const config = path.join(root, '.synaptex/config.json');
+  const initial = await post('status', { id });
+  assert.equal(existsSync(db), false);
+  const first = await post('folder', { id, digest: initial.docs.digest, folder: 'docs' });
+  assert.equal(existsSync(db), true);
+  assert.deepEqual(documents.workspaces(), [root]);
+  assert.deepEqual(first.docs.index, { state: 'ready', documents: 1, sections: 1 });
+  assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).include, ['docs/**/*.md']);
+  const prefix = 'markdown://workspace/';
+  assert.ok(await documents.document(root, prefix + 'docs/a.md'));
+  const next = await post('folder', { id, digest: first.docs.digest, folder: 'other' });
+  assert.equal(next.docs.index.documents, 1);
+  assert.equal(await documents.document(root, prefix + 'docs/a.md'), undefined);
+  assert.ok(await documents.document(root, prefix + 'other/a.md'));
+  const before = readFileSync(config, 'utf8');
+  writeFileSync(path.join(root, 'other/b.md'), '# New\n\nAdded');
+  assert.equal((await post('sync', { id })).docs.index.documents, 2);
+  assert.equal(readFileSync(config, 'utf8'), before);
+});
+
+test('知识库范围只取工作区本地配置，外部改动、移走和恢复均不写入服务设置', async t => {
+  const { root, post, data } = await setup(t);
+  const item = await post('add', { path: root });
+  const { id } = item;
+  const registry = path.join(data, 'projects.json');
+  const saved = readFileSync(registry, 'utf8');
+  assert.deepEqual(Object.keys(item).sort(), ['id', 'name', 'path']);
+  const local = path.join(root, '.synaptex', 'config.json');
+  const status = async () => (await post('status', { id })).docs;
+  await post('folder', { id, digest: (await status()).digest, folder: '.' });
+  assert.equal((await status()).folder, '.');
+  mkdirSync(path.join(root, 'guides'));
+  writeFileSync(local, JSON.stringify({ version: 1, include: ['guides/**/*.md'] }));
+  assert.equal((await status()).folder, 'guides');
+  renameSync(local, local + '.disabled');
+  assert.deepEqual((await status()).include, []);
+  assert.equal(existsSync(local), false);
+  renameSync(local + '.disabled', local);
+  assert.equal((await status()).folder, 'guides');
+  assert.equal(readFileSync(registry, 'utf8'), saved);
+  assert.equal(existsSync(path.join(data, 'config.json')), false);
+  assert.equal(existsSync(path.join(data, 'workspaces.json')), false);
+});
+
+test('配置保存后若索引失败提示修复并允许重试，不将失败当作就绪', async t => {
+  const { root, post } = await setup(t);
+  const { id } = await post('add', { path: root });
+  const { digest } = (await post('status', { id })).docs;
+  writeFileSync(path.join(root, 'bad.md'), Buffer.from([255, 255]));
+  const failure = await post('folder', { id, folder: '.', digest }, 503);
+  assert.match(failure.error.message, /配置已保存.*索引同步失败/);
+  assert.equal((await post('status', { id })).docs.index.state, 'pending');
+  writeFileSync(path.join(root, 'bad.md'), '# Fixed\n\nReady');
+  assert.equal((await post('sync', { id })).docs.index.documents, 1);
 });
 
 test('文档目录必须在工作区内，保留排除规则，拒绝陈旧提交', async t => {

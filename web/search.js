@@ -25,13 +25,12 @@ function option(value, label) {
 function setChoices(paths, selected) {
   const select = byId('service-search-workspace');
   const choices = new Set([...registered.map(item => item.path), ...paths]);
-  if (selected && selected !== 'manual') choices.add(selected);
+  if (selected) choices.add(selected);
   select.replaceChildren(option('', '全局知识库'));
   for (const path of choices) {
     const item = registered.find(entry => entry.path === path);
     select.append(option(path, item ? item.name + ' · ' + path : path));
   }
-  select.append(option('manual', '输入其他工作区路径…'));
   select.value = selected;
 }
 
@@ -54,10 +53,6 @@ async function refreshSearchWorkspaces() {
 
 function showScope() {
   const value = byId('service-search-workspace').value;
-  const manual = value === 'manual';
-  byId('service-workspace-manual').hidden = !manual;
-  byId('service-workspace-path').disabled = !manual;
-  byId('service-workspace-path').required = manual;
   byId('service-search-global').hidden = value !== '';
 }
 
@@ -161,13 +156,7 @@ async function onServiceSearch(event) {
   resetSearch();
   const status = byId('service-search-status');
   const query = byId('service-search-query').value.trim();
-  const select = byId('service-search-workspace');
-  const manual = select.value === 'manual';
-  const workspace = manual ? byId('service-workspace-path').value.trim() : select.value;
-  if (manual && !workspace) {
-    status.textContent = '请输入工作区绝对路径。';
-    return;
-  }
+  const workspace = byId('service-search-workspace').value;
   if (!query) {
     status.textContent = '请输入查询内容。';
     return;
@@ -181,10 +170,6 @@ async function onServiceSearch(event) {
         ? await api('POST', '/api/workspace-docs/search', { workspace, query }, { signal })
         : await api('POST', '/api/search', { query, topK: 5 }, { signal });
       if (signal.aborted) return;
-      if (manual) {
-        setChoices(Array.from(select.options, item => item.value).filter(path => path && path !== 'manual'), workspace);
-        showScope();
-      }
       renderServiceSearch(result, workspace);
     } catch (err) {
       if (!signal.aborted) status.textContent = '检索失败：' + describeError(err);
@@ -197,9 +182,7 @@ function bindSearch() {
   byId('service-search-workspace').addEventListener('change', () => {
     resetSearch();
     showScope();
-    if (!byId('service-workspace-path').disabled) byId('service-workspace-path').focus();
   });
-  byId('service-workspace-path').addEventListener('input', resetSearch);
   byId('service-workspace-refresh').addEventListener('click', refreshSearchWorkspaces);
   byId('service-document-back').addEventListener('click', () => {
     closeDocument();
@@ -208,4 +191,4 @@ function bindSearch() {
   showScope();
 }
 
-export { bindSearch, refreshSearchWorkspaces, selectProjectSearch };
+export { bindSearch, refreshSearchWorkspaces, selectProjectSearch, resetSearch };

@@ -46,11 +46,25 @@ export class WorkspaceKnowledge {
     return (await this.open(root))?.document(uri, sectionId);
   }
 
-  private async open(root: string) {
+  /** 显式同步重新核对清单和正文，沿用检索时的共享连接与监听器。 */
+  async synchronize(root: string) {
+    const entry = await this.open(root, true);
+    if (!entry) throw new Error('工作区未配置文档目录');
+    return entry.status();
+  }
+
+  /** 概览只查看已激活的当前范围，不因打开页面创建索引。 */
+  status(root: string, config: KnowledgeConfig) {
+    const entry = this.active.get(workspacePathKey(root));
+    return entry && JSON.stringify(entry.config) === JSON.stringify(config) ? entry.status() : undefined;
+  }
+
+  private async open(root: string, verify = false) {
     const entry = this.select(root);
     if (!entry) return;
     entry.touch();
-    await entry.flush();
+    await entry.flush(verify);
+    if (this.active.get(workspacePathKey(root)) !== entry) throw new Error('工作区索引已切换');
     const key = workspacePathKey(root);
     this.recent.delete(key);
     this.recent.set(key, root);
@@ -229,7 +243,18 @@ class WorkspaceIndex {
     }
   }
 
-  flush(): Promise<void> {
+  status() {
+    this.controller.signal.throwIfAborted();
+    if (this.running) return { state: 'indexing' as const };
+    if (this.scan) return { state: 'pending' as const };
+    return { state: 'ready' as const, ...this.store.counts() };
+  }
+
+  flush(verify = false): Promise<void> {
+    if (verify) {
+      this.scan = true;
+      this.verifyContents = true;
+    }
     this.running ??= this.drain().catch(error => {
       if (!this.controller.signal.aborted) {
         this.scan = true;

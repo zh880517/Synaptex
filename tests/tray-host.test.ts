@@ -54,6 +54,26 @@ function parseErrorsWithPowerShell(shell: { cmd: string; args: string[] }, scrip
 }
 
 describe('T8 托盘宿主契约（静态 + 解析）', () => {
+  it('托盘资源覆盖 100% 到 400% 缩放，图标缺失保留启动回退', () => {
+    const ico = readFileSync(path.join(TRAY_DIR, 'synaptex.ico'));
+    assert.equal(ico.readUInt32LE(0), 0x10000);
+    const sizes = [16, 20, 24, 28, 32, 40, 48, 64];
+    assert.equal(ico.readUInt16LE(4), sizes.length);
+    sizes.forEach((size, index) => {
+      const row = 6 + index * 16;
+      assert.equal(ico[row], size);
+      assert.equal(ico[row + 1], size);
+      assert.equal(ico.readUInt16LE(row + 6), 32);
+      const offset = ico.readUInt32LE(row + 12);
+      assert.equal(ico.readUInt32LE(offset + 4), size);
+      assert.equal(ico.readUInt32LE(offset + 8), 2 * size);
+      assert.ok(offset + ico.readUInt32LE(row + 8) <= ico.length);
+    });
+    assert.match(trayPs1, /SmallIconSize/);
+    assert.match(trayPs1, /SystemIcons\]::Application\.Clone/);
+    assert.match(trayPs1, /TrayArtwork\.Dispose/);
+  });
+
   it('四件套齐全且非空（>200 B）', () => {
     const files = [TRAY_PS1, TRAY_VBS, INSTALL_PS1, TRAY_README];
     for (const file of files) {

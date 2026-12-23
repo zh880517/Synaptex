@@ -1,9 +1,25 @@
+import { api } from './api.js';
 import { state } from './state.js';
 import {
-  byId, el, clear, formatDuration, formatMs, keyStateText, appendKv, appendKvCode,
+  byId, el, clear, request, showRequestError, formatDuration, formatMs, keyStateText, appendKv, appendKvCode,
   renderIndexRows, renderWarnings,
 } from './ui.js';
 import { renderLogs } from './logs.js';
+
+// 状态刷新只读服务快照，避免重绘设置页导致未保存的草稿丢失。
+async function refreshStatus() {
+  clear(byId('flash-status'));
+  byId('flash-status').hidden = true;
+  byId('status-probe-result').textContent = '';
+  await request(async () => {
+    try {
+      state.overview = await api('GET', '/api/settings/overview');
+      renderStatus();
+    } catch (err) {
+      showRequestError(err);
+    }
+  });
+}
 
 function renderStatus() {
   var view = state.overview;
@@ -88,4 +104,4 @@ function answerStatusText(llm, index) {
   return '不可用（请查看日志 / 诊断）';
 }
 
-export { renderStatus };
+export { renderStatus, refreshStatus };

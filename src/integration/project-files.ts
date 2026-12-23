@@ -130,13 +130,27 @@ function inspect(root: string, url: string, target: Target, connect: boolean): P
   }
 }
 
+// Claude Code 的识别目录为 .claude，配置文件却位于工作区根目录。
+function hasAgentDirectory(root: string, target: Target): boolean {
+  try {
+    const dir = lstatSync(path.join(root, '.' + target.id), { throwIfNoEntry: false });
+    return !!dir && dir.isDirectory() && !dir.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 export function projectAgents(root: string, url: string): ProjectAgent[] {
-  return targets.map(target => inspect(root, url, target, false));
+  return targets.filter(target => hasAgentDirectory(root, target))
+    .map(target => inspect(root, url, target, false));
 }
 
 export function connectProjectAgent(root: string, url: string, id: string): void {
   const target = targets.find(item => item.id === id);
   if (!target) throw new ProjectFileError('不支持该项目接入方式。');
+  if (!hasAgentDirectory(root, target)) {
+    throw new ProjectFileError('项目目录 .' + target.id + ' 不存在或是链接，请刷新状态。');
+  }
   const result = inspect(root, url, target, true);
   if (result.error) throw new ProjectFileError(result.error);
 }

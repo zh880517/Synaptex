@@ -59,35 +59,31 @@ function page() {
 
 const hit = { uri: 'markdown://workspace/docs/a.md', heading: '设计', sectionId: 's.0', snippet: '概要' };
 
-test('后台默认保留全局检索、原文链接，手动路径不能为空，失败不回退全局', async () => {
+test('后台默认保留全局检索、原文链接，没有手动输入路径入口，失败不回退全局', async () => {
   const p = page();
   p.responses.push({ results: [hit] });
   await p.submit();
   assert.equal(p.calls[0]?.path, '/api/search');
   assert.equal(JSON.stringify(p.calls[0]?.body), '{"query":"设计","topK":5}');
   assert.match(p.result().children.at(-1)!.href!, /^\/api\/section\?/);
-  await p.change('manual');
+  assert.doesNotMatch(readWeb('settings.html'), /service-workspace-path|value="manual"/);
+  await p.change('/missing');
   assert.equal(p.byId('service-search-global').hidden, true);
-  assert.equal(p.byId('service-workspace-path').focused, true);
-  p.byId('service-workspace-path').value = '  ';
-  await p.submit();
-  assert.equal(p.calls.length, 1);
-  p.byId('service-workspace-path').value = '/missing';
   p.responses.push(new Error('缺少配置'));
   await p.submit();
   assert.match(p.byId('service-search-status').textContent, /缺少配置/);
   assert.equal(p.calls.length, 2);
-  assert.equal(p.select.value, 'manual');
+  assert.equal(p.select.value, '/missing');
 });
 
 test('工作区检索后展示完整渲染树，剔除危险节点和属性，返回保留结果', async () => {
   const p = page();
-  p.responses.push({ workspaces: ['/main'] }, { results: [hit] });
+  p.responses.push({ workspaces: ['/main', '/release'] }, { results: [hit] });
   await p.refresh();
   assert.equal(p.calls[0]?.path, '/api/workspace-docs');
   assert.equal(p.select.options[1]!.value, '/main');
-  await p.change('manual');
-  p.byId('service-workspace-path').value = ' /release ';
+  assert.deepEqual(p.select.options.map(option => option.value), ['', '/main', '/release']);
+  await p.change('/release');
   await p.submit();
   assert.equal(p.calls[1]?.path, '/api/workspace-docs/search');
   assert.equal(JSON.stringify(p.calls[1]?.body), '{"workspace":"/release","query":"设计"}');

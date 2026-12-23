@@ -109,6 +109,7 @@ $script:LastStartFailureHint = $null
 $script:LogPath = $null
 $script:LogDir = $null
 $script:Notify = $null
+$script:TrayArtwork = $null
 $script:Menu = $null
 $script:MenuItems = @{}
 $script:Watchdog = $null
@@ -582,13 +583,24 @@ function New-TrayMenu {
     return $menu
 }
 
-# 托盘图标：零二进制（SystemIcons.Application），左键单击打开管理页，右键走菜单。
+# 使用系统通知区域的小图标尺寸。文件损坏或缺失时仍允许托盘启动。
+function Get-TrayArtwork {
+    [CmdletBinding()] param()
+    try {
+        $size = [System.Windows.Forms.SystemInformation]::SmallIconSize
+        return [System.Drawing.Icon]::new((Join-Path $script:ScriptDir 'synaptex.ico'), $size)
+    } catch {
+        return [System.Drawing.SystemIcons]::Application.Clone()
+    }
+}
+
 function New-TrayIcon {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][System.Windows.Forms.ContextMenuStrip]$Menu)
 
     $icon = New-Object System.Windows.Forms.NotifyIcon
-    $icon.Icon = [System.Drawing.SystemIcons]::Application
+    $script:TrayArtwork = Get-TrayArtwork
+    $icon.Icon = $script:TrayArtwork
     $icon.Text = 'Synaptex'
     $icon.ContextMenuStrip = $Menu
     $icon.add_MouseClick({
@@ -1145,6 +1157,7 @@ function Stop-TrayUi {
         if ($null -ne $script:Notify) { $script:Notify.Visible = $false; $script:Notify.Dispose() }
     } catch { }
     $script:Notify = $null
+    if ($null -ne $script:TrayArtwork) { $script:TrayArtwork.Dispose(); $script:TrayArtwork = $null }
     try {
         if ($null -ne $script:Menu) { $script:Menu.Dispose() }
     } catch { }

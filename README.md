@@ -30,7 +30,7 @@
 
 ## 工作区独立文档索引
 
-同一项目的多个分支可以分别检出到不同的目录。在希望启用的工作区根目录提交 `.synaptex/config.json` 即可，不需要在服务台注册知识源。只在可信的工作区启用。
+同一项目的多个分支可以分别检出到不同的目录。在概览中选择文件夹并启用，立即生成工作区根目录的 `.synaptex/config.json` 并同步索引。配置只存于工作区，无需注册全局知识源。只在可信的工作区启用。
 
 ```json
 {
@@ -47,11 +47,11 @@
 !/.synaptex/config.json
 ```
 
-项目 MCP 地址已绑定检出目录，调用 `synaptex_answer` 时只需传 `{"query":"伤害如何计算？"}`。只检查指定根目录。首次访问自动创建 `.synaptex/index.db`，开始监听并校验当前内容。全文就绪即可搜索，首次建库超出请求时限时会提示稍后重试。向量由本机 Ollama 的 bge-m3 在后台补齐，缺失时使用全文检索。启用回答模型后，候选文档内容会发给已配置的回答模型。
+项目 MCP 地址已绑定检出目录，调用 `synaptex_answer` 时只需传 `{"query":"伤害如何计算？"}`。只检查指定根目录。已有配置时，点「同步索引」或首次检索自动创建 `.synaptex/index.db`，开始监听并校验当前内容。全文就绪即可搜索，首次建库超出请求时限时会提示稍后重试。向量由本机 Ollama 的 bge-m3 在后台补齐，缺失时使用全文检索。启用回答模型后，候选文档内容会发给已配置的回答模型。
 
 有配置时只检索本工作区文档，跳过全局知识源和组映射。本项目 CodeGraph 可用时可同时查证代码。无回答模型时返回本库检索结果。非法配置会报错。删除配置会停止监听并保留数据库，下次请求沿用旧工作区流程。空闲 30 分钟释放连接，重新访问时自动校验。工作区索引不参与全局检索页的查询和重建。
 
-在服务台「检索」选择工作区，或输入已配置的根目录绝对路径。点击命中标题即可预览带格式的 Markdown。参见[使用与排障](docs/knowledge/workspace-documents.md)和[开发任务及验证](docs/workspace-knowledge.md)。
+在服务台「检索」选择工作区。新目录从侧栏添加。点击命中标题即可预览带格式的 Markdown。参见[使用与排障](docs/knowledge/workspace-documents.md)和[开发任务及验证](docs/workspace-knowledge.md)。
 
 ## 安装
 
@@ -184,7 +184,7 @@ CI（`.github/workflows/ci.yml`，Node 24.x 和 26.x）覆盖 `npm ci` → `npm 
 
 ### 在服务台切换主题和保存设置
 
-在 `/settings` 打开右上角「状态与设置」。非全屏弹框顶部的 **Light / Dark** 适用于七个分区。点击或用方向键切换，当前分区、未保存的输入和检索结果都会保留。按 Esc 关闭。首次跟随系统，手动选择后同一浏览器、同一地址及端口的已打开页面会同步。浏览器只保存 `synaptex.theme` 的配色值，禁用存储时可在本页切换。主题无需保存或重启服务。
+在 `/settings` 点击右上角心电图按钮查看服务状态。状态弹框可单独刷新，也可从 `/settings#status` 直达。齿轮按钮打开独立的「设置」弹框，顶部的 **Light / Dark** 用于切换主题。点击或用方向键切换，当前分区、未保存的输入和检索结果都会保留。按 Esc 关闭。首次跟随系统，手动选择后同一浏览器、同一地址及端口的已打开页面会同步。浏览器只保存 `synaptex.theme` 的配色值，禁用存储时可在本页切换。主题无需保存或重启服务。
 
 测试 LLM 连接后，页面会清空密钥输入，其他参数仍保留。要保存新密钥请重新填写。同页可交替保存 LLM 和知识源。其他页面抢先修改配置时，先核对自己的草稿再刷新并重新提交。普通回答需要密钥和索引，首次成功建库后即可使用。工作区路径映射单独保存。
 
@@ -240,7 +240,7 @@ CI（`.github/workflows/ci.yml`，Node 24.x 和 26.x）覆盖 `npm ci` → `npm 
 
 ### 本地 Markdown 知识库
 
-1. 在「状态与设置 → 知识源」选单源的「本地 Markdown 目录」，或在多源列表点「+ 本地 Markdown」。填写运行服务的机器上的绝对目录和项目名。多源还需填写唯一的 id。
+1. 在「设置 → 知识源」选单源的「本地 Markdown 目录」，或在多源列表点「+ 本地 Markdown」。填写运行服务的机器上的绝对目录和项目名。多源还需填写唯一的 id。
 2. 测试连接只读扫描目录。保存后点击「重建索引」。服务只读取 UTF-8 的 `.md`，每篇最多 8 MiB，跳过点开头的文件及目录、node_modules 和符号链接。请选专用资料目录，避免把不需要检索的文件放进去。
 3. 搜索页显示实际检索模式。本机 Ollama 在 `127.0.0.1:11434` 提供 `bge-m3` 时可用全文与向量混合检索。模型不可用时仍能全文搜索，模型恢复后再次重建可补齐缺失向量。检索无需回答模型密钥。生成回答时，所选片段可能发给已配置的回答模型。
 4. 更新、删除、移动文件后再次重建。原文由目录管理，SQLite 保存当前索引，不提供版本历史。切换目录后旧索引不参与新目录的搜索。
@@ -346,7 +346,7 @@ HTTP：
 | `GET/HEAD /api/settings/backups/download?name=` | 单个备份**原样字节**下载（名单成员 + 路径 + ≤1MiB 守卫） |
 | `GET/HEAD /api/settings/workspaces`、`PUT /api/settings/workspaces` | 工作区 → 知识库组映射视图 `{version, workspaces:[{path,group}], digest}` / 保存（`PUT` body `{workspaces, expectedDigest}`，需 CSRF 三条件与 digest 乐观锁；原子写 `<dataDir>/workspaces.json`；字段错 400、冲突 409 `ECONFLICT`；详见 [架构说明 §24.3](docs/architecture.md#243-设置-api-与页面)） |
 | `GET/HEAD /api/projects` | 列出本机已登记的工作区（独立存储在数据目录的 `projects.json`） |
-| `POST /api/projects/{add,rename,remove,status,graph,folder,connect}` | 添加、改名、移出、状态、初始化代码索引、设置文档目录和写入项目配置。需要控制台写请求头。添加使用 `path` 和可选 `name`，其余操作使用已登记的 `id`。 |
+| `POST /api/projects/{pick-folder,add,rename,remove,status,graph,folder,sync,connect}` | 选择目录、添加、改名、移出、状态、初始化代码索引、设置文档目录并建库、同步本地索引和写入项目配置。需要控制台写请求头。选择目录时可传工作区 `id` 限定文档范围，取消返回 `path: null`。添加使用 `path` 和可选 `name`，其余操作使用已登记的 `id`。 |
 
 `/api/search`、`/api/answer` 成功请求各向 stderr 输出一条单行 JSON 结构化日志（`event/query/queryChars/project/scopes/degraded/latencyMs/resultCount`，answer 另含 `mode/answerChars/citations/abstain`；query 截断到 120 字符，不打印请求头/密钥），可用 `createHttpServer({log:null})` 关闭。字段与口径见架构文档 §14。
 
@@ -445,7 +445,7 @@ Phase 2 · P4 新增（日志与备份导出，2026-12-09）：
 
 * **MCP 工具面收窄（破坏性变更）**：`tools/list` 只保留 `synaptex_answer`（新增非必填 `workspace`）；`synaptex_search`/`synaptex_expand` 从 MCP 撤下（HTTP `/api/search`、`/api/section`、`/api/answer` 与内嵌 DSH 内部 KB 工具保留，契约不变）。正常成功由 JSON 结构变为纯文本答案正文；DSH 不可用/未产出答案时回退 KB 命中 JSON（沿用原 `synaptex_search` 结果形状，不含 DSH 提示；非 workspace 回退的 `error` 只保留 KB 侧错误段）。
 * **工作区 → 知识库组映射**：`<dataDir>/workspaces.json`（`{version:1, workspaces:[{path,group}]}`，独立文件，不写入 `config.json`、不参与配置导出/备份；路径规范化后按**路径段最长前缀**匹配，Windows 不区分大小写、POSIX 区分；组必须是当前 source id，保存时不要求目录存在）+ `GET/HEAD/PUT /api/settings/workspaces`（PUT 需 CSRF、`expectedDigest` 16 位小写 hex 乐观锁、原子写；409 `ECONFLICT` / 400 字段级 / 503）。
-* **设置页「工作区」分区**：第 3 个设置分区（排在 OpenViking 源之后；设置弹框共 **7 个分区**），表格维护路径/组（组下拉来自当前 source 列表），支持增删改/刷新/保存、字段级错误与 409 刷新；页面只用安全 DOM API，不预渲染映射内容。MCP 接入分区的工具表只列 `synaptex_answer`。
+* **设置页「工作区」分区**：第 3 个设置分区（排在 OpenViking 源之后；设置弹框共 **6 个分区**），表格维护路径/组（组下拉来自当前 source 列表），支持增删改/刷新/保存、字段级错误与 409 刷新；页面只用安全 DOM API，不预渲染映射内容。MCP 接入分区的工具表只列 `synaptex_answer`。
 * **CodeGraph 检测与代码工具（内嵌 DSH 内部工具，不暴露为 MCP 工具）**：真实 `codegraph` CLI 定位（`SYNAPTEX_CODEGRAPH_PATH` 优先；Windows 用平台包 `node.exe + lib/dist/bin/codegraph.js`，不经 `cmd.exe`）与工作区索引检测；仅内存正向缓存（不可用不缓存、并发单飞）；过期判定 = `pendingChanges` 任一 >0、`index.reindexRecommended===true`、或 `index.state` 存在（含空串）且 `!=='complete'`；过期先 `codegraph sync`（20s）、`status` 5s；失败清缓存并回退 grep，**永不 `init`**。`codegraph_search`/`codegraph_read`/`code_grep` 固定契约（路径限工作区、`codegraph_read` >8000 字符截断、工具失败返回 `CODE_TOOL_ERROR` 不抛异常；`code_grep` 后端顺序 `rg` → `git grep` → 内置 Node 扫描，`git grep` 仅覆盖已跟踪文件（无 `rg` 时未跟踪文件不命中），内置扫描跳过 `.git`/`node_modules`/`.codegraph`/`dist`/`build`、符号链接、二进制与 >1MiB 文件）。
 * **带 `workspace` 的统一内嵌 DSH 流程**：项目 MCP 的 KB 范围仅限本项目文档或同根映射的 source（内部 `workspaceScope`）；命中为空/低分/degraded/partial 不提前弃权，KB 种子交给 DSH；未命中组不查 KB、不注册 KB 工具。DSH prompt 要求即使 KB 足够也读相关代码、正文内用 workspace 相对路径 + 行范围引用、只输出答案正文；请求级固定预算（总 12 次调用，`knowledge_search` 4、`knowledge_expand` 2、`codegraph_search` 4、`codegraph_read` 4、`code_grep` 3；单工具 8s），整体 **55s 单一 deadline 从入口起算**（覆盖 KB 检索 + CodeGraph status/sync + DSH boot/create/followup/whenIdle），不读 `answer.budget`；最终正文按 `answer.maxAnswerChars`（默认 900）截断。
 * **装配与运行期**：workspace store/detector/代码工具后端在 `startService` 构造一次并跨热应用复用（CodeGraph 正向缓存不丢）；CLI `mcp`（内部 stdio）与项目 HTTP MCP 共享工具工厂，后者强制绑定工作区。

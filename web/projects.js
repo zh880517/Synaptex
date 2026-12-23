@@ -1,6 +1,6 @@
 import { api, describeError } from './api.js';
 import { byId, el, formValue, syncModalOpenClass, confirmAction } from './ui.js';
-import { selectProjectSearch } from './search.js';
+import { selectProjectSearch, resetSearch } from './search.js';
 
 let projects = [];
 let current;
@@ -104,16 +104,35 @@ function renderOverview(result) {
   byId('project-details').hidden = false;
   renderGraph(result.graph);
   documents = result.docs;
-  const configured = documents.include?.length;
-  byId('project-docs').textContent = documents.error || (!configured ? '未设置 · 选择要索引的 Markdown 目录'
-    : (documents.folder === '.' ? current.path : documents.folder || documents.include.join('、'))
-      + (documents.exclude.length ? ' · 排除 ' + documents.exclude.join('、') : '')
-      + (documents.folder === null ? ' · 在 .synaptex/config.json 中编辑' : ''));
-  byId('folder-edit').hidden = !!documents.error || documents.folder === null;
-  byId('folder-edit').textContent = configured ? '修改文件夹' : '设置文件夹';
+  const configured = !!documents.include?.length;
+  const index = documents.index;
+  const indexing = index?.state === 'indexing';
+  const folder = documents.folder === '.' ? current.path : documents.folder || documents.include?.join('、');
+  const scope = [
+    folder,
+    documents.exclude?.length ? '排除 ' + documents.exclude.join('、') : '',
+    documents.folder === null ? '在 .synaptex/config.json 中编辑' : '',
+    index?.state === 'ready' ? index.documents + ' 篇文档 · ' + index.sections + ' 个章节' : '',
+  ].filter(Boolean).join(' · ');
+  byId('project-docs').textContent = documents.error || scope || '选好 Markdown 目录后自动生成配置并建立索引';
+  const status = byId('docs-state');
+  status.textContent = documents.error ? '需检查' : indexing ? '索引中' : index?.state === 'pending' ? '待同步'
+    : configured ? '已启用' : '未启用';
+  status.classList.toggle('is-ok', configured && !indexing && index?.state !== 'pending');
+  const edit = byId('folder-edit');
+  edit.hidden = !!documents.error || documents.folder === null;
+  edit.textContent = configured ? '修改文件夹' : '选择文件夹并启用';
+  edit.classList.toggle('syn-btn-ghost', configured);
+  edit.disabled = indexing;
+  byId('docs-sync').hidden = !configured;
+  byId('docs-sync').disabled = indexing;
+  if (indexing && !result.graph.running) poll = setTimeout(() => loadIntegration(), 1500);
   renderSettings(result.integration, current);
   const agents = result.integration.agents;
-  byId('agent-count').textContent = agents.filter(item => item.connected).length + ' / ' + agents.length + ' 已配置';
+  byId('project-mcp').hidden = !agents.length;
+  byId('project-agents-hint').hidden = !agents.some(item => item.id === 'agents');
+  byId('agent-count').textContent = agents.length
+    ? agents.filter(item => item.connected).length + ' / ' + agents.length + ' 已配置' : '';
   const rows = byId('project-agents');
   rows.replaceChildren();
   for (const agent of agents) {
@@ -146,7 +165,14 @@ export async function loadIntegration(action = 'status', body = {}) {
   const id = ++revision;
   clearTimeout(poll);
   const details = byId('project-details');
-  if (action === 'graph') {
+  const indexing = action === 'sync' || action === 'folder';
+  if (indexing) {
+    byId('folder-edit').disabled = true;
+    byId('docs-sync').disabled = true;
+    byId('docs-state').textContent = '索引中';
+    byId('docs-state').classList.remove('is-ok');
+    feedback(action === 'folder' ? '正在保存本地配置并建立索引…' : '正在同步工作区文档…');
+  } else if (action === 'graph') {
     byId('graph-enable').hidden = true;
     byId('graph-state').textContent = '初始化中';
     byId('graph-message').textContent = '正在建立代码索引，完成后自动更新。';
@@ -158,9 +184,20 @@ export async function loadIntegration(action = 'status', body = {}) {
     if (id !== revision) return;
     if (action === 'graph') renderGraph(result);
     else renderOverview(result);
-    feedback(action === 'connect' ? '项目配置已写入，请重新打开客户端。' : '');
+    if (indexing) {
+      resetSearch();
+      feedback(action === 'folder' ? '已保存 .synaptex/config.json，全文索引已就绪。' : '工作区索引已同步。');
+    } else {
+      feedback(action === 'connect' ? '项目配置已写入，请重新打开客户端。' : '');
+    }
   } catch (err) {
     if (id !== revision) return;
+    if (indexing) {
+      const project = current;
+      await loadIntegration();
+      if (current === project) feedback(describeError(err), true);
+      return;
+    }
     details.hidden = true;
     renderSettings(null, current);
     feedback(describeError(err), true);
@@ -175,9 +212,11 @@ function editProject(mode) {
   const dialog = byId('project-dialog');
   dialog.dataset.mode = mode;
   dialog.dataset.digest = folder ? documents.digest : '';
-  byId('project-title').textContent = add ? '新增工作区' : folder ? '本地知识库文件夹' : '管理工作区';
+  byId('project-title').textContent = add ? '新增工作区' : folder ? '本地工作区知识库' : '管理工作区';
   byId('project-path').value = add ? '' : current.path;
   byId('project-path').readOnly = !add;
+  byId('project-browse').hidden = !add;
+  byId('project-name').placeholder = '默认使用文件夹名';
   byId('project-label').hidden = folder;
   byId('project-name').value = add ? '' : current.name;
   byId('folder-label').hidden = !folder;
@@ -185,33 +224,84 @@ function editProject(mode) {
   byId('project-folder').value = folder ? documents.folder : '';
   byId('project-remove').hidden = mode !== 'rename';
   byId('project-help').textContent = folder
-    ? '填写工作区内已有的目录。保存会更新 .synaptex/config.json，保留排除规则。首次检索时建立独立索引。'
+    ? '系统选择器不可用。可粘贴工作区内的目录路径，保存后立即生成本地配置并同步索引。'
     : add ? '请添加可信项目。添加时只登记目录，接入工具需在概览中单独启用。' : '清空名称可恢复文件夹名。';
   byId('project-error').textContent = '';
   dialog.showModal();
   syncModalOpenClass();
-  byId(add ? 'project-path' : folder ? 'project-folder' : 'project-name').focus();
+  byId(add ? 'project-browse' : folder ? 'project-folder' : 'project-name').focus();
+}
+
+let choosing;
+
+async function chooseKnowledgeFolder() {
+  const project = current;
+  const digest = documents.digest;
+  const button = byId('folder-edit');
+  button.disabled = true;
+  try {
+    const result = await post('pick-folder', { id: project.id });
+    if (!result.path || current !== project) return;
+    await loadIntegration('folder', { folder: result.path, digest });
+  } catch (err) {
+    if (current !== project) return;
+    if (err.code === 'EUNAVAILABLE') editProject('folder');
+    else feedback(describeError(err), true);
+  } finally {
+    if (current === project) button.disabled = false;
+  }
+}
+
+async function browseDirectory() {
+  if (choosing) return;
+  const controller = new AbortController();
+  choosing = controller;
+  const button = byId('project-browse');
+  const input = byId('project-path');
+  const error = byId('project-error');
+  error.textContent = '';
+  input.readOnly = true;
+  button.disabled = true;
+  byId('project-save').disabled = true;
+  const label = button.lastChild;
+  label.textContent = '选择中…';
+  try {
+    const result = await api('POST', '/api/projects/pick-folder', {}, { signal: controller.signal });
+    if (controller.signal.aborted || !result.path) return;
+    input.value = result.path;
+    input.scrollLeft = input.scrollWidth;
+    byId('project-name').placeholder = result.path.split(/[\\/]/).pop();
+    byId('project-name').focus();
+  } catch (err) {
+    if (!controller.signal.aborted) error.textContent = describeError(err);
+  } finally {
+    choosing = undefined;
+    input.readOnly = false;
+    button.disabled = false;
+    label.textContent = '选择文件夹';
+    byId('project-save').disabled = false;
+  }
 }
 
 async function saveProject(mode) {
+  if (choosing) return;
   const dialog = byId('project-dialog');
   const folder = mode === 'folder';
   if (mode === 'remove' && !confirmAction('移出后原 MCP 地址立即失效。项目文件、索引和接入配置将保留，再次添加需手动更新旧地址。')) return;
   const data = folder ? { folder: formValue('project-folder'), digest: dialog.dataset.digest }
     : { name: formValue('project-name'), path: formValue('project-path') };
+  if (folder) {
+    dialog.close();
+    await loadIntegration('folder', data);
+    return;
+  }
   const id = current?.id;
   const buttons = dialog.querySelectorAll('button');
   buttons.forEach(button => { button.disabled = true; });
   try {
     const result = await post(mode, mode === 'add' ? data : { ...data, id });
     dialog.close();
-    if (folder) {
-      ++revision;
-      renderOverview(result);
-      feedback('已保存文档范围，下次检索会同步索引。');
-    } else {
-      await refreshList(mode === 'remove' ? undefined : result.id);
-    }
+    await refreshList(mode === 'remove' ? undefined : result.id);
   } catch (err) {
     byId('project-error').textContent = describeError(err);
   } finally {
@@ -249,13 +339,19 @@ export function bindProjects(render) {
   });
   byId('project-edit').addEventListener('click', () => editProject('rename'));
   byId('project-refresh').addEventListener('click', () => refreshList(current?.id));
-  byId('folder-edit').addEventListener('click', () => editProject('folder'));
+  byId('folder-edit').addEventListener('click', chooseKnowledgeFolder);
+  byId('docs-sync').addEventListener('click', () => loadIntegration('sync'));
   byId('graph-enable').addEventListener('click', () => loadIntegration('graph'));
+  byId('project-browse').addEventListener('click', browseDirectory);
+  byId('project-path').addEventListener('input', () => { byId('project-name').placeholder = '默认使用文件夹名'; });
   byId('project-remove').addEventListener('click', () => saveProject('remove'));
   byId('project-close').addEventListener('click', () => byId('project-dialog').close());
-  byId('project-dialog').addEventListener('close', syncModalOpenClass);
+  byId('project-dialog').addEventListener('close', () => {
+    choosing?.abort();
+    syncModalOpenClass();
+  });
   byId('project-dialog').addEventListener('cancel', event => {
-    if (byId('project-save').disabled) event.preventDefault();
+    if (!choosing && byId('project-save').disabled) event.preventDefault();
   });
   byId('project-form').addEventListener('submit', event => {
     event.preventDefault();

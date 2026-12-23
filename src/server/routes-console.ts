@@ -200,8 +200,26 @@ export async function handleConsoleRequest(
         sendApiError(res, 503, 'EUNAVAILABLE', CONSOLE_UNAVAILABLE_MESSAGE);
         return true;
       }
-      if (list) sendJson(res, 200, { projects: projects.list() });
-      else sendJson(res, 200, await projects.action(pathname.slice('/api/projects/'.length), await readJsonObject(req), origin.url));
+      if (list) {
+        sendJson(res, 200, { projects: projects.list() });
+        return true;
+      }
+      const body = await readJsonObject(req);
+      if (pathname === '/api/projects/pick-folder') {
+        const controller = new AbortController();
+        const close = () => controller.abort();
+        res.once('close', close);
+        try {
+          const result = await projects.chooseFolder(body.id, controller.signal);
+          if (!res.destroyed) sendJson(res, 200, result);
+        } catch (err) {
+          if (!controller.signal.aborted) throw err;
+        } finally {
+          res.off('close', close);
+        }
+      } else {
+        sendJson(res, 200, await projects.action(pathname.slice('/api/projects/'.length), body, origin.url, options.console?.documents));
+      }
       return true;
     }
 

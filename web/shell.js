@@ -1,11 +1,12 @@
+import { refreshStatus } from './status.js';
 import { state } from './state.js';
 import { refreshSearchWorkspaces } from './search.js';
 import { byId, el, clear, syncModalOpenClass } from './ui.js';
 import { loadIntegration } from './integration.js';
 import { loadWorkspaces } from './workspaces.js';
 
-/** 管理页左侧分区（顺序与 HTML 的 7 个 panel 一致）。 */
-var SETTINGS_TABS = ['status', 'llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'];
+/** 管理页左侧分区（顺序与 HTML 的 6 个 panel 一致）。 */
+var SETTINGS_TABS = ['llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'];
 /** 主区的功能视图（左侧服务导航里的页内入口）。 */
 var APP_VIEWS = ['overview', 'search', 'sessions'];
 /** 顶部栏搜索（功能跳转）的条目。 */
@@ -13,7 +14,7 @@ var COMMANDS = [
   { label: '概览', hint: '服务入口', run: function () { goAppView('overview'); } },
   { label: '检索', hint: '快速检索', run: function () { goAppView('search'); } },
   { label: '会话', hint: '会话记录', run: function () { goAppView('sessions'); } },
-  { label: '服务状态', hint: '设置 · 状态', run: function () { openSettingsDialog('status'); } },
+  { label: '服务状态', hint: '配置校验 · 连通性 · 索引', run: openStatusDialog },
   { label: 'LLM 设置', hint: '设置 · 模型 / 密钥', run: function () { openSettingsDialog('llm'); } },
   { label: '知识源', hint: '设置 · 本地 Markdown / OpenViking', run: function () { openSettingsDialog('sources'); } },
   { label: '知识源映射', hint: '设置 · 工作区映射', run: function () { openSettingsDialog('workspaces'); } },
@@ -44,7 +45,7 @@ function settingsTabName(value) {
 /** 激活一个分区：同步 aria-selected / tabIndex / hidden；可选更新 URL hash。 */
 function activateSettingsTab(name, options) {
   var opts = options || {};
-  var target = SETTINGS_TABS.indexOf(name) >= 0 ? name : 'status';
+  var target = SETTINGS_TABS.indexOf(name) >= 0 ? name : SETTINGS_TABS[0];
   for (var i = 0; i < SETTINGS_TABS.length; i += 1) {
     var id = SETTINGS_TABS[i];
     var tab = byId('tab-' + id);
@@ -109,60 +110,63 @@ function bindSettingsTabs() {
   }
 }
 
-/** 打开“状态与设置”非全屏弹框；可选直接切到某个设置分区。 */
-function openSettingsDialog(tab) {
-  var dialog = byId('settings-dialog');
-  if (!dialog) return;
+function showDialog(dialog, trigger) {
   closeCommand();
+  if (!dialog.open) dialog.showModal();
+  byId(trigger).setAttribute('aria-expanded', 'true');
+  syncModalOpenClass();
+}
+
+function openStatusDialog() {
+  const dialog = byId('status-dialog');
+  if (dialog.open) return;
+  byId('settings-dialog').close();
+  window.history.replaceState(null, '', '#status');
+  showDialog(dialog, 'app-status');
+  dialog.querySelector('.syn-panels').scrollTop = 0;
+  if (state.initialized) void refreshStatus();
+}
+
+function openSettingsDialog(tab) {
+  byId('status-dialog').close();
   const target = tab || document.querySelector('#settings-tabs [aria-selected="true"]')?.dataset.tab;
-  if (target) activateSettingsTab(String(target), {
-    updateHash: settingsTabName(window.location.hash) !== target,
-  });
-  if (!dialog.open) {
-    if (typeof dialog.showModal === 'function') dialog.showModal();
-    else dialog.setAttribute('open', '');
-  }
+  activateSettingsTab(target, { updateHash: settingsTabName(window.location.hash) !== target });
+  showDialog(byId('settings-dialog'), 'settings-open');
   revealSelectedTab();
-  syncModalOpenClass();
-  var trigger = byId('settings-open');
-  if (trigger) trigger.setAttribute('aria-expanded', 'true');
 }
 
-function closeSettingsDialog() {
-  var dialog = byId('settings-dialog');
-  if (dialog && dialog.open) {
-    if (typeof dialog.close === 'function') dialog.close();
-    else dialog.removeAttribute('open');
-  }
-  syncModalOpenClass();
-  var trigger = byId('settings-open');
-  if (trigger) trigger.setAttribute('aria-expanded', 'false');
-  restoreAppHash();
-}
-
-function restoreAppHash() {
-  if (!settingsTabName(window.location.hash) && window.location.hash !== '#settings') return;
-  var current = document.querySelector('.syn-app-nav-item[aria-current="true"]');
+// close 事件可能晚于另一个弹框打开。仅在锚点仍属于本弹框时恢复主视图。
+function restoreAppHash(dialog) {
+  const hash = window.location.hash;
+  const ownHash = dialog.id === 'status-dialog' ? hash === '#status'
+    : hash === '#settings' || settingsTabName(hash) !== '';
+  if (!ownHash) return;
+  const current = document.querySelector('.syn-app-nav-item[aria-current="true"]');
   goAppView(current ? current.getAttribute('data-app-view') : 'overview');
 }
 
+function closeSettingsDialog(dialog) {
+  dialog.close();
+  restoreAppHash(dialog);
+}
+
 function bindSettingsDialog() {
-  var dialog = byId('settings-dialog');
-  var trigger = byId('settings-open');
-  var close = byId('settings-close');
-  if (trigger) trigger.addEventListener('click', function () { openSettingsDialog(); });
-  if (close) close.addEventListener('click', function () { closeSettingsDialog(); });
-  if (dialog) {
-    // 原生 close 事件异步分发。Esc 后紧接刷新时，需提前清掉旧分区的锚点。
-    dialog.addEventListener('cancel', restoreAppHash);
-    dialog.addEventListener('click', function (event) {
-      if (event.target === dialog) closeSettingsDialog();
+  for (const [id, trigger, open] of [
+    ['status', 'app-status', openStatusDialog],
+    ['settings', 'settings-open', openSettingsDialog],
+  ]) {
+    const dialog = byId(id + '-dialog');
+    byId(trigger).addEventListener('click', () => open());
+    byId(id + '-close').addEventListener('click', () => closeSettingsDialog(dialog));
+    dialog.addEventListener('cancel', () => restoreAppHash(dialog));
+    dialog.addEventListener('click', event => {
+      if (event.target === dialog) closeSettingsDialog(dialog);
     });
-    dialog.addEventListener('close', function () {
+    dialog.addEventListener('close', () => {
       syncModalOpenClass();
-      var open = byId('settings-open');
-      if (open) open.setAttribute('aria-expanded', 'false');
-      if (!dialog.open) restoreAppHash();
+      if (dialog.open) return;
+      byId(trigger).setAttribute('aria-expanded', 'false');
+      restoreAppHash(dialog);
     });
   }
 }
@@ -192,6 +196,10 @@ function goAppView(name) {
 
 function syncAppViewFromLocation() {
   var raw = String(window.location.hash || '').replace(/^#/, '');
+  if (raw === 'status') {
+    openStatusDialog();
+    return;
+  }
   if (raw === 'settings') {
     openSettingsDialog();
     return;
@@ -201,7 +209,8 @@ function syncAppViewFromLocation() {
     return;
   }
   if (APP_VIEWS.indexOf(raw) >= 0) {
-    if (byId('settings-dialog')?.open) closeSettingsDialog();
+    byId('settings-dialog').close();
+    byId('status-dialog').close();
     showAppView(raw);
     return;
   }
@@ -311,8 +320,6 @@ function toggleCommand() {
 }
 
 function bindTopbar() {
-  var status = byId('app-status');
-  if (status) status.addEventListener('click', function () { openSettingsDialog('status'); });
   var search = byId('app-search-jump');
   if (search) search.addEventListener('click', function () { toggleCommand(); });
   var input = byId('app-command-input');

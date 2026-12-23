@@ -36,6 +36,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\synaptex-tray.
 
 ## 托盘交互
 
+通知区域的 Synaptex 图标为深色圆角底上的白、青、蓝三层叠片。若显示 Windows 默认应用图标，请检查托盘脚本旁的 `synaptex.ico` 是否缺失或损坏。
+
 | 操作 | 行为 |
 | :--- | :--- |
 | 左键单击图标 | 打开管理页 `http://127.0.0.1:<port>/settings` |
@@ -101,7 +103,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -D
 ## 已知限制
 
 * 仅 Windows（WinForms + `Global\` Mutex）；无桌面/CI 环境不执行托盘。
-* 无自定义图标（`SystemIcons.Application` 系统图标）、无日志轮转、无多用户/多实例（单实例锁）。
+* 无日志轮转、无多用户/多实例（单实例锁）。
 * 已随 0.2.0 npm 包发布（`files` 含 `tray-host/`、`deploy/`）；真实桌面交互仍需人工验收。
 * 真实交互（点击菜单、崩溃重启、开机自启在重启后生效）属**人工验收**，自动化门禁只覆盖脚本解析与函数级行为。
 

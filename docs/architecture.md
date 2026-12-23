@@ -82,7 +82,7 @@ flowchart LR
 | 入口 | 形态 / 落点 |
 | :--- | :--- |
 | 托盘宿主 | **已交付（T8，2026-12-08，§20）**：双击 `tray-host/synaptex-tray.vbs` 即启（无控制台、无需终端）；启动/守护一个服务进程、五项菜单、退出先优雅停 |
-| Web 控制台 | `GET /`（检索页）、`GET /settings`（服务台：概览 / 检索 / 会话 + 状态与设置弹框，弹框内含 MCP 接入）、`GET /sessions`（旧入口 → 302 `/settings#sessions`） |
+| Web 控制台 | `GET /`（检索页）、`GET /settings`（服务台：概览 / 检索 / 会话 + 独立的服务状态与设置弹框）、`GET /sessions`（旧入口 → 302 `/settings#sessions`） |
 | MCP | `POST /mcp/<工作区ID>`（Streamable HTTP，无状态 + JSON 响应，§18） |
 | 健康检查 | `GET /health` |
 
@@ -1190,11 +1190,11 @@ preflight（sources-validate）→ patch
 | 文件 | 内容 |
 | :--- | :--- |
 | `web/index.html` | 原检索页 + 顶部导航（会话入口指向 `/settings#sessions`）+ `/console.css` 链接（内联样式/脚本原样保留） |
-| `web/settings.html` | **服务台壳**：顶部栏左侧是品牌标题 + 折叠按钮，右侧是“搜索功能 / 状态 / 设置”三个按钮；左侧是可收起的服务导航（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）。“搜索功能”是命令面板（可跳转服务视图与设置分区），“状态/设置”打开**非全屏 `<dialog>`**；弹框内部左侧是 **7 个设置分区**（服务状态 → LLM → OpenViking 源 → **工作区** → 记忆查询 → 日志与诊断 → MCP 接入；原 5 个源码顺序不变，`#workspaces` 于 2026-12-16 插在 `#sources` 之后，§24.3）。主区概览展示本项目的 CodeGraph、文档文件夹及项目 MCP 接入状态。设置弹框另提供当前项目的手动配置片段；工作区分区维护 `<dataDir>/workspaces.json` 映射（路径/组表格、增删改/刷新/保存、字段错误与 409 刷新）。服务台不再有每个视图重复的全局页头。设置内容与 P2/P3/P4 既有区块原样保留 |
+| `web/settings.html` | 侧栏切换工作区及概览、检索、会话。右上角提供功能搜索、独立的服务状态弹框和设置弹框。概览管理当前项目的 CodeGraph、文档库和 MCP 接入。服务状态使用 `#status`，刷新仅读取概览，保留设置草稿。 |
 | `web/console.css` | 导航 + 管理页样式；**无裸 `body/main/header/form/button` 规则**（避免覆盖检索页内联样式）；P4 日志行/徽标/尾部样式 |
 | `web/console.js` | IIFE + 唯一网络出口 `api()`（自动 JSON 头 + CSRF 头 + 错误体解析）；全部渲染走 `textContent`/`createElement`/`replaceChildren`；密钥输入永不回填、请求后立即清空；请求在飞时按钮 `disabled`+`aria-busy`；409 提示刷新；重建索引 180s `AbortController`；P4 `logs`/`backups` 两路独立错误态、`<a download>` 直连、`formatBytes`；2026-12-16 工作区映射：`loadWorkspaces`/`renderWorkspaces`/`renderWorkspaceRows`/`onWorkspacesSave`/`onWorkspacesRefresh`，`refreshAll()` 独立错误块拉取映射，保存 `PUT {workspaces, expectedDigest}`、409 重新加载、字段错误 `fields[].path` 定位（§24.3） |
 
-旧顶部导航（`nav.syn-nav`）只保留在检索页；服务台使用独立的顶部栏 + 左侧服务导航（`syn-topbar` / `syn-app-nav`），服务视图由 `console.js` 切换（无 JS 时默认概览可见）。`/sessions` 302 到服务台会话视图，不再复制旧导航。管理页弹框内部是 `role="tablist"` + `role="tabpanel"` 的 ARIA 页签：点击/`ArrowUp`/`ArrowDown`/`Home`/`End` 切换；URL hash（`#status`/`#llm`/`#sources`/`#workspaces`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框，panel 内锚点（如 `#logs-kv`、`#rebuild-status`）自动归到所属分区。主区 `#overview`/`#search`/`#sessions` 切换服务视图（MCP 不再是主区视图）；**7 个设置 panel** = 原 5 个（`status/llm/sources/memory/logs`）+ `#mcp` + 2026-12-16 插入 `#sources` 之后的 `#workspaces`，原 5 个分区数据仍由 `refreshAll()` 一次加载（含映射 GET；失败只落本区块错误），MCP 检测在第一次打开 MCP 分区时按需加载。
+设置弹框使用 ARIA 页签，支持方向键、Home 和 End。六个设置分区为 `#llm`、`#sources`、`#workspaces`、`#memory`、`#logs`、`#mcp`。从状态弹框进入日志时先关闭状态弹框，再打开设置的日志分区。关闭弹框后回到原主视图。
 
 ### 17.6 已知限制
 
@@ -1370,7 +1370,7 @@ wscript.exe tray-host\synaptex-tray.vbs
 | :-- | :--- | :--- |
 | T8-L1 | Windows-only（WinForms + `Global\` Mutex + WSH） | 非 Windows 平台不提供托盘；服务/CLI/测试仍跨平台 |
 | T8-L2 | CI 不执行托盘；图标/点击/气泡/多显示器/DPI/专注助手需手工验收 | 自动化只覆盖静态契约与解析；`tray-host/README.md` 给 7 条手工清单 |
-| T8-L3 | 无自定义图标（`SystemIcons.Application`） | 零二进制；后续可换 `.ico`。**T9 裁决：不做，记残余**（换图标需引入二进制资源与打包决策，收益不抵收口风险） |
+| T8-L3 | 托盘图标（已解决） | 随包提供多尺寸 `tray-host/synaptex.ico`。按系统小图标尺寸加载，失败回退到系统图标。 |
 | T8-L4 | 日志不轮转（`service.err.log` 承载访问日志，长会话可达 MB 级） | 每次启动截断。**T9 裁决：不做，记残余**（轮转策略与保留期需产品口径，D-T8-7 仍未定；当前长会话可接受） |
 | T8-L5 | `tray-host/` 不在 npm 包内 | **已由 0.2.0（2026-12-21）覆盖**：`tray-host/` 与 `deploy/` 随 npm 包发布（§13/§20 开头）；R-61 仅保留为 T9 历史决定 |
 | T8-L6 | attach 模式不重启外部服务 | 外部服务不可达只告警；用户需自行处理（不误杀） |

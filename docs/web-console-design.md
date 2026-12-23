@@ -34,7 +34,7 @@
 ┌───────────────────────────────▼─────────────────────────────────────────────┐
 │  Synaptex 常驻服务（Node，绑定 127.0.0.1:<port>，单进程）                    │
 │  ├─ /            检索页（现有能力，后续可并入控制台导航）                    │
-│  ├─ /settings    服务台：概览 / 检索 / 会话 + 状态与设置弹框（含 MCP 接入）     │
+│  ├─ /settings    服务台：概览 / 检索 / 会话 + 独立的状态、设置弹框     │
 │  ├─ /sessions    旧入口 → 302 /settings#sessions（无独立旧页）              │
 │  ├─ /mcp         MCP 查询接口（Streamable HTTP）                             │
 │  ├─ /api/*       控制台 JSON API（设置读写、测试、诊断、统计）               │
@@ -84,7 +84,7 @@
 
 检索页保留旧顶部导航（`检索` / `管理` / `会话`，会话入口指向 `/settings#sessions`）；服务台使用顶部栏 + 左侧服务导航；管理页为托盘单击默认页。
 
-> **管理页布局（2026-12-14；分区于 2026-12-16 扩充）**：`/settings` 是服务台壳——**顶部栏**左侧为品牌标题 + 折叠按钮，右侧为“搜索功能 / 状态 / 设置”按钮；左侧是可收起的**服务入口**（概览 / 检索 / 会话），三个入口都在主区切换。检索视图提供快速检索（走 `/api/search`）并保留“打开完整检索页”链接，会话视图为 Phase 3 占位（占位内容直接在主区内，不再跳转旧页）；搜索按钮是命令面板（跳转服务视图与设置分区）。**状态与设置打开非全屏弹框**，弹框内部左侧是 **7 个设置分区**（服务状态 / LLM 设置 / OpenViking 源 / **工作区** / 记忆查询 / 日志与诊断 / MCP 接入；`#workspaces` 于 2026-12-16 插在 `#sources` 后，见 §4.7）。URL hash（`#status`/`#llm`/`#sources`/`#workspaces`/`#memory`/`#logs`/`#mcp`）可直达并自动打开弹框；主区用 `#overview`/`#search`/`#sessions` 切换，不再有每个视图重复的全局页头。旧 `/sessions` 只做 302 兼容跳转。
+> **管理页布局**　左侧切换工作区和概览、检索、会话。右上角提供搜索功能、服务状态和设置。心电图按钮或 `#status` 打开独立状态弹框。齿轮按钮打开六个设置分区，默认选中 LLM 设置，之后记住本页上次选中的分区。
 
 ### 3.1 外观与导航
 
@@ -96,7 +96,7 @@
 
 ### 3.2 模块与回归
 
-管理页使用浏览器原生 ES Modules。`web/console.js` 负责一次性装配和全局刷新。`api.js` 统一 HTTP 与 CSRF，`ui.js` 负责 DOM、字段错误、冲突提示和按钮状态。`state.js` 保存本页视图及草稿，`config.js` 统一检查 LLM 和源的摘要。工作区映射独立检查 `workspaces.json` 的摘要。`shell.js` 管理服务台导航和快速检索，`status.js`、`llm.js`、`sources.js`、`workspaces.js`、`memory.js`、`logs.js`、`integration.js` 分别维护七个分区。`rebuild.js` 控制重建和轮询生命周期。
+管理页使用浏览器原生 ES Modules。`web/console.js` 负责一次性装配和全局刷新。`api.js` 统一 HTTP 与 CSRF，`ui.js` 负责 DOM、字段错误、冲突提示和按钮状态。`state.js` 保存本页视图及草稿，`config.js` 统一检查 LLM 和源的摘要。工作区映射独立检查 `workspaces.json` 的摘要。`shell.js` 管理服务台导航和快速检索，`status.js`、`llm.js`、`sources.js`、`workspaces.js`、`memory.js`、`logs.js`、`integration.js` 分别维护状态弹框与六个设置分区。`rebuild.js` 控制重建和轮询生命周期。
 
 开发验证在仓库根运行 `npm run build` 后执行 `node scripts/browser/run.mjs`，可在末尾传入隔离安装的 `node_modules/@synaptex/cli` 路径。脚本在仓库 `.tmp/tests` 内按独立锁文件安装 Playwright Core，启动新浏览器配置和真实 `startService` 实例。默认寻找本机 Chrome 或 Edge，也可用 `SYNAPTEX_TEST_BROWSER` 指定 Chromium 可执行文件。测试使用本地 HTTP 模拟源、模型连接响应和内存密钥存储，日志错误用单次拦截注入。输出目录包含 `report.json` 和双主题截图。验证覆盖 1280、768、390、320 像素视口、配置冲突、首次建库和重建刷新、工作区校验与保存、日志失败与恢复。
 
@@ -387,7 +387,7 @@ M2 不是在现有 CLI-first 代码上加一个页面/开关，而是一次**产
 | 路由 | 状态 | 实现位置 |
 | :--- | :--- | :--- |
 | `/` | **已实现（保留检索页 + 统一导航/样式链接）** | `web/index.html`；`server/static.ts` 的 `PAGE_ROUTES` |
-| `/settings` | **已实现（服务台壳：左侧可收起服务入口 + 右上角“状态与设置”非全屏弹框；弹框内部左侧为 7 个设置分区，`#workspaces` 位于 `#sources` 后，含 MCP 接入）** | `web/settings.html`、`web/console.js`、`web/console.css` |
+| `/settings` | **已实现（服务台壳：左侧可收起服务入口 + 右上角独立的状态、设置弹框；设置弹框左侧为 6 个分区，`#workspaces` 位于 `#sources` 后，含 MCP 接入）** | `web/settings.html`、`web/console.js`、`web/console.css` |
 | `/sessions` | **旧入口兼容**：302 → `/settings#sessions`；会话占位已并入服务台视图（不取数、不造假数据） | `src/server/routes-console.ts`、`web/settings.html` |
 | `/mcp` | **已实现（T6）**：`POST` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`）；非 POST → `405` + `allow: POST`；`/mcp/` → 404 | `src/mcp-http/`；`server/router.ts` 挂载（详见 `docs/architecture.md` §18） |
 
