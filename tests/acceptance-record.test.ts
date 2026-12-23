@@ -3,10 +3,10 @@
  *
  * 背景：T9 审查的 F1（Important）就是**验收记录静默丢了一条已登记风险**（R-45）+ 处置计数抄错
  * （12 D / 7 M / 63 项 → 实际 10 D / 8 M / 62 项）。文档没有门禁，这类错误只能靠人工复查发现。
- * 本文件把它变成可执行断言：`docs/m2-phase1-acceptance.md` §2/§4 的表格行数、编号集合与
+ * 本文件把它变成可执行断言：`docs/development/verification/m2-phase1-acceptance.md` §2/§4 的表格行数、编号集合与
  * §4 引言里的统计行必须彼此自洽，且 62 条 R 编号不得缺项、不得重复计入。
  *
- * 只读：读 `docs/m2-phase1-acceptance.md` 与 `CHANGELOG.md` 的文本，不写任何文件、不起服务。
+ * 只读：读 `docs/development/verification/m2-phase1-acceptance.md` 与 `CHANGELOG.md` 的文本，不写任何文件、不起服务。
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -18,7 +18,7 @@ import { WORKSPACE_ROOT } from './helpers/tmp.js';
  * 只读目标。`SYNAPTEX_ACCEPTANCE_DOC` 仅用于**变异自检**（把文档副本改坏后确认本用例真的会红，
  * 证明断言不是恒真）；正常门禁不设置该变量。
  */
-const ACCEPTANCE_PATH = process.env.SYNAPTEX_ACCEPTANCE_DOC ?? path.join(WORKSPACE_ROOT, 'docs', 'm2-phase1-acceptance.md');
+const ACCEPTANCE_PATH = process.env.SYNAPTEX_ACCEPTANCE_DOC ?? path.join(WORKSPACE_ROOT, 'docs', 'development', 'verification', 'm2-phase1-acceptance.md');
 const CHANGELOG_PATH = path.join(WORKSPACE_ROOT, 'CHANGELOG.md');
 
 /** board §5 的完整编号集合（R-01…R-62）：62 条，一条都不能在这份公开记录里消失。 */

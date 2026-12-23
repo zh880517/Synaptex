@@ -1,9 +1,27 @@
-# Synaptex 的 Node.js 运行环境
+# Windows 部署与托盘启动
 
-## 已有 Node 26，安装 Synaptex 还需要 Node 24 吗
+## 安装 Synaptex 需要哪个 Node.js 版本
 
-不需要。Windows 安装、更新、托盘启动和服务运行可以共用系统 Node 26.x。已有 Node 24 的机器只要版本达到 24.9.0，也可以继续使用。安装和更新还需要同一套环境中的 `npm.cmd`。
+安装一套系统 Node 26.x 即可。已有 Node 24 的机器可继续使用 24.9.0 及以上的 24.x。安装器、更新工具、托盘和服务共用 PATH 中的 `node.exe`，安装和更新还需要 `npm.cmd`。
 
 ## 安装器报告 Node 版本不符合要求
 
-在 PowerShell 中用 `Get-Command node.exe -All` 查看查找顺序，再用 `node --version` 核对首个版本。若旧安装器仍提示只支持 Node 24，请使用新版部署脚本。修改 PATH 后重新启动终端和托盘，让新进程读取更新后的环境。
+在 PowerShell 中用 `Get-Command node.exe -All` 查看查找顺序，用 `node --version` 核对首个版本。若旧安装器仍提示只支持 Node 24，请换用与安装包配套的新版部署脚本。修改 PATH 后重新启动终端和托盘。
+
+## 首次安装和打开服务台
+
+在 Windows 上用 `deploy/install.ps1 -Package <安装包路径>` 安装，指定目录可加 `-InstallDir`。默认安装到 `%LOCALAPPDATA%\Programs\Synaptex`。从开始菜单启动 Synaptex，单击托盘图标打开服务台，默认地址为 `http://127.0.0.1:4318/settings`。
+
+## 开启或取消登录后自动启动
+
+默认不随登录启动。首次安装可加 `-Autostart`，已安装后使用包内的 `tray-host/install.ps1 -Enable` 或 `-Disable` 管理启动文件夹快捷方式。关闭浏览器不会停止服务，需要停止时从托盘菜单退出。
+
+## 启动后没有托盘图标，服务也打不开
+
+运行 `deploy/status.ps1` 核对安装目录、快捷方式和运行状态，自定义目录需传 `-InstallDir`。检查包内 `dist/src/server/main.js` 是否存在，再看服务数据目录下的 `logs\tray.log` 和 `logs\service.err.log`。托盘拉起的服务连续崩溃时按 1、2、5 秒间隔重试，60 秒窗口内最多重启三次。
+
+## 更新安装包、恢复旧版本和卸载
+
+更新前备份数据，用 `deploy/update.ps1 -Package <新版包路径>` 升级。工具拒绝相同版本，预检通过后备份旧安装与数据，替换后健康检查失败会尝试回滚。成功后从开始菜单重新启动，备份保留在安装目录旁的 `<安装目录名>.backups` 下。
+
+`deploy/uninstall.ps1` 默认保留服务数据。只有确认不再需要这些数据并已另外备份时，才使用 `-PurgeData`。

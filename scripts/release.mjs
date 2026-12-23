@@ -9,7 +9,7 @@
  *   --check（缺省）  逐项 PASS/FAIL/WARN/SKIP 并打印原因；任一 FAIL → exit 1。
  *   --dry-run        先跑 --check，再打印发布步骤（build → pack --dry-run → 人工 publish）。
  *
- * 检查项（对齐 docs/development-plan.md §6.2 task 3 / §6.3）：
+ * 发布检查项：
  *   1) package.json 合法 JSON；
  *   2) version 为合法 semver；
  *   3) private !== true；

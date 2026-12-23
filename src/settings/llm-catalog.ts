@@ -24,7 +24,7 @@ export type ExplicitEffort = Exclude<ReasoningEffort, 'auto'>;
 
 /**
  * 可选档位来源：`catalog` = 命中内置目录；`fallback` = 未知模型退回固定枚举
- * （页面据此提示"未被模型确认"，见 docs/web-console-design.md §4.2）。
+ * （页面据此提示"未被模型确认"）。
  */
 export type EffortSource = 'catalog' | 'fallback';
 

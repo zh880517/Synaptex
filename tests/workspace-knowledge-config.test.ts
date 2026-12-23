@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { linkSync, mkdirSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { copyFileSync, linkSync, mkdirSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { MarkdownClient, MARKDOWN_URL } from '../src/kb/markdown.js';
 import { matchesDocument, mayContainDocument, readKnowledgeConfig } from '../src/workspace/knowledge-config.js';
-import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
+import { cleanupTempDir, makeTempDir, WORKSPACE_ROOT } from './helpers/tmp.js';
 
 function workspace(t: TestContext) {
   const root = makeTempDir('workspace-knowledge-config-');
@@ -109,4 +109,19 @@ test('枚举、单文件刷新、直接读取统一应用路径过滤，监听�
     assert.equal(await kb.fileRef(relative), undefined);
     await assert.rejects(kb.readContent('markdown://local/' + relative));
   }
+});
+
+test('本仓库只同步知识库成稿，扩大文档根目录时仍显式排除开发资料', t => {
+  const { root, dir, file } = workspace(t);
+  mkdirSync(dir);
+  copyFileSync(path.join(WORKSPACE_ROOT, '.synaptex/config.json'), file);
+  const config = readKnowledgeConfig(root)!;
+  assert.ok(matchesDocument(config, 'docs/knowledge/workspace-documents.md'));
+  assert.ok(matchesDocument(config, 'docs/knowledge/topics/setup.md'));
+  for (const other of ['README.md', 'docs/README.md', 'docs/plans.md', 'docs/development/testing-safety.md']) {
+    assert.equal(matchesDocument(config, other), false, other);
+  }
+  const wider = { ...config, include: ['docs/**/*.md'] };
+  assert.equal(mayContainDocument(wider, 'docs/development'), false);
+  assert.equal(matchesDocument(wider, 'docs/development/plans/backlog.md'), false);
 });

@@ -35,8 +35,16 @@ const followups = [
   ['本地向量模型没开，还能搜项目文档吗？', [/全文/, /Ollama/i, /补齐|重试/]],
   ['之前配好的知识库组现在不生效了，怎么切回去？', [/映射/, /删除|移除|移走/, /代码/, /config.json/]],
 ];
+// 开发资料改为反向断言，另测当前指南覆盖的运行问题。
 const controls = [
-  ['临时目录清理的安全规则', [/cleanupTempDir|makeTempDir/]],
+  ['装了 Node 26 还要安装另一个版本吗', [/Node 26/, /24\.9/]],
+  ['全局的 Markdown 内容调整后如何刷新', [/全局/, /Markdown/, /重建索引/]],
+  ['服务状态和配置面板在哪里打开', [/服务状态/, /设置/, /心电图/]],
+  ['如何导出配置，里面会有密钥吗', [/导出/, /脱敏/, /密钥/]],
+  ['搜索时全文和语义向量如何一起排序', [/BM25/, /向量/, /融合/]],
+  ['外部程序怎么搜索工作区里的文档', [/workspace-docs\/search/, /workspace/, /query/]],
+  ['回答的 fast、deep、auto 模式有什么区别', [/fast/, /deep/, /auto/]],
+  ['项目内哪些文档可以被同步进知识库', [/docs\/knowledge/, /docs\/development/, /同步/]],
   ['OpenViking 记忆开关', [/autoRecall|autoInject|autoCapture|ovcli.conf/i]],
   ['如何配置 LLM 密钥', [/LLM|模型/i, /密钥|apiKeyEnv|DPAPI/i]],
   ['MCP 的地址是什么', [/127\.0\.0\.1.*mcp/i]],
@@ -66,12 +74,15 @@ const root = makeTempDir('workspace-quality-');
 const manager = new WorkspaceKnowledge(hybrid ? {} : { embed: async () => { throw new Error('offline'); } });
 const doc = 'docs/knowledge/workspace-documents.md';
 const config = defaultConfig().gateway;
+const expected = [];
 
 async function evaluate(label) {
   const kb = await manager.resolve(root, config);
   assert.ok(kb);
   const db = new DatabaseSync(path.join(root, '.synaptex/index.db'), { readOnly: true });
   try {
+    const indexed = db.prepare('SELECT uri FROM documents').all().map(row => decodeURIComponent(row.uri));
+    assert.deepEqual(indexed.sort(), expected.map(file => 'markdown://workspace/' + file).sort());
     const pending = db.prepare('SELECT count(*) n FROM embedded_parts WHERE vector IS NULL');
     const end = Date.now() + 240_000;
     if (hybrid) while (pending.get().n) {
@@ -81,6 +92,8 @@ async function evaluate(label) {
     console.log(label, db.prepare('SELECT count(*) AS documents FROM documents').get().documents, 'documents',
       db.prepare('SELECT count(*) AS chunks FROM embedded_parts').get().chunks, 'chunks');
   } finally { db.close(); }
+  const excluded = await kb.search('临时目录清理的安全规则 makeTempDir cleanupTempDir', 5);
+  assert.ok(excluded.results.every(hit => hit.uri.startsWith('markdown://workspace/docs/knowledge/')));
   const ranks = [];
   for (const [query, facts] of questions) {
     const response = await kb.search(query, 5);
@@ -89,9 +102,7 @@ async function evaluate(label) {
       const section = kb.sectionsFor().getSections(hit.uri)?.find(row => row.sectionId === hit.sectionId);
       assert.ok(section);
       const text = section.heading + '\n' + section.text;
-      // 旧代码查证方案中的重启、映射、校验等词不能证明独立索引的行为。
-      const relevant = hit.uri.endsWith('/docs/knowledge/project-access.md') || hit.uri.endsWith('/' + doc) || hit.uri.endsWith('/docs/workspace-knowledge.md')
-        || (hit.uri.endsWith('/README.md') && section.heading === '工作区独立文档索引');
+      const relevant = hit.uri.endsWith('/docs/knowledge/project-access.md') || hit.uri.endsWith('/' + doc);
       return { section, ok: (controls.some(([q]) => query === q) || relevant) && facts.every(re => re.test(text)) };
     });
     const rank = rows.findIndex(item => item.ok) + 1;
@@ -126,13 +137,17 @@ async function addGuide(text, label) {
 
 try {
   mkdirSync(path.join(root, '.synaptex'));
-  writeFileSync(path.join(root, '.synaptex/config.json'), JSON.stringify({ version: 1, include: ['README.md', 'docs/**/*.md'] }));
-  mkdirSync(path.join(root, 'docs/knowledge'), { recursive: true });
-  for (const file of ['README.md', ...readdirSync(path.join(WORKSPACE_ROOT, 'docs')).filter(f => f.endsWith('.md')).map(f => 'docs/' + f)]) {
+  copyFileSync(path.join(WORKSPACE_ROOT, '.synaptex/config.json'), path.join(root, '.synaptex/config.json'));
+  const files = readdirSync(path.join(WORKSPACE_ROOT, 'docs'), { recursive: true })
+    .filter(f => f.endsWith('.md')).map(f => 'docs/' + f.split(path.sep).join('/'));
+  for (const file of ['README.md', ...files]) {
+    if (file === doc) continue;
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     copyFileSync(path.join(WORKSPACE_ROOT, file), path.join(root, file));
+    if (file.startsWith('docs/knowledge/')) expected.push(file);
   }
-  copyFileSync(path.join(WORKSPACE_ROOT, 'docs/knowledge/project-access.md'), path.join(root, 'docs/knowledge/project-access.md'));
   const before = await evaluate('baseline');
+  expected.push(doc);
   // 可将改写前的 Markdown 经标准输入传入，保证对照时语料和模型一致。
   if (process.argv.includes('--draft')) await addGuide(readFileSync(0, 'utf8').replace(/\r\n/g, '\n'), 'draft');
   const text = readFileSync(path.join(WORKSPACE_ROOT, doc), 'utf8');

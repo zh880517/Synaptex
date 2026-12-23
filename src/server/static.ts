@@ -8,7 +8,7 @@
  *   结果做 `WEB_ROOT` 前缀断言（Windows 绝对路径段/反斜杠会覆盖 base，必须断言）；
  * - 扩展名白名单：不在表内一律视为不存在（`.json` 不在白名单——`web/` 没有 JSON 资产，
  *   `config.json` 之类的配置/密钥文件即使被拷进 `web/` 也不会被服务）；
- * - 不做 `realpath`：`web/` 只放仓库自己提交的普通文件（已知限制，见 docs/architecture.md §17.6）。
+ * - 不做 `realpath`：`web/` 只放仓库自己提交的普通文件（已知限制，见 docs/development/architecture.md）。
  */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';

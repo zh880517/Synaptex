@@ -113,4 +113,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\uninstall.ps1 -
 * **不按名杀进程**：托盘只停命令行含本安装绝对 `synaptex-tray.ps1` 的进程；服务停服走 `/api/shutdown`，强杀前 CIM 复核 PID 的命令行仍指向服务入口。
 * **回滚数据前拒绝磁盘根**，且 `update.ps1` 拒绝安装目录与数据目录互相包含。清理 staging 只删除 `<安装父目录>\.synaptex-staging-*` / `.synaptex-work-*` 直接子目录。
 * 测试/排障可注入：`-StartMenuDir`、`-StartupDir`、`-DesktopDir`（install/status/uninstall）；`-DataDir`（update/uninstall）。日常使用不用传；默认由 `[Environment]::GetFolderPath(...)` 获取。
-* 被自动化测试/验收证明的范围见 `tests/deploy-tools.test.ts` 与仓库根 `docs/deployment-acceptance.md`；“真实桌面托盘点击、真实 LLM/OpenViking、重启后自启”等仍属人工验收，不由脚本安装成功推断。
+* 被自动化测试/验收证明的范围见 `tests/deploy-tools.test.ts` 与仓库根 `docs/development/verification/deployment-acceptance.md`；“真实桌面托盘点击、真实 LLM/OpenViking、重启后自启”等仍属人工验收，不由脚本安装成功推断。

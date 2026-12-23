@@ -12,8 +12,11 @@ export async function dataset(root) {
   const documents = new Map();
   const client = root ? new OpenVikingClient({ baseUrl: 'http://127.0.0.1:1933', kbUri: root }) : null;
   const files = client ? (await client.listFiles()).map(f => f.uri) : [
-    'README.md', ...readdirSync(path.join(WORKSPACE_ROOT, 'docs'))
-      .filter(f => f.endsWith('.md') && f !== 'embedded-retrieval.md').map(f => 'docs/' + f),
+    // 离线评测同时使用技术参考和操作指南，工作区的线上索引范围保持独立。
+    'README.md', ...readdirSync(path.join(WORKSPACE_ROOT, 'docs'), { recursive: true })
+      .map(f => f.split(path.sep).join('/'))
+      .filter(f => f.endsWith('.md') && !['embedded-retrieval.md', 'workspace-doc-quality.md'].includes(path.posix.basename(f)))
+      .map(f => 'docs/' + f),
   ];
   for (const uri of files.sort()) {
     const file = root ? uri.slice(root.length + 1) : uri;

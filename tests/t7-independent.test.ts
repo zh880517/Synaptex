@@ -368,10 +368,10 @@ describe('T7 独立验收：迁移落地与服务入口', () => {
     assert.doesNotMatch(release, /npm i -g/);
     assert.match(release, /dist\/src\/server\/main\.js/, '发布计划文本应指向服务入口');
 
-    // 文档面：§3.1 用户面/内部面 + §19 迁移章节存在，AGENTS 与新入口一致。
-    const architecture = readText(path.join(WORKSPACE_ROOT, 'docs', 'architecture.md'));
-    assert.match(architecture, /### 3\.1 用户面与内部面/);
-    assert.match(architecture, /## 19\. M2 T7 无 CLI 迁移/);
+    // 文档面：用户入口和旧命令迁移章节存在，AGENTS 与新入口一致。
+    const architecture = readText(path.join(WORKSPACE_ROOT, 'docs', 'development', 'architecture.md'));
+    assert.match(architecture, /## 用户入口与内部维护/);
+    assert.match(architecture, /### 旧命令迁移/);
     assert.match(architecture, /`npm run serve`/);
     const agents = readText(AGENTS_PATH);
     assert.deepEqual(scanUserCli(agents), [], 'AGENTS 不得出现用户形态裸命令');

@@ -31,7 +31,7 @@ const TRAY_VBS = path.join(TRAY_DIR, 'synaptex-tray.vbs');
 const INSTALL_PS1 = path.join(TRAY_DIR, 'install.ps1');
 const TRAY_README = path.join(TRAY_DIR, 'README.md');
 const ROOT_README = path.join(WORKSPACE_ROOT, 'README.md');
-const ARCHITECTURE = path.join(WORKSPACE_ROOT, 'docs', 'architecture.md');
+const ARCHITECTURE = path.join(WORKSPACE_ROOT, 'docs', 'development', 'architecture.md');
 const MAIN_PATH = path.join(WORKSPACE_ROOT, 'dist', 'src', 'server', 'main.js');
 
 function readText(file: string): string {
@@ -580,7 +580,7 @@ describe('T8 独立验收：常量 / 状态 / 日志 / 文档（静态）', () =
     assert.match(install, /return 1/);
   });
 
-  it('文档一致性：根 README 托盘入口、tray README 章节、architecture §20', () => {
+  it('文档一致性：根 README 托盘入口、tray README 章节、architecture 托盘宿主', () => {
     const root = readText(ROOT_README);
     for (const needle of ['tray-host/synaptex-tray.vbs', '无控制台', 'tray.log', 'install.ps1', '/settings', '托盘']) {
       assert.ok(root.includes(needle), `根 README 缺少 ${needle}`);
@@ -594,8 +594,8 @@ describe('T8 独立验收：常量 / 状态 / 日志 / 文档（静态）', () =
       assert.ok(trayReadme.includes(needle), `tray README 缺少 ${needle}`);
     }
     const arch = readText(ARCHITECTURE);
-    for (const section of ['## 20. M2 T8 原生 Windows 托盘宿主', '### 20.1 文件与职责', '### 20.2 启动、健康与单实例',
-      '### 20.3 attach、退出、重启与崩溃', '### 20.4 日志与安全边界', '### 20.5 已知限制']) {
+    for (const section of ['## Windows 托盘宿主', '### 文件与职责', '### 启动、健康与单实例',
+      '### attach、退出、重启与崩溃', '### 日志与安全边界', '### 已知限制']) {
       assert.ok(arch.includes(section), `architecture 缺少 ${section}`);
     }
   });

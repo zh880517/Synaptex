@@ -1,4 +1,4 @@
-# Synaptex CI（M1.4-T2，对齐 docs/development-plan.md §6.1 / §6.2 task 2 / §6.3）
+# Synaptex CI
 #
 # 门禁链路：npm ci → npm run build → release check（清单/元数据断言）→ npm test
 #           → npm pack --dry-run → 安装冒烟（服务入口 + /health）。

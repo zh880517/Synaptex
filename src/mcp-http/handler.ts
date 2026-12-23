@@ -1,7 +1,7 @@
 /**
  * 项目级 Streamable HTTP 处理。
  *
- * 契约（见 docs/architecture.md §18）：
+ * 契约（见 docs/development/architecture.md）：
  * - 正式服务要求项目地址，独立协议适配器使用 `/mcp`；其它路径返回 false（后续分发/404 逐字不变）；
  * - 只接受 POST，其它方法走**旧** `sendMethodNotAllowed`（字符串体 + `allow: POST`）——
  *   `/mcp` 是协议端点，非 POST 属传输层语义，不套 T5 控制台的 `{error:{code,message}}`；

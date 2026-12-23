@@ -44,4 +44,4 @@ node dist/src/cli.js index | search <q> | answer <q> | mcp | dsh-check
 * 删除前先 `Resolve-Path` 并打印绝对路径，确认位于仓库内；路径参数用 `-LiteralPath`。
 * 递归删除只允许针对 `<repo>/.tmp/**` 的、由本次运行创建并已断言过的目录。
 
-事故记录（时间线、根因、证据路径、残余风险）见 [docs/testing-safety.md](docs/testing-safety.md)。
+事故记录（时间线、根因、证据路径、残余风险）见 [docs/development/testing-safety.md](docs/development/testing-safety.md)。

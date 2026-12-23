@@ -264,7 +264,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   /** 控制台 overview.uptimeMs 的起点（进程 uptime 在测试进程里会包含更早的启动）。 */
   const startedAt = Date.now();
   // P4：日志环形缓冲（纯内存、构造期零 IO）必须在 info/error 之前建好；tee 是**唯一**的接线点，
-  // 因此服务自身与全部下游组件的诊断行都进缓冲（旁路直写的不进，见 docs/architecture.md §23）。
+  // 因此服务自身与全部下游组件的诊断行都进缓冲（旁路直写的不进，见 docs/development/architecture.md）。
   const logBuffer = createLogBuffer(options.diagnostics?.logBuffer);
   const info = teeLog(logBuffer, 'info', options.info ?? ((message: string) => console.log(message)));
   const error = teeLog(logBuffer, 'error', options.error ?? ((message: string) => console.error(message)));

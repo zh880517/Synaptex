@@ -73,7 +73,7 @@ export const CONSOLE_UNAVAILABLE_MESSAGE = '控制台 API 未装配（server 未
 /**
  * `SecretStoreError{ENOTSUP}` 的固定文案（D4 前置防御）。
  * 当前代码路径不可达（`beforePersist` 的密钥错误先被 T2 包成 `SettingsError{EBUILD}`），
- * 这里只兜住「未来某天门面直接抛出」或「假门面/测试注入」的情形，见 docs/architecture.md §17.6。
+ * 这里只兜住「未来某天门面直接抛出」或「假门面/测试注入」的情形，见 docs/development/architecture.md。
  */
 export const SECRET_STORE_UNAVAILABLE_MESSAGE = '安全密钥存储不可用（当前环境不支持 DPAPI）';
 
