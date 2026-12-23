@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { dataDir, defaultConfig, ensureDataDir, loadConfig, resolveSources } from './config.js';
+import { DEFAULT_EMBEDDING, dataDir, defaultConfig, ensureDataDir, loadConfig, resolveSources } from './config.js';
 import { runMcpStdio } from './mcp.js';
 import { checkDsh } from './dsh/boot.js';
 import { prepareDshRuntime } from './settings/llm-profile.js';
@@ -99,6 +99,7 @@ async function commandIndex(): Promise<number> {
     );
   }
   try {
+    store.embedded.configure(config.embedding ?? DEFAULT_EMBEDDING);
     // 逐 source 构建 + 聚合 + 条件 prune 的唯一实现（与 POST /api/index/rebuild 共用）。
     // 本函数只保留前置检查、旧文案与退出码，格式字符串不得改动（输出逐字不变的 golden 锁定）。
     const result = await rebuildIndexForSources({
@@ -220,6 +221,7 @@ async function commandSearch(args: string[]): Promise<number> {
   const config = loadConfig();
   const scope = resolveGatewayScope(config);
   const store = openIndex(dataDir());
+  store?.embedded.configure(config.embedding ?? DEFAULT_EMBEDDING);
   const bareGateway = buildGateway(config, scope, store);
   const memoryTools = createMemoryTools(config);
   const gateway = buildFederatedSearchGateway(config, bareGateway, memoryTools, scope.defaultProject);
@@ -292,6 +294,7 @@ async function commandAnswer(args: string[]): Promise<number> {
   const config = loadConfig();
   const scope = resolveGatewayScope(config);
   const store = openIndex(dataDir());
+  store?.embedded.configure(config.embedding ?? DEFAULT_EMBEDDING);
   if (!store) {
     console.error('没有章节索引，请先重建索引（/settings 或 POST /api/index/rebuild）');
     return 1;
@@ -331,6 +334,7 @@ async function commandMcp(): Promise<number> {
   const config = loadConfig();
   const scope = resolveGatewayScope(config);
   const store = openIndex(dataDir());
+  store?.embedded.configure(config.embedding ?? DEFAULT_EMBEDDING);
   if (!store) {
     console.error('没有章节索引，请先重建索引（/settings 或 POST /api/index/rebuild）');
     return 1;
@@ -344,6 +348,7 @@ async function commandMcp(): Promise<number> {
     dataDir: dataDir(),
     log: (line) => console.error(line),
   });
+  workspaceRuntime.knowledge.configureEmbedding(config.embedding ?? DEFAULT_EMBEDDING);
   // I-6：CLI `mcp` 的 answer 也走运行时 profile；profile 生成失败只关 answer（检索仍可用，错误可见）。
   let prepared: PreparedDshRuntime | undefined;
   try {

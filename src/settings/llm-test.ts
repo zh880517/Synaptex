@@ -61,6 +61,10 @@ export function redactLlmDetail(text: string, apiKey?: string): string {
   return `${out.slice(0, LLM_TEST_DETAIL_MAX - 1)}…`;
 }
 
+export function isOpenCodeGo(baseUrl: string): boolean {
+  return baseUrl.replace(/\/+$/, '') === 'https://opencode.ai/inference/go/openai/v1';
+}
+
 function endpoint(baseUrl: string, suffix: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '')}${suffix}`;
 }
@@ -130,11 +134,14 @@ export async function testLlmConnection(
   });
 
   try {
+    // Go 的模型列表可匿名读取，不能证明订阅、密钥和所选模型可用。
+    const direct = isOpenCodeGo(input.baseUrl);
+    if (direct && !apiKey) return { ok: false, latencyMs: 0, model: input.model, detail: '请填写 OpenCode Go 密钥。' };
     // ① GET /models
     const modelsUrl = endpoint(input.baseUrl, '/models');
     let models: ModelsNote | undefined;
-    try {
-      const response = await fetchImpl(modelsUrl, { method: 'GET', headers: baseHeaders, signal: controller.signal });
+    if (!direct) try {
+      const response = await fetchImpl(modelsUrl, { method: 'GET', redirect: 'error', headers: baseHeaders, signal: controller.signal });
       if (response.ok) {
         const ids = parseModelIds(await response.text().catch(() => ''));
         const detail = ids !== undefined && ids.length > 0 && !ids.includes(input.model)
@@ -174,12 +181,18 @@ export async function testLlmConnection(
     const headers = { ...baseHeaders, 'content-type': 'application/json' };
     try {
       const response = await fetchImpl(chatUrl, {
-        method: 'POST',
+        method: 'POST', redirect: 'error',
         headers,
         body: JSON.stringify(body),
         signal: controller.signal,
       });
       if (response.ok) {
+        if (direct) {
+          const reply = await response.json().catch(() => null) as { choices?: unknown[] } | null;
+          if (!Array.isArray(reply?.choices) || !reply.choices.length) {
+            return { ok: false, latencyMs: now() - started, model: input.model, detail: '未收到 Chat Completions 响应。' };
+          }
+        }
         const note = models?.detail === undefined ? undefined : `/models 不可用（${models.detail}），已改用 chat completions。`;
         return {
           ok: true,

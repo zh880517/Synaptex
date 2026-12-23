@@ -282,7 +282,17 @@ export interface LlmConfig {
   reasoningEffort?: ReasoningEffort;
 }
 
+export interface EmbeddingConfig {
+  provider: 'ollama' | 'openai';
+  baseUrl: string;
+  model: string;
+  dimensions: number;
+  mode: 'hybrid' | 'fulltext';
+  revision: number;
+}
+
 export interface AppConfig {
+  embedding?: EmbeddingConfig;
   openviking: {
     baseUrl: string;
     kbUri: string;

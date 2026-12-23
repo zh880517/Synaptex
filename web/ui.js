@@ -94,6 +94,8 @@ function syncBusy() {
     syncMemoryControls(state.memory);
     for (const [id, view] of [
       ['workspaces-save', state.workspaces], ['sources-save', state.sources],
+      ['embedding-save', state.embedding], ['embedding-test', state.embedding],
+      ['embedding-rebuild', state.embedding], ['retrieval-save', state.embedding],
       ['llm-save', state.llm], ['llm-clear', state.llm],
     ]) {
       const button = byId(id);

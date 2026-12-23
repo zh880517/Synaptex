@@ -24,16 +24,58 @@ function effortOptions(view) {
   return efforts;
 }
 
+const presets = {
+  custom: { baseUrl: '', model: '', apiKeyEnv: 'LITLLM_API_KEY', note: '使用兼容 OpenAI Chat Completions 的接口。' },
+  deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-v4-flash', apiKeyEnv: 'DEEPSEEK_API_KEY',
+    note: '填写 DeepSeek API 密钥。' },
+  go: { baseUrl: 'https://opencode.ai/inference/go/openai/v1', model: 'kimi-k3', apiKeyEnv: 'OPENCODE_API_KEY',
+    note: '使用 OpenCode Go 的 API 密钥。填写模型 ID，省略 opencode-go/ 前缀。测试会发送一条简短问答。' },
+  strata: { baseUrl: 'http://127.0.0.1:8080/v1', model: '', apiKeyEnv: 'STRATA_API_KEY',
+    note: '填写 Strata 正在提供的模型 ID。无鉴权时，密钥填 local。选择预设不会启动或连接 Strata。' }
+};
+let provider;
+let drafts = {};
+
+function showPreset(name) {
+  provider = name;
+  const fields = drafts[name] || presets[name];
+  setValue('llm-provider', name);
+  setValue('llm-base-url', fields.baseUrl);
+  setValue('llm-model', fields.model);
+  setValue('llm-api-key-env', fields.apiKeyEnv);
+  setValue('llm-effort', fields.reasoningEffort || 'auto');
+  byId('llm-provider-note').textContent = presets[name].note;
+  byId('llm-base-url').readOnly = name === 'go' || name === 'deepseek';
+  byId('llm-api-key-env').readOnly = name === 'strata' || name === 'go';
+  if (name === 'go') byId('llm-model').setAttribute('list', 'go-models');
+  else byId('llm-model').removeAttribute('list');
+  byId('llm-model').setCustomValidity('');
+  byId('llm-model').placeholder = name === 'strata' ? '本机模型 ID' : '模型 ID';
+  clearKeyInput();
+  showKeyState();
+}
+
+function showKeyState() {
+  const view = state.llm;
+  const same = formValue('llm-base-url') === view?.baseUrl;
+  byId('llm-key-state').textContent = same ? '密钥：' + keyStateText(view.keyConfigured === true, view.keySource)
+    : '服务地址已更改。请使用目标服务的密钥，测试后需重新填写。';
+  byId('llm-clear').hidden = !same || view?.keySource !== 'dpapi';
+  byId('llm-api-key').placeholder = same ? '留空保留原密钥，测试后需重新输入' : '目标服务的 API 密钥';
+  byId('llm-last-test').hidden = true;
+}
+
 function renderLlm() {
   var view = state.llm;
   if (!view) return;
-  setValue('llm-base-url', view.baseUrl);
-  setValue('llm-model', view.model);
+  const name = view.apiKeyEnv === 'STRATA_API_KEY' ? 'strata'
+    : Object.keys(presets).find(key => presets[key].baseUrl === view.baseUrl.replace(/\/+$/, '')) || 'custom';
+  drafts = { [name]: view };
   var select = byId('llm-effort');
   if (select) {
     clear(select);
     var efforts = effortOptions(view);
-    const labels = { auto: '自动', none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高' };
+    const labels = { auto: '自动', off: '关闭', none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高' };
     for (const effort of efforts) {
       const option = el('option', null, labels[effort] || effort);
       option.value = effort;
@@ -43,11 +85,7 @@ function renderLlm() {
   }
   var note = byId('llm-effort-note');
   if (note) note.hidden = view.availableReasoningEffortsSource !== 'fallback';
-  setValue('llm-api-key-env', view.apiKeyEnv);
-  setValue('llm-api-key', '');
-  var keyState = byId('llm-key-state');
-  if (keyState) keyState.textContent = '密钥：' + keyStateText(view.keyConfigured === true, view.keySource);
-  byId('llm-clear').hidden = view.keySource !== 'dpapi';
+  showPreset(name);
   var answer = view.answer || {};
   setValue('llm-answer-mode', answer.mode);
   setValue('llm-answer-topk', answer.candidateTopK);
@@ -195,6 +233,20 @@ async function reloadLlmAndOverview() {
 }
 
 function bindLlm() {
+  byId('llm-provider').addEventListener('change', event => {
+    if (provider) drafts[provider] = {
+      baseUrl: formValue('llm-base-url'), model: formValue('llm-model'),
+      apiKeyEnv: formValue('llm-api-key-env'), reasoningEffort: formValue('llm-effort')
+    };
+    showPreset(event.target.value);
+    byId('llm-effort-note').hidden = true;
+  });
+  byId('llm-base-url').addEventListener('input', () => { clearKeyInput(); showKeyState(); });
+  byId('llm-model').addEventListener('input', () => {
+    byId('llm-last-test').hidden = true;
+    byId('llm-model').setCustomValidity(provider === 'go' && formValue('llm-model').startsWith('opencode-go/')
+      ? '请去掉 opencode-go/ 前缀。' : '');
+  });
   var form = byId('llm-form');
   form?.addEventListener('invalid', event => {
     const details = event.target.closest('details');
@@ -202,7 +254,7 @@ function bindLlm() {
   }, true);
   if (form) form.addEventListener('submit', function (event) { void onLlmSave(event); });
   var test = byId('llm-test');
-  if (test) test.addEventListener('click', function () { void onLlmTest(); });
+  if (test) test.addEventListener('click', function () { if (form.reportValidity()) void onLlmTest(); });
   var clearKey = byId('llm-clear');
   if (clearKey) clearKey.addEventListener('click', function () { void onLlmClear(); });
 }

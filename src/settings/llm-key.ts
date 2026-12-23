@@ -64,6 +64,7 @@ export interface LlmKeyManager {
 
 export interface LlmKeyManagerOptions {
   secret: SecretStore;
+  secretFor?: (llm: LlmConfig) => SecretStore;
   /** 缺省 `process.env`。 */
   env?: NodeJS.ProcessEnv;
   /** 只允许打 source/错误码，不允许打变量名与值。 */
@@ -79,7 +80,7 @@ function envValue(env: NodeJS.ProcessEnv, name: string | undefined): string | un
 
 export function createLlmKeyManager(options: LlmKeyManagerOptions): LlmKeyManager {
   const env = options.env ?? process.env;
-  const secret = options.secret;
+  const store = (llm: LlmConfig) => options.secretFor?.(llm) ?? options.secret;
   const log = options.log ?? (() => undefined);
   let injected: InjectedEnv | undefined;
   let lastSource: KeySource = 'none';
@@ -117,9 +118,9 @@ export function createLlmKeyManager(options: LlmKeyManagerOptions): LlmKeyManage
     if (env[current.name] === current.value) restore(current.name, current.previous);
   };
 
-  const storeHas = (): boolean => {
+  const storeHas = (llm: LlmConfig): boolean => {
     try {
-      return secret.has();
+      return store(llm).has();
     } catch {
       // `has()` 的实现约定不抛；真抛了按"未配置"处理，不让设置页 500。
       return false;
@@ -128,7 +129,7 @@ export function createLlmKeyManager(options: LlmKeyManagerOptions): LlmKeyManage
 
   const source = (llm: LlmConfig | undefined): KeySource => {
     if (llm === undefined) return 'none';
-    if (storeHas()) return 'dpapi';
+    if (storeHas(llm)) return 'dpapi';
     return envValue(env, llm.apiKeyEnv) === undefined ? 'none' : 'env';
   };
 
@@ -143,9 +144,9 @@ export function createLlmKeyManager(options: LlmKeyManagerOptions): LlmKeyManage
       // apiKeyEnv 改名：先撤旧名（恢复用户原值），否则旧变量里的 key 会残留、keySource 也会判定错。
       if (injected !== undefined && injected.name !== llm.apiKeyEnv) revoke();
       let stored: string | undefined;
-      if (storeHas()) {
+      if (storeHas(llm)) {
         try {
-          stored = await secret.get();
+          stored = await store(llm).get();
         } catch (err) {
           // 解密失败（换用户/换机器）：按"未配置"降级，但仍让 env 里的值可用。
           log(`[settings] 读取 DPAPI 密钥失败，已按未配置处理：${err instanceof Error ? err.name : 'unknown'}`);
@@ -193,9 +194,9 @@ export function createLlmKeyManager(options: LlmKeyManagerOptions): LlmKeyManage
     },
     async current(llm: LlmConfig | undefined): Promise<string | undefined> {
       if (llm === undefined) return undefined;
-      if (storeHas()) {
+      if (storeHas(llm)) {
         try {
-          const stored = await secret.get();
+          const stored = await store(llm).get();
           if (stored !== undefined) return stored;
         } catch {
           // 落到 env 兜底。

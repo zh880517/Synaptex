@@ -6,6 +6,7 @@ import { bindSearch } from './search.js';
 import { renderAppDetails, bindIntegration } from './integration.js';
 import { renderStatus, refreshStatus } from './status.js';
 import { reloadLogs, reloadBackups, bindLogs } from './logs.js';
+import { bindEmbedding, renderEmbedding } from './embedding.js';
 import { renderLlm, bindLlm } from './llm.js';
 import { renderSources, onStatusProbe, bindSources, reloadOverviewAndSources } from './sources.js';
 import { bindRebuild, refreshRebuild } from './rebuild.js';
@@ -30,16 +31,18 @@ async function refreshAll() {
   clearNotices();
   clearFieldErrors();
   await request(async function () {
-    const [[overview, llm, sources, workspaces]] = await Promise.all([
+    const [[overview, llm, sources, workspaces, embedding]] = await Promise.all([
       Promise.allSettled([
         api('GET', '/api/settings/overview'),
         api('GET', '/api/settings/llm'),
         api('GET', '/api/settings/sources'),
         api('GET', '/api/settings/workspaces'),
+        api('GET', '/api/settings/embedding'),
       ]),
       state.memory && byId('memory').open ? onMemoryRefresh() : null, refreshRebuild(), reloadLogs(), reloadBackups(),
     ]);
-    acceptConfigViews(overview, llm, sources);
+    acceptConfigViews(overview, llm, sources, embedding);
+    if (embedding.status === 'fulfilled') renderEmbedding();
     if (overview.status === 'fulfilled') renderStatus();
     if (llm.status === 'fulfilled') renderLlm();
     renderSources();
@@ -55,6 +58,7 @@ function bindStaticControls() {
   if (probe) probe.addEventListener('click', function () { void onStatusProbe(); });
   bindSearch();
   bindLlm();
+  bindEmbedding();
   bindSources();
   bindRebuild(reloadOverviewAndSources);
   bindMemory();

@@ -268,7 +268,7 @@ async function runRebuild(body, label) {
         const totals = result.totals || {};
         const lines = (result.sources || []).map(source => {
           const mode = source.retrievalMode === 'hybrid' ? ' · 全文与向量'
-            : source.retrievalMode === 'fulltext' && source.sections ? ' · 仅全文。确认 Ollama 已安装 bge-m3 后可重建补齐向量。' : '';
+            : source.retrievalMode === 'fulltext' && source.sections ? ' · 仅全文。请检查设置中的检索策略和向量模型。' : '';
           return source.id + ' · ' + source.documents + ' 篇文档 · ' + source.sections + ' 个章节' + mode
             + (source.error ? ' · ' + source.error : '');
         });

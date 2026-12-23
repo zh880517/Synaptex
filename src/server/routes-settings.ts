@@ -71,6 +71,8 @@ const MEMORY_RESTORE_KEYS: ReadonlySet<string> = new Set(['name', 'backup', 'exp
 const MEMORY_QUERY_VALUES: ReadonlySet<string> = new Set(['on', 'off']);
 
 const SETTINGS_PATHS: ReadonlySet<string> = new Set([
+  '/api/settings/embedding',
+  '/api/settings/embedding/test',
   '/api/settings/llm',
   '/api/settings/llm/test',
   '/api/settings/sources',
@@ -598,6 +600,26 @@ export async function handleSettingsApi(
   if (!SETTINGS_PATHS.has(pathname)) return false;
   try {
     switch (pathname) {
+      case '/api/settings/embedding':
+      case '/api/settings/embedding/test': {
+        const test = pathname.endsWith('/test');
+        const method = methodOf(req);
+        const embedding = options.console?.embedding;
+        if (!test && isReadMethod(method)) {
+          if (!embedding) return unavailable(res);
+          sendJson(res, 200, embedding.view());
+          return true;
+        }
+        if (method !== (test ? 'POST' : 'PUT')) {
+          sendApiMethodNotAllowed(res, test ? 'POST' : 'GET, PUT');
+          return true;
+        }
+        if (guardWriteRequest(req, res)) return true;
+        if (!embedding) return unavailable(res);
+        const body = await readOptionalJsonObject(req);
+        sendJson(res, 200, test ? await embedding.test(body) : await embedding.save(body));
+        return true;
+      }
       case '/api/settings/llm':
         return await handleLlm(options, req, res);
       case '/api/settings/llm/test':

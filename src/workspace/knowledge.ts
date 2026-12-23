@@ -1,5 +1,7 @@
 import { lstatSync, realpathSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_EMBEDDING } from '../config.js';
+import type { EmbeddingConfig } from '../types.js';
 import { Gateway } from '../gateway.js';
 import { IndexStore } from '../index/store.js';
 import { fillVectors, type embedLocal } from '../kb/embedded-retrieval.js';
@@ -27,6 +29,28 @@ export class WorkspaceKnowledge {
   private readonly active = new Map<string, WorkspaceIndex>();
   private readonly recent = new Map<string, string>();
   private closed = false;
+  private embeddingConfig: EmbeddingConfig = DEFAULT_EMBEDDING;
+
+  configureEmbedding(config: EmbeddingConfig) {
+    this.embeddingConfig = config;
+    for (const [key, entry] of this.active) {
+      try { entry.configureEmbedding(config); }
+      catch {
+        entry.close();
+        this.active.delete(key);
+        this.options.log?.('[workspace] 向量索引切换失败，下次检索时重试。');
+      }
+    }
+  }
+
+  lastRequest() {
+    return [...this.active.values()].map(entry => entry.lastRequest).filter(item => !!item)
+      .sort((a, b) => b.at - a.at)[0];
+  }
+
+  coverage() {
+    return [...this.active.values()].flatMap(entry => entry.coverage());
+  }
 
   readonly grants: SourceGrants;
 
@@ -113,7 +137,7 @@ export class WorkspaceKnowledge {
     }
     if (previous && JSON.stringify(previous.config) === JSON.stringify(config)) return previous;
     release();
-    const entry = new WorkspaceIndex(root, config, this.options, () => {
+    const entry = new WorkspaceIndex(root, config, this.embeddingConfig, this.options, () => {
       if (this.active.get(key) !== entry) return;
       this.active.delete(key);
       entry.close();
@@ -162,6 +186,7 @@ class WorkspaceIndex {
   constructor(
     private readonly root: string,
     readonly config: KnowledgeConfig,
+    embeddingConfig: EmbeddingConfig,
     private readonly options: Options,
     private readonly release: () => void,
     private readonly refresh: () => Promise<void>,
@@ -174,6 +199,7 @@ class WorkspaceIndex {
     });
     this.store = new IndexStore(path.join(root, '.synaptex', 'index.db'));
     try {
+      this.store.embedded.configure(embeddingConfig);
       this.publications = this.store.workspacePublications(this.mounts.filter(m => m.sync === 'publish').map(m => m.id));
     } catch (error) {
       this.store.close();
@@ -409,24 +435,45 @@ class WorkspaceIndex {
       parseSections(file.uri, content), id, SOURCE, client.origin);
   }
 
+  get lastRequest() { return this.store.embedded.lastRequest; }
+
+  coverage() {
+    return this.mounts.map(({ id, client }) => ({
+      workspace: this.root, sourceId: id, ...this.store.embedded.coverage(id, client.origin),
+    }));
+  }
+
+  configureEmbedding(config: EmbeddingConfig) {
+    this.store.embedded.configure(config);
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    this.fill();
+  }
+
   private fill(): void {
+    const config = this.store.embedded.embedding;
+    if (config.mode === 'fulltext') return;
     const signal = this.controller.signal;
     if (this.embedding || this.retry || signal.aborted) return;
     this.embedding = true;
     const index = this.store.embedded;
     void (async () => {
       for (const { id, client } of this.mounts) {
+        if (config !== index.embedding) return;
         await fillVectors(index, id, client.origin, signal, this.options.embed);
       }
     })()
       .then(() => {
-        if (signal.aborted || !this.mounts.some(({ id, client }) => index.missing(id, client.origin, 1).length)) return;
+        if (signal.aborted || config !== index.embedding || !this.mounts.some(({ id, client }) => index.missing(id, client.origin, 1).length)) return;
         this.retry = setTimeout(() => {
           this.retry = undefined;
           this.fill();
         }, this.options.retryMs ?? 30_000).unref();
       })
       .catch(error => { if (!signal.aborted) this.warn(error); })
-      .finally(() => { this.embedding = false; });
+      .finally(() => {
+        this.embedding = false;
+        if (!signal.aborted && config !== index.embedding) this.fill();
+      });
   }
 }

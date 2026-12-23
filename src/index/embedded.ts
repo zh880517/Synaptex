@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { currentVersion, sectionId } from '../kb/pointer.js';
 import { FTS_TOKENIZER, indexTerms, matchExpression } from './fts-terms.js';
+import { DEFAULT_EMBEDDING } from '../config.js';
+import { vectorIdentity } from '../kb/embeddings.js';
+import type { EmbeddingConfig } from '../types.js';
 
-const DIM = 1024;
 const WINDOW = 768;
 const STRIDE = 640;
 const TOP = 50;
@@ -13,9 +15,9 @@ interface Hit { uri: string; sectionId: string; score: number; similarity?: numb
 interface DenseSection extends Ref { parts: Float32Array[] }
 interface Replacement { uri: string; title: string; vectors: Map<string, Uint8Array> }
 
-function checkVector(v: Float32Array): void {
-  if (!(v instanceof Float32Array) || v.length !== DIM || !v.every(Number.isFinite)) {
-    throw new Error('需要 1024 维有限 Float32 向量');
+function checkVector(v: Float32Array, dimensions: number): void {
+  if (!(v instanceof Float32Array) || v.length !== dimensions || !v.every(Number.isFinite)) {
+    throw new Error('需要 ' + dimensions + ' 维有限 Float32 向量');
   }
 }
 
@@ -40,6 +42,58 @@ export class EmbeddedIndex {
   private readonly cache = new Map<string, DenseSection[]>();
 
   constructor(private readonly db: DatabaseSync) {}
+
+  private current: EmbeddingConfig = DEFAULT_EMBEDDING;
+  lastRequest?: { ok: boolean; at: number };
+  get embedding(): Readonly<EmbeddingConfig> { return this.current; }
+
+  pause() { this.current = { ...this.current, mode: 'fulltext' }; }
+
+  private setIdentity(config: EmbeddingConfig) {
+    this.db.exec('CREATE TABLE IF NOT EXISTS embedded_model(id INTEGER PRIMARY KEY, identity TEXT NOT NULL)');
+    this.db.prepare('INSERT OR REPLACE INTO embedded_model VALUES(1, ?)').run(vectorIdentity(config));
+  }
+
+  private matches(config: EmbeddingConfig) {
+    const tracked = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='embedded_model'").get();
+    const stored = tracked ? this.db.prepare('SELECT identity FROM embedded_model WHERE id=1').get()?.identity
+      : vectorIdentity(DEFAULT_EMBEDDING);
+    return stored === vectorIdentity(config);
+  }
+
+  // 老库没有标记，沿用原 Ollama 向量。换模型时只替换可再生成的片段表，保留章节和 FTS。
+  configure(config: EmbeddingConfig): void {
+    if (this.ready()) this.atomic(() => {
+      if (this.matches(config)) return;
+      this.db.exec(`
+        DROP TRIGGER embedded_saved;
+        DROP TRIGGER embedded_removed;
+        DROP INDEX embedded_pending;
+        ALTER TABLE embedded_parts RENAME TO previous_parts;
+      `);
+      this.createParts(config.dimensions);
+      this.db.exec(`
+        INSERT INTO embedded_parts(section,chunk) SELECT section,chunk FROM previous_parts;
+        DROP TABLE previous_parts;
+        UPDATE embedded_stamp SET value=hex(randomblob(16));
+      `);
+      this.setIdentity(config);
+    });
+    if (vectorIdentity(config) !== vectorIdentity(this.current)) {
+      this.lastRequest = undefined;
+      this.cache.clear();
+    }
+    this.current = Object.freeze({ ...config });
+  }
+
+  coverage(sourceId: string, origin: string) {
+    if (!this.ready()) return { total: 0, indexed: 0 };
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS total, COUNT(p.vector) AS indexed FROM embedded_parts p
+      JOIN embedded_sections e ON e.id=p.section WHERE e.source_id=? AND e.origin=?
+    `).get(sourceId, origin)!;
+    return { total: Number(row.total), indexed: this.matches(this.current) ? Number(row.indexed) : 0 };
+  }
 
   private ready(): boolean {
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='embedded_sections'").get();
@@ -75,14 +129,22 @@ export class EmbeddedIndex {
       CREATE TRIGGER embedded_fts_delete AFTER DELETE ON embedded_sections BEGIN
         DELETE FROM embedded_fts WHERE rowid=OLD.id;
       END;
+      CREATE TABLE embedded_stamp(value TEXT NOT NULL);
+      INSERT INTO embedded_stamp VALUES(hex(randomblob(16)));
+    `);
+    this.createParts(this.embedding.dimensions);
+    this.setIdentity(this.embedding);
+  }
+
+  private createParts(dimensions: number): void {
+    if (!Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 16384) throw new RangeError('无效的向量维度');
+    this.db.exec(`
       CREATE TABLE embedded_parts(
         section INTEGER NOT NULL REFERENCES embedded_sections(id) ON DELETE CASCADE,
-        chunk INTEGER NOT NULL, vector BLOB CHECK(length(vector)=${DIM * 4}),
+        chunk INTEGER NOT NULL, vector BLOB CHECK(length(vector)=${dimensions * 4}),
         PRIMARY KEY(section,chunk)
       );
       CREATE INDEX embedded_pending ON embedded_parts(section,chunk) WHERE vector IS NULL;
-      CREATE TABLE embedded_stamp(value TEXT NOT NULL);
-      INSERT INTO embedded_stamp VALUES(hex(randomblob(16)));
       CREATE TRIGGER embedded_saved AFTER UPDATE OF vector ON embedded_parts BEGIN
         UPDATE embedded_stamp SET value=hex(randomblob(16));
       END;
@@ -149,7 +211,7 @@ export class EmbeddedIndex {
   }
 
   missing(sourceId: string, origin: string, limit: number): Array<Pending & { text: string }> {
-    if (!Number.isSafeInteger(limit) || limit <= 0 || !this.ready()) return [];
+    if (!Number.isSafeInteger(limit) || limit <= 0 || !this.ready() || !this.matches(this.current)) return [];
     return this.atomic(() => {
       const rows = this.db.prepare(`
         SELECT e.id AS rowid,e.section_id AS sectionId,e.uri,e.ord,p.chunk
@@ -182,19 +244,20 @@ export class EmbeddedIndex {
   save(batch: Array<Pending & { vector: Float32Array }>): void {
     if (!batch.length || !this.ready()) return;
     this.atomic(() => {
+      if (!this.matches(this.current)) return;
       const write = this.db.prepare(`
         UPDATE embedded_parts SET vector=? WHERE section=? AND chunk=? AND vector IS NULL
         AND EXISTS(SELECT 1 FROM embedded_sections WHERE id=embedded_parts.section AND section_id=?)
       `);
       for (const { vector, rowid, chunk, sectionId } of batch) {
-        checkVector(vector);
+        checkVector(vector, this.embedding.dimensions);
         write.run(vector, rowid, chunk, sectionId);
       }
     });
   }
 
   hasVectors(sourceId: string, origin: string): boolean {
-    return this.ready() && !!this.db.prepare(`
+    return this.ready() && this.matches(this.current) && !!this.db.prepare(`
       SELECT 1 FROM embedded_sections e JOIN embedded_parts p ON p.section=e.id
       WHERE e.source_id=? AND e.origin=? AND p.vector IS NOT NULL LIMIT 1
     `).get(sourceId, origin);
@@ -218,7 +281,7 @@ export class EmbeddedIndex {
     for (const row of rows.iterate(sourceId, origin)) {
       const { rowid, uri, sectionId, vector } = row as unknown as Ref & { vector: Uint8Array };
       if (sections.at(-1)?.rowid !== rowid) sections.push({ rowid, uri, sectionId, parts: [] });
-      sections.at(-1)!.parts.push(new Float32Array(vector.buffer, vector.byteOffset, DIM));
+      sections.at(-1)!.parts.push(new Float32Array(vector.buffer, vector.byteOffset, this.embedding.dimensions));
     }
     this.cache.set(key, sections);
     return sections;
@@ -231,7 +294,7 @@ export class EmbeddedIndex {
   /** 同一工作区的目录共用排名，只有允许的 (来源, 目录指纹) 组合进入候选。 */
   searchSources(sources: readonly { id: string; origin: string }[], query: string, vector?: Float32Array): Hit[] {
     if (!sources.length || !this.ready()) return [];
-    if (vector) checkVector(vector);
+    if (vector) checkVector(vector, this.embedding.dimensions);
     return this.atomic(() => {
       const match = matchExpression(query);
       const lexical = match ? this.db.prepare(`
@@ -241,11 +304,11 @@ export class EmbeddedIndex {
         ORDER BY bm25(embedded_fts,2,4,1),e.id LIMIT ${TOP}
       `).all(match, ...sources.flatMap(s => [s.id, s.origin])) as unknown as Ref[] : [];
 
-      const dense = vector ? sources.flatMap(s => this.vectors(s.id, s.origin)).map(({ rowid, uri, sectionId, parts }) => {
+      const dense = vector && this.matches(this.current) ? sources.flatMap(s => this.vectors(s.id, s.origin)).map(({ rowid, uri, sectionId, parts }) => {
         let similarity = -Infinity;
         for (const v of parts) {
           let score = 0;
-          for (let j = 0; j < DIM; j++) score += vector[j]! * v[j]!;
+          for (let j = 0; j < vector.length; j++) score += vector[j]! * v[j]!;
           similarity = Math.max(similarity, score);
         }
         return { rowid, uri, sectionId, similarity };

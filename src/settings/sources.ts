@@ -170,6 +170,7 @@ export interface SourcesSettingsDeps {
   /** 当前句柄是否已绑定 index（service 注入 `() => components.current().sectionsBound`）。 */
   sectionsActive?: () => boolean;
   refreshRuntime?: () => Promise<void>;
+  retryVectors?: () => void;
   /** 缺省 `probeOpenVikingSource`。 */
   probe?: (input: {
     baseUrl: string;
@@ -803,6 +804,7 @@ export function createSourcesSettings(deps: SourcesSettingsDeps): SourcesSetting
       }
       const elapsedMs = Math.max(0, now() - started);
       if (result.ok && !deps.sectionsActive?.()) await deps.refreshRuntime?.();
+      if (result.sources.some(source => source.retrievalMode === 'fulltext')) deps.retryVectors?.();
       const sectionsVisible = deps.sectionsActive?.() ?? false;
       log(
         `[settings] sources rebuild ok=${String(result.ok)} prune=${result.prune}`

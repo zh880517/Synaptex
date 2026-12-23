@@ -88,7 +88,7 @@ describe('P4-D 页面静态锁：日志面板', () => {
     for (const id of LOG_IDS) {
       assert.ok(block.includes(`id="${id}"`), `#logs 缺少 id="${id}"`);
     }
-    assert.equal((readWeb('settings.html').match(/role="tabpanel"/g) ?? []).length, 3);
+    assert.equal((readWeb('settings.html').match(/role="tabpanel"/g) ?? []).length, 5);
     assert.match(block, /id="backups"[\s\S]*id="logs-export"/);
   });
 

@@ -5,6 +5,7 @@
  * T4 起服务层用 `createIndexHandle()`：启动时**不建库**（无库仍 `索引: 未构建`），
  * 只有 `POST /api/index/rebuild` 真正重建时才 `ensure()`；热应用不改 index.db。
  */
+import type { EmbeddingConfig } from '../types.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { IndexStore } from '../index/store.js';
@@ -36,7 +37,7 @@ export interface IndexStoreHandle {
 }
 
 /** 创建懒打开句柄；同一 handle 只持有一个打开的 `IndexStore`（重复 `current()` 不重开）。 */
-export function createIndexHandle(dir: string): IndexStoreHandle {
+export function createIndexHandle(dir: string, embedding?: () => EmbeddingConfig): IndexStoreHandle {
   const resolved = path.resolve(dir);
   const file = indexPath(resolved);
   let store: IndexStore | undefined;
@@ -45,7 +46,16 @@ export function createIndexHandle(dir: string): IndexStoreHandle {
 
   const open = (): IndexStore => {
     if (closed) throw new Error('索引句柄已关闭：不能在服务关闭后打开 index.db');
-    if (store === undefined) store = new IndexStore(file);
+    if (store === undefined) {
+      const opened = new IndexStore(file);
+      try {
+        if (embedding) opened.embedded.configure(embedding());
+        store = opened;
+      } catch (error) {
+        opened.close();
+        throw error;
+      }
+    }
     return store;
   };
 

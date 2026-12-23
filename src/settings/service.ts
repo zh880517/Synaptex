@@ -81,6 +81,7 @@ export interface SettingsServiceOptions<H> {
   dispose(previous: H): Promise<void> | void;
   /** startService 已 load 的配置；用于 `current()` 与「文件不存在」的基线。 */
   initialConfig?: AppConfig;
+  onPublished?(config: AppConfig): void;
   log?: (line: string) => void;
   error?: (line: string) => void;
   fs?: FileOps;
@@ -519,6 +520,8 @@ export function createSettingsService<H>(options: SettingsServiceOptions<H>): Se
             published = { ...snapshot, text: nextText, digest: nextDigest, config: nextConfig,
               raw: nextRaw, exists: snapshot.exists || !unchanged, invalid: [], sizeBytes: Buffer.byteLength(nextText) };
             currentConfig = nextConfig;
+            try { options.onPublished?.(nextConfig); }
+            catch (err) { safeError('[settings] 通知索引更新失败：' + messageOf(err)); }
           },
           beforeSwap: async () => {
             // ① 写前复核：状态在 build 期间可能被外部修改 → ECONFLICT（不写）。

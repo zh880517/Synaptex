@@ -790,7 +790,7 @@ describe('P4 独立测试：页面 DOM 与静态安全', () => {
     for (const required of ['logs-lines', 'logs-file-tail', 'logs-export', 'logs-backup-rows', 'logs-error', 'logs-backups-error']) {
       assert.ok(htmlIds.has(required), `缺少必需 id #${required}`);
     }
-    assert.equal((html.match(/role="tabpanel"/g) ?? []).length, 3, '应有 3 个服务设置分区');
+    assert.equal((html.match(/role="tabpanel"/g) ?? []).length, 5, '应有 5 个服务设置分区');
     assert.ok(html.indexOf('id="logs"') < html.indexOf('id="backups"'), '日志和备份各有独立分区');
     assert.ok(html.indexOf('id="backups"') < html.indexOf('id="memory"'), '兼容配置收在配置与备份中');
     // #status 的入口链接。

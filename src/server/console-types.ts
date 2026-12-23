@@ -66,6 +66,7 @@ export interface HttpConsoleDeps {
   };
   /** T3 LLM 设置门面（view/save/test）。 */
   readonly llm: LlmSettings;
+  readonly embedding?: ReturnType<typeof import('../settings/embedding.js').createEmbeddingSettings>;
   /** T4 OpenViking 源设置门面（view/save/test/rebuild）。 */
   readonly sources: SourcesSettings;
   /**

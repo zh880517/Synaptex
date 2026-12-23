@@ -28,7 +28,7 @@ import {
   writeProfilePatchAtomic,
 } from './llm-profile.js';
 import type { SecretStore } from './llm-secret-store.js';
-import { testLlmConnection } from './llm-test.js';
+import { isOpenCodeGo, testLlmConnection } from './llm-test.js';
 import type { LlmTestResult } from './llm-test.js';
 import type { ApplySettingsHooks, ApplySettingsRunOptions, SettingsUndo } from './service.js';
 import type { ApplySettingsResult, SettingsPatch } from './types.js';
@@ -100,6 +100,7 @@ export interface LlmCompanionIntent {
 /** `begin()` 的入参（一次保存一份；**不得**跨事务共享）。 */
 export interface LlmCompanionState {
   intent: LlmCompanionIntent;
+  targetStore?: SecretStore;
   /** 新配置的 `apiKeyEnv`（决定临时注入到哪个变量）。 */
   apiKeyEnv: string;
   /**
@@ -153,20 +154,20 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
   };
 
   /** 落密钥（幂等）；返回是否动过密钥文件。DPAPI 不可用时 clear 视为无事可做。 */
-  const applySecret = async (intent: LlmCompanionIntent): Promise<boolean> => {
+  const applySecret = async (secret: SecretStore, intent: LlmCompanionIntent): Promise<boolean> => {
     if (intent.key !== undefined) {
-      await deps.secret.set(intent.key);
+      await secret.set(intent.key);
       return true;
     }
-    if (intent.clear === true && deps.secret.available()) {
-      await deps.secret.clear();
+    if (intent.clear === true && secret.available()) {
+      await secret.clear();
       return true;
     }
     return false;
   };
 
   return {
-    begin({ intent, apiKeyEnv, previousLlm: previousLlmOf }) {
+    begin({ intent, apiKeyEnv, previousLlm: previousLlmOf, targetStore: secret = deps.secret }) {
       // —— 以下全部是本次事务的闭包状态（并发 save 之间互不可见）——
       let previousLlm: LlmConfig | undefined;
       let previousLlmCaptured = false;
@@ -191,9 +192,9 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
       const capturePreviousKey = async (): Promise<string | undefined> => {
         if (previousKeyCaptured) return previousKey;
         previousKeyCaptured = true;
-        if (deps.secret.has()) {
+        if (secret.has()) {
           try {
-            previousKey = await deps.secret.get();
+            previousKey = await secret.get();
           } catch {
             // 无法保存回滚副本时禁止覆盖原密钥。
             if (intent.key !== undefined || intent.clear) throw new Error('无法读取原密钥，已中止写入');
@@ -216,7 +217,7 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
           } else {
             // 不改密钥：把当前 DPAPI key 预先注入新变量名（否则 build 按旧 env 判定 answer 不可用）。
             const stored = await capturePreviousKey();
-            if (stored !== undefined) lease = deps.keys.preview(targetEnv, stored);
+            lease = deps.keys.preview(targetEnv, stored);
           }
           return () => {
             lease?.undo();
@@ -228,8 +229,8 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
           capturePreviousLlm();
           await capturePreviousKey();
           // ① 密钥（幂等）：只有本次带 key/clear 才动文件。
-          wroteSecret = intent.key !== undefined || (intent.clear === true && deps.secret.available());
-          await applySecret(intent);
+          wroteSecret = intent.key !== undefined || (intent.clear === true && secret.available());
+          await applySecret(secret, intent);
           // ② 运行时 profile：渲染 + Config() 校验后原子写（紧邻备份之前，缩短旧 runtime 的窗口）。
           const llm = next.llm;
           if (llm !== undefined) {
@@ -246,8 +247,8 @@ export function createLlmCompanion(deps: LlmCompanionDeps): LlmCompanion {
           // 版本序：密钥 → profile 文本 → env；每步独立 try，失败只记日志（不得外抛）。
           if (wroteSecret) {
             try {
-              if (previousKey === undefined) await deps.secret.clear();
-              else await deps.secret.set(previousKey);
+              if (previousKey === undefined) await secret.clear();
+              else await secret.set(previousKey);
             } catch (err) {
               safeError(`[settings] 撤销密钥写入失败: ${messageOf(err)}`);
             }
@@ -278,6 +279,7 @@ export interface LlmSettingsDeps {
   secret: SecretStore;
   keys: LlmKeyManager;
   companion: LlmCompanion;
+  secretFor?: (llm: LlmConfig) => SecretStore;
   /** 缺省 `testLlmConnection`。 */
   tester?: typeof testLlmConnection;
   /** 缺省 `() => new Date()`。 */
@@ -339,7 +341,7 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
       model: llm.model,
       reasoningEffort: llm.reasoningEffort ?? 'auto',
       apiKeyEnv: llm.apiKeyEnv,
-      keyConfigured: secret.has(),
+      keyConfigured: (deps.secretFor?.(llm) ?? secret).has(),
       keySource: keys.source(llm),
       availableReasoningEfforts: [...capability.efforts],
       availableReasoningEffortsSource: capability.source,
@@ -375,6 +377,11 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
         fields: [{ path: 'llm.apiKey', message: 'apiKey 与 clearKey 互斥' }],
       });
     }
+    const target: LlmConfig = { baseUrl, api: 'chat-completions', model, apiKeyEnv, reasoningEffort: effort };
+    const targetStore = deps.secretFor?.(target) ?? secret;
+    if (isOpenCodeGo(baseUrl) && model.startsWith('opencode-go/')) {
+      throw new SettingsError('请直接填写模型 ID，去掉 opencode-go/ 前缀。', { code: 'EINVALID' });
+    }
     let pendingKey: string | undefined;
     if (input.apiKey !== undefined) {
       const trimmed = input.apiKey.trim();
@@ -384,13 +391,17 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
           fields: [{ path: 'llm.apiKey', message: 'llm.apiKey 不能为空字符串' }],
         });
       }
-      if (!secret.available()) throw secretUnavailable();
+      if (!targetStore.available()) throw secretUnavailable();
       pendingKey = trimmed;
     }
 
+    if (targetStore !== secret && !input.clearKey && !pendingKey && !targetStore.has()
+      && (!process.env[apiKeyEnv]?.trim() || (currentLlm().apiKeyEnv === apiKeyEnv && keys.source(currentLlm()) === 'dpapi'))) {
+      throw new SettingsError('请填写目标服务的密钥。测试连接后需重新输入才能保存。', { code: 'EINVALID' });
+    }
     const patch: SettingsPatch = {
       sections: {
-        llm: { baseUrl, api: 'chat-completions', model, apiKeyEnv, reasoningEffort: effort },
+        llm: target,
         ...(input.answer === undefined ? {} : { answer: input.answer }),
       },
       ...(input.expectedDigest === undefined ? {} : { expectedDigest: input.expectedDigest }),
@@ -399,11 +410,20 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
     // per-call 意图：事务内部求值 previousLlm（并发 save 不会读到陈旧配置）。
     const transaction = companion.begin({
       intent: { key: pendingKey, clear: input.clearKey === true },
+      targetStore,
       apiKeyEnv,
       previousLlm: () => settings.config().llm,
     });
     const hooks: ApplySettingsHooks = {
-      beforeBuild: (next) => transaction.beforeBuild(next),
+      beforeBuild: (next) => {
+        const old = currentLlm();
+        if (!pendingKey && !input.clearKey && old.baseUrl.replace(/\/+$/, '') !== baseUrl.replace(/\/+$/, '')
+            && (targetStore === secret || (deps.secretFor?.(old) ?? secret) === targetStore) && (targetStore.has()
+              || (old.apiKeyEnv === apiKeyEnv && keys.source(old) === 'env'))) {
+          throw new SettingsError('更换回答服务地址时请重新填写密钥，防止旧密钥发往其他服务。', { code: 'EINVALID' });
+        }
+        return transaction.beforeBuild(next);
+      },
       beforePersist: (next) => transaction.beforePersist(next),
       afterRollback: (next, cause) => transaction.afterRollback(next, cause),
     };
@@ -411,6 +431,7 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
       reason: 'llm', hooks, refreshRuntime: pendingKey !== undefined || input.clearKey === true,
     });
 
+    if (!result.noop) lastTest = undefined;
     const nextLlm = settings.config().llm ?? DEFAULT_LLM();
     log(
       `[settings] llm saved model=${nextLlm.model} effort=${nextLlm.reasoningEffort ?? 'auto'}`
@@ -446,20 +467,36 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
     },
     async test(overrides = {}): Promise<LlmTestResult> {
       const llm = currentLlm();
-      const baseUrl = overrides.baseUrl ?? llm.baseUrl;
-      const model = overrides.model ?? llm.model;
-      const apiKeyEnv = overrides.apiKeyEnv ?? llm.apiKeyEnv;
+      const baseUrl = requireText(overrides.baseUrl ?? llm.baseUrl, 'llm.baseUrl');
+      const model = requireText(overrides.model ?? llm.model, 'llm.model');
+      const apiKeyEnv = requireText(overrides.apiKeyEnv ?? llm.apiKeyEnv, 'llm.apiKeyEnv');
+      if (apiKeyEnv === 'STRATA_API_KEY' && !['127.0.0.1', '[::1]'].includes(URL.parse(baseUrl)?.hostname ?? '')) {
+        throw new SettingsError('Strata 预设请使用本机回环地址。', { code: 'EINVALID' });
+      }
+      if (isOpenCodeGo(baseUrl) && model.startsWith('opencode-go/')) {
+        throw new SettingsError('请直接填写模型 ID，去掉 opencode-go/ 前缀。', { code: 'EINVALID' });
+      }
       const effort = overrides.reasoningEffort ?? llm.reasoningEffort ?? 'auto';
       // 先校验档位（非法 → EINVALID，不发请求）。
       resolveEffort(model, effort);
       const overrideKey = overrides.apiKey?.trim();
-      const apiKey = overrideKey !== undefined && overrideKey !== ''
-        ? overrideKey
-        : await keys.current(llm);
-      const result = await tester(
+      const target = { ...llm, baseUrl, apiKeyEnv };
+      const same = llm.baseUrl.replace(/\/+$/, '') === baseUrl.replace(/\/+$/, '');
+      // 测试草稿只读取已绑定的密钥。换站不能回退到当前注入的环境变量。
+      const other = deps.secretFor?.(target);
+      const go = isOpenCodeGo(baseUrl);
+      const apiKey = overrideKey || (same && apiKeyEnv === llm.apiKeyEnv ? await keys.current(llm)
+        : other && other !== secret && other !== (deps.secretFor?.(llm) ?? secret) && other.has() ? await other.get()
+        : go && apiKeyEnv === 'OPENCODE_API_KEY' && llm.apiKeyEnv !== apiKeyEnv ? process.env.OPENCODE_API_KEY
+        : undefined);
+      let result = await tester(
         { baseUrl, model, apiKeyEnv, reasoningEffort: effort },
-        { ...(apiKey === undefined ? {} : { apiKey }) },
+        { env: {}, ...(apiKey === undefined ? {} : { apiKey }) },
       );
+      // 匿名跨站测试不接受上游回显的任意正文。
+      if (!same && !apiKey && !result.ok && !go) {
+        result = { ...result, detail: '匿名测试失败，已隐藏上游响应（***）。请检查地址和密钥。' };
+      }
       lastTest = {
         ok: result.ok,
         at: now().toISOString(),

@@ -8,6 +8,7 @@ import type { FileOps, TimerApi } from './settings/types.js';
 import type {
   AnswerConfig,
   AppConfig,
+  EmbeddingConfig,
   FederationConfig,
   GatewayConfig,
   KbSourceConfig,
@@ -581,6 +582,9 @@ function validateLlmSection(llm: LlmConfig): LlmConfig {
   }
   const model = requireExactString(llm.model, 'llm.model');
   const apiKeyEnv = requireExactString(llm.apiKeyEnv, 'llm.apiKeyEnv');
+  if (apiKeyEnv === 'STRATA_API_KEY' && !['127.0.0.1', '[::1]'].includes(URL.parse(baseUrl)?.hostname ?? '')) {
+    throw new ConfigValidationError('Strata 预设请使用本机回环地址。', 'llm.baseUrl');
+  }
   const effort = llm.reasoningEffort ?? 'auto';
   if (!(REASONING_EFFORTS as readonly string[]).includes(effort)) {
     throw new ConfigValidationError(
@@ -720,7 +724,7 @@ function validateAnswerSection(answer: AnswerConfig): AnswerConfig {
 }
 
 /** 已知配置段必须是对象：`gateway: 5` 这类值不得被 spread 静默丢弃后“写入成功”。 */
-const SECTION_KEYS = ['openviking', 'server', 'gateway', 'llm', 'answer'] as const;
+const SECTION_KEYS = ['openviking', 'server', 'gateway', 'llm', 'answer', 'embedding'] as const;
 
 function assertSectionObjects(input: Record<string, unknown>): void {
   for (const key of SECTION_KEYS) {
@@ -738,6 +742,31 @@ function assertSectionObjects(input: Record<string, unknown>): void {
   }
 }
 
+export const DEFAULT_EMBEDDING: Readonly<EmbeddingConfig> = Object.freeze({
+  provider: 'ollama', baseUrl: 'http://127.0.0.1:11434', model: 'bge-m3',
+  dimensions: 1024, mode: 'hybrid', revision: 0,
+});
+
+export function validateEmbedding(input: Partial<EmbeddingConfig>): EmbeddingConfig {
+  const { provider, baseUrl, model, dimensions, mode, revision } = { ...DEFAULT_EMBEDDING, ...input };
+  if (provider !== 'ollama' && provider !== 'openai') {
+    throw new ConfigValidationError('请选择 Ollama 或 OpenAI 兼容接口。', 'embedding.provider');
+  }
+  // 正文只发到本机。限制为回环 IP，禁止重定向、URL 凭据和查询参数。
+  const url = URL.parse(requireExactString(baseUrl, 'embedding.baseUrl'));
+  if (!url || !['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', '[::1]'].includes(url.hostname)
+    || url.username || url.password || /[?#]/.test(baseUrl)) {
+    throw new ConfigValidationError('请使用本机 127.0.0.1 或 [::1] 的服务地址，不含凭据、参数或片段。', 'embedding.baseUrl');
+  }
+  requireExactString(model, 'embedding.model');
+  if (!Number.isInteger(dimensions) || dimensions < 1 || dimensions > 16384) {
+    throw new ConfigValidationError('向量维度应为 1 至 16384 的整数。', 'embedding.dimensions');
+  }
+  if (mode !== 'hybrid' && mode !== 'fulltext') throw new ConfigValidationError('检索方式无效。', 'embedding.mode');
+  if (!Number.isSafeInteger(revision) || revision < 0) throw new ConfigValidationError('索引版本无效。', 'embedding.revision');
+  return { provider, baseUrl: url.href.replace(/\/+$/, ''), model, dimensions, mode, revision };
+}
+
 function mergeConfig(input: Partial<AppConfig>): AppConfig {
   const base = defaultConfig();
   const baseAnswer = base.answer ?? DEFAULT_ANSWER;
@@ -753,6 +782,7 @@ function mergeConfig(input: Partial<AppConfig>): AppConfig {
     openviking: validateOpenvikingSection({ ...base.openviking, ...(input.openviking ?? {}) }),
     server: validateServerSection({ ...base.server, ...(input.server ?? {}) }),
     gateway: validateGatewaySection({ ...base.gateway, ...(input.gateway ?? {}) }),
+    ...(input.embedding && { embedding: validateEmbedding(input.embedding) }),
     llm: validateLlmSection({ ...(base.llm ?? DEFAULT_LLM), ...(input.llm ?? {}) }),
     answer: validateAnswerSection(mergedAnswer),
     // sources/defaultProject 缺省不落盘：保持旧配置语义（由 openviking 派生）；

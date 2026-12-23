@@ -10,12 +10,13 @@ async function syncConfigSave(result) {
   if (result.backupPath) await reloadBackups();
 }
 
-function acceptConfigViews(overview, llm, sources) {
+function acceptConfigViews(overview, llm, sources, embedding) {
   // 同一轮加载只接受一致的配置摘要，避免用 A 页的版本覆盖 B 页的修改。
   const views = [
     ['服务状态', overview, 'overview'],
     ['回答模型', llm, 'llm'],
     ['知识源', sources, 'sources'],
+    ...(embedding ? [['向量模型', embedding, 'embedding']] : []),
   ];
   const failures = [];
   const digests = new Set();

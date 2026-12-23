@@ -9,10 +9,12 @@
  * `close()` 幂等、不抛，顺序（F-1/I-7）：HTTP（停止接收新请求并等在途请求）→ settings（拒绝新事务 +
  * 等待队列中/在途事务结束）→ answer/DSH → IndexStore → memoryTools → 锁 → 撤销 env 里的密钥注入。
  */
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import type { Server } from 'node:http';
 import path from 'node:path';
-import { dataDir, defaultConfig, loadConfig } from '../config.js';
+import { createEmbeddingSettings } from '../settings/embedding.js';
+import { DEFAULT_EMBEDDING, dataDir, defaultConfig, loadConfig } from '../config.js';
 import { MARKDOWN_URL } from '../kb/markdown.js';
 import type { FederationTool } from '../federation.js';
 import { Projects } from '../integration/agents.js';
@@ -25,6 +27,7 @@ import {
   createLlmSettings,
   type LlmSettings,
 } from '../settings/llm.js';
+import { isOpenCodeGo } from '../settings/llm-test.js';
 import { createLlmKeyManager } from '../settings/llm-key.js';
 import { ensureRuntimeProfile, type EnsureProfileResult } from '../settings/llm-profile.js';
 import { createDpapiSecretStore, type SecretStore } from '../settings/llm-secret-store.js';
@@ -43,7 +46,7 @@ import { createDiagnostics } from './diagnostics.js';
 import type { DiagnosticsFs } from './diagnostics.js';
 import { createLogBuffer, teeLog } from './log-buffer.js';
 import type { LogBuffer } from './log-buffer.js';
-import type { AppConfig, GatewayRunner } from '../types.js';
+import type { AppConfig, GatewayRunner, LlmConfig } from '../types.js';
 import { createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '../workspace/runtime.js';
 import { createWorkspacesSettings, type WorkspacesSettings } from '../workspace/settings.js';
 import {
@@ -90,6 +93,7 @@ export interface StartServiceOptions {
   lockFile?: string | null;
   /** 密钥存储注入：缺省 `createDpapiSecretStore({dataDir})`；非 Windows 测试用 `createMemorySecretStore()`。 */
   secretStore?: SecretStore;
+  presetStore?: (slot: string) => SecretStore;
   /** 测试注入：缺省 resolveGatewayScope + buildGateway。 */
   createGateway?: (input: AssembleInput) => GatewayRunner;
   /** 测试注入：缺省 buildAnswerService；显式返回 undefined = answer 关闭。 */
@@ -340,6 +344,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   let documents: WorkspaceRuntime['knowledge'] | undefined;
   let slot: HotApplyComponents<ServiceHandles> | undefined;
   let settings: SettingsService<ServiceHandles> | undefined;
+  let embeddingSettings: ReturnType<typeof createEmbeddingSettings> | undefined;
   let llmSettings: LlmSettings | undefined;
   let sourcesSettings: SourcesSettings | undefined;
   let openvikingMemory: OpenVikingMemory | undefined;
@@ -378,6 +383,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       safeError(`关闭配置服务失败: ${messageOf(err)}`);
     }
     // 2) answer / DSH（槽里"当前那件"）：漏这步会残留 fiber/定时器，进程不退出。
+    embeddingSettings?.close();
     const handles = slot?.current();
     try {
       await (handles?.answer ?? handles?.workspaceOnly)?.dispose?.();
@@ -418,7 +424,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
 
   try {
     // 懒打开句柄：启动时**不建库**（无库仍打印「索引: 未构建」）；重建时才 ensure()。
-    index = createIndexHandle(dir);
+    index = createIndexHandle(dir, () => (settings?.config() ?? config).embedding ?? DEFAULT_EMBEDDING);
 
     // R-48：`index.db` 存在但不可读（非 SQLite 文件 / 损坏页）时 `index.current()` 会同步抛
     // （`new IndexStore()` → `ERR_SQLITE_ERROR: file is not a database`）。这里统一兜底成「无索引」：
@@ -468,7 +474,20 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
 
     // 密钥：DPAPI 优先注入 env（`buildAnswerService` 仍按 apiKeyEnv 读 env，唯一读取点不变）。
     const secret = options.secretStore ?? createDpapiSecretStore({ dataDir: dir, log: info });
-    const keys = createLlmKeyManager({ secret, log: info });
+    // 保留原服务的 llm.bin。预设各用独立 DPAPI 文件，Strata 的端口变化也不能沿用密钥。
+    const stores = new Map<string, SecretStore>();
+    const secretFor = (llm: LlmConfig) => {
+      const base = llm.baseUrl.replace(/\/+$/, '');
+      const slot = isOpenCodeGo(base) ? 'opencode-go'
+        : llm.apiKeyEnv === 'STRATA_API_KEY' ? 'strata-' + createHash('sha256').update(base).digest('hex').slice(0, 24)
+        : undefined;
+      if (!slot) return secret;
+      if (!stores.has(slot)) stores.set(slot, options.presetStore?.(slot) ?? createDpapiSecretStore({
+        dataDir: dir, file: path.join(dir, 'secrets', slot + '.bin'), log: info,
+      }));
+      return stores.get(slot)!;
+    };
+    const keys = createLlmKeyManager({ secret, secretFor, log: info });
     clearInjectedKey = () => keys.clear();
     const keySource = await keys.sync(config.llm);
 
@@ -512,15 +531,19 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       configPath,
       dataDir: dir,
       initialConfig: config,
+      onPublished: next => embeddingSettings?.publish(next),
       components,
       build: (next) => assembleComponents(next, deps),
       dispose: (previous) => disposeHandles(previous),
       log: info,
       error,
     });
+    embeddingSettings = createEmbeddingSettings(settings, workspaceRuntime.knowledge, readIndexStore, safeError);
+    embeddingSettings.publish(config);
     llmSettings = createLlmSettings({
       settings,
       secret,
+      secretFor,
       keys,
       companion,
       log: info,
@@ -537,6 +560,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       settings,
       index,
       sectionsActive: () => components.current().sectionsBound,
+      retryVectors: () => embeddingSettings?.retryVectors(),
       refreshRuntime: async () => {
         await settings!.apply({ sections: {} }, { reason: 'index-ready', refreshRuntime: true });
       },
@@ -557,6 +581,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     const consoleDeps: HttpConsoleDeps = {
       settings,
       llm: llmSettings,
+      embedding: embeddingSettings,
       sources: sourcesSettings,
       workspaces: workspaceSettings,
       documents: workspaceRuntime.knowledge,

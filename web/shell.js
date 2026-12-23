@@ -4,7 +4,7 @@ import { refreshSearchWorkspaces } from './search.js';
 import { byId, el, clear, syncModalOpenClass } from './ui.js';
 import { loadWorkspaces } from './workspaces.js';
 
-var SETTINGS_TABS = ['llm', 'logs', 'backups'];
+var SETTINGS_TABS = ['llm', 'embedding', 'retrieval', 'logs', 'backups'];
 const EDITORS = ['sources', 'workspaces', 'index', 'mcp'];
 /** 主区的功能视图（左侧服务导航里的页内入口）。 */
 var APP_VIEWS = ['overview', 'search', 'sessions'];
@@ -15,6 +15,8 @@ var COMMANDS = [
   { label: '会话', hint: '会话记录', run: function () { goAppView('sessions'); } },
   { label: '服务状态', hint: '配置校验 · 连通性 · 索引', run: openStatusDialog },
   { label: '回答模型', hint: '设置 · LLM / 密钥', run: () => openSettingsDialog('llm') },
+  { label: '向量模型', hint: '设置 · Ollama / Embeddings', run: () => openSettingsDialog('embedding') },
+  { label: '检索策略', hint: '设置 · 混合 / 仅全文', run: () => openSettingsDialog('retrieval') },
   { label: '知识源', hint: '概览 · 本地 Markdown / OpenViking', run: () => openEditor('sources') },
   { label: '工作区映射', hint: '概览 · 知识源映射', run: () => openEditor('workspaces') },
   { label: '索引管理', hint: '概览 · 全局索引重建 / 历史', run: () => openEditor('index') },

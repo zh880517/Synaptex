@@ -53,7 +53,7 @@ function makeConfig(overrides: Partial<NonNullable<AppConfig['llm']>> = {}): App
     apiKeyEnv: KEY_ENV,
     api: 'chat-completions' as const,
   };
-  return { ...base, llm: { ...llm, apiKeyEnv: KEY_ENV, ...overrides } };
+  return { ...base, llm: { ...llm, baseUrl: 'https://llm.example.com/v1', apiKeyEnv: KEY_ENV, ...overrides } };
 }
 
 /** 启动服务：dataDir 一律 makeTempDir；gateway/answer 用记录型替身。 */
@@ -348,7 +348,7 @@ describe('热应用：重启保留与密钥安全', () => {
     try {
       const first = await startForTest({ dataDir: dir });
       await first.service.llm.save({
-        baseUrl: 'https://llm.example.com/v2',
+        baseUrl: 'https://llm.example.com/v2', apiKey: CANARY,
         model: 'deepseek-pro',
         reasoningEffort: 'medium',
         apiKeyEnv: KEY_ENV,

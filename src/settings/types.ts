@@ -25,6 +25,7 @@ import type {
  */
 export const SETTINGS_SECTIONS = [
   'llm',
+  'embedding',
   'answer',
   'gateway',
   'openviking',
@@ -74,6 +75,7 @@ export interface SettingsSnapshot extends ConfigDocument {
 export interface SettingsPatch {
   readonly sections: Partial<{
     llm: Partial<LlmConfig>;
+    embedding: AppConfig['embedding'];
     answer: Partial<Omit<AnswerConfig, 'budget'>> & { budget?: Partial<AnswerConfig['budget']> };
     gateway: Partial<GatewayConfig>;
     openviking: Partial<AppConfig['openviking']>;

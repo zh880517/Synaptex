@@ -5,6 +5,7 @@ const state = {
   defaultProject: '',
   mode: 'single',
   llm: null,
+  embedding: null,
   sources: null,
   workspaces: null,
   workspacesDigest: '',

@@ -18,7 +18,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 1. 从服务台侧栏点「+」，选择可信的工作区根目录。不同分支分别登记各自的检出目录。
 2. 在概览的「本地工作区知识库」选择文档文件夹并启用。可用「添加来源」同时收录外部成稿目录。已有配置时确认外部授权即可，工作区会自动同步。
 3. 打开「检索」，确认工作区名称，搜索后点击章节标题查看整篇文档。仅查文档可到此为止。
-4. 需要 Agent 提问时，在概览中为相应客户端「一键接入」，重新打开客户端，调用 `synaptex_answer` 提问。按批发布的工作区需要配置回答模型。需要查证项目代码时再启用 CodeGraph。
+4. 需要 Agent 提问时，在概览中为相应客户端「一键接入」，重新打开客户端，调用 `synaptex_answer` 提问。按批发布的工作区需要配置[回答模型](docs/knowledge/answers.md)，可选 OpenCode Go 或本机 Strata 等服务。[向量模型和检索策略](docs/knowledge/retrieval.md)在设置中独立配置，默认使用本机 Ollama 的 `bge-m3`。需要查证项目代码时再启用 CodeGraph。
 
 已有共享资料库可在「概览 → 全局知识源 → 配置来源」配置本地目录或 OpenViking，保存后在「索引管理」重建索引。独立[检索页](http://127.0.0.1:4318/)使用全局库。
 

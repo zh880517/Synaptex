@@ -16,6 +16,12 @@ async function backends() {
     content: '## Shared\nAlpha one\n## Shared\nBravo two',
   }] });
   const proxy = createServer(async (req, res) => {
+    if (req.url === '/v1/embeddings') {
+      const chunks = [];
+      for await (const part of req) chunks.push(part);
+      const { input } = JSON.parse(Buffer.concat(chunks));
+      return res.end(JSON.stringify({ data: input.map((_, index) => ({ index, embedding: [3, 4] })) }));
+    }
     if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'draft-model' }] }));
     if (req.url === '/bad/models') {
       res.statusCode = 401;
@@ -78,6 +84,47 @@ async function openOverviewPanel(page, id) {
   await page.locator('#' + id).waitFor();
   assert.equal(await page.getAttribute('#open-' + id, 'aria-expanded'), 'true');
   assert.equal(await page.isVisible('#settings-dialog'), false);
+}
+
+async function verifyModels({ page, base, url, writes }) {
+  await page.goto(url + '/settings#llm');
+  await ready(page);
+  const before = writes.length;
+  const model = await page.inputValue('#llm-model');
+  await page.fill('#llm-api-key', 'synthetic-only');
+  await page.selectOption('#llm-provider', 'go');
+  assert.equal(await page.inputValue('#llm-api-key'), '');
+  assert.equal(await page.inputValue('#llm-base-url'), 'https://opencode.ai/inference/go/openai/v1');
+  assert.equal(await page.inputValue('#llm-api-key-env'), 'OPENCODE_API_KEY');
+  await page.fill('#llm-model', 'kimi-k3');
+  await page.selectOption('#llm-provider', 'strata');
+  assert.equal(await page.inputValue('#llm-base-url'), 'http://127.0.0.1:8080/v1');
+  await page.selectOption('#llm-provider', 'custom');
+  assert.equal(await page.inputValue('#llm-model'), model);
+  assert.equal(writes.length, before);
+  await page.click('#tab-embedding');
+  await page.selectOption('#embedding-provider', 'openai');
+  await page.fill('#embedding-model', 'local-vector');
+  await page.fill('#embedding-url', base + '/v1');
+  await page.click('#embedding-test');
+  await ready(page);
+  assert.match(await page.textContent('#embedding-result'), /连接正常 · 2 维/);
+  await page.click('#tab-retrieval');
+  await page.check('input[value="fulltext"]');
+  await page.click('#retrieval-save');
+  await ready(page);
+  await page.click('#tab-embedding');
+  assert.equal(await page.inputValue('#embedding-model'), 'local-vector');
+  assert.match(await page.textContent('#embedding-current'), /bge-m3.*仅全文/);
+  await save(page, 'embedding');
+  await page.reload();
+  await ready(page);
+  assert.match(await page.textContent('#embedding-current'), /local-vector.*2 维.*仅全文/);
+  await page.click('#tab-retrieval');
+  await page.check('input[value="hybrid"]');
+  await page.click('#retrieval-save');
+  await ready(page);
+  assert.match(await page.textContent('#retrieval-current'), /混合检索/);
 }
 
 async function verifyForms({ page, peer, url, base }) {
@@ -204,7 +251,7 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
       assert.equal(new URL(page.url()).hash, '#search');
       await page.click('#settings-open');
       assert.equal(await page.inputValue('#llm-model'), 'theme-draft');
-      for (const tab of ['llm', 'backups', 'logs']) {
+      for (const tab of ['llm', 'embedding', 'retrieval', 'backups', 'logs']) {
         await page.click('#tab-' + tab);
         assert.equal(await page.isVisible('#' + tab), true);
         const fits = await page.locator('#settings-dialog').evaluate(dialog => {
@@ -214,6 +261,9 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
         });
         assert.ok(fits, name + '/' + width + '/' + tab);
         await checkPanel(page, name + '/' + width + '/' + tab);
+        if ((tab === 'embedding' || tab === 'retrieval') && (width === 1280 || width === 320)) {
+          await shot(page, name + '-' + width + '-' + tab);
+        }
         if (tab === 'llm' && (width === 1280 || width === 320)) await shot(page, name + '-' + width + '-model');
       }
       assert.equal(await peer.isVisible('text=Bravo two'), true);
@@ -658,7 +708,7 @@ export async function exercise({ context, output, packageDir, sandbox }) {
     const args = { page, peer, base, url, service, release, dataDir, shot, writes, context, sandbox };
     const passed = [];
     for (const scenario of [verifyForms, verifyRebuild, verifyThemes, verifySourceEditors, verifyWorkspaceAndLogs,
-      verifyStorageAndDirectLink, verifyWorkspaceDocuments, verifyProjectOverview]) {
+      verifyStorageAndDirectLink, verifyWorkspaceDocuments, verifyProjectOverview, verifyModels]) {
       await scenario(args);
       assert.deepEqual(errors, []);
       passed.push(scenario.name);

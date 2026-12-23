@@ -328,6 +328,8 @@
       <div class="syn-settings-layout">
         <nav id="settings-tabs" class="syn-tabs" role="tablist" aria-label="设置分区" aria-orientation="horizontal">
           <button type="button" class="syn-tab" id="tab-llm" role="tab" aria-selected="true" aria-controls="llm" data-tab="llm" tabindex="0">回答模型</button>
+          <button type="button" class="syn-tab" id="tab-embedding" role="tab" aria-selected="false" aria-controls="embedding" data-tab="embedding" tabindex="-1">向量模型</button>
+          <button type="button" class="syn-tab" id="tab-retrieval" role="tab" aria-selected="false" aria-controls="retrieval" data-tab="retrieval" tabindex="-1">检索策略</button>
           <button type="button" class="syn-tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">运行日志</button>
           <button type="button" class="syn-tab" id="tab-backups" role="tab" aria-selected="false" aria-controls="backups" data-tab="backups" tabindex="-1">配置与备份</button>
         </nav>
@@ -336,14 +338,26 @@
           <section id="llm" class="syn-panel" role="tabpanel" aria-labelledby="tab-llm" data-tabpanel="llm">
             <h2>模型连接</h2>
             <form id="llm-form" autocomplete="off">
-              <div class="syn-field">
-                <label for="llm-base-url">服务地址</label>
-                <input id="llm-base-url" data-field="llm.baseUrl" type="url" required placeholder="https://llm.example.com/v1" />
-                <p class="syn-hint">使用兼容 OpenAI Chat Completions 的接口。</p>
+              <div class="form-grid">
+                <div class="syn-field">
+                  <label for="llm-provider">服务商</label>
+                  <select id="llm-provider">
+                    <option value="custom">自定义 · OpenAI 兼容</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="go">OpenCode Go</option>
+                    <option value="strata">Strata · 本机</option>
+                  </select>
+                </div>
+                <div class="syn-field">
+                  <label for="llm-base-url">服务地址</label>
+                  <input id="llm-base-url" data-field="llm.baseUrl" type="url" required placeholder="https://llm.example.com/v1" />
+                </div>
               </div>
+              <p class="syn-hint" id="llm-provider-note">使用兼容 OpenAI Chat Completions 的接口。</p>
               <div class="form-grid">
                 <div class="syn-field">
                   <label for="llm-model">模型</label>
+                  <datalist id="go-models"><option value="kimi-k3"></option><option value="deepseek-v4.1-flash"></option><option value="deepseek-v4-pro"></option></datalist>
                   <input id="llm-model" data-field="llm.model" type="text" required placeholder="deepseek-flash" />
                 </div>
                 <div class="syn-field">
@@ -399,6 +413,59 @@
             </form>
           </section>
 
+          <section id="embedding" class="syn-panel" role="tabpanel" aria-labelledby="tab-embedding" data-tabpanel="embedding" hidden>
+            <h2>本地向量服务</h2>
+            <form id="embedding-form" autocomplete="off">
+              <div class="form-grid">
+                <div class="syn-field">
+                  <label for="embedding-provider">接口类型</label>
+                  <select id="embedding-provider" data-field="embedding.provider">
+                    <option value="ollama">Ollama</option>
+                    <option value="openai">OpenAI 兼容 · Embeddings</option>
+                  </select>
+                </div>
+                <div class="syn-field">
+                  <label for="embedding-model">模型名称</label>
+                  <input id="embedding-model" data-field="embedding.model" required placeholder="bge-m3" />
+                </div>
+              </div>
+              <div class="syn-field">
+                <label for="embedding-url">本机服务地址</label>
+                <input id="embedding-url" type="url" data-field="embedding.baseUrl" required />
+                <p class="syn-hint" id="embedding-endpoint"></p>
+              </div>
+              <div class="syn-actions">
+                <button type="button" id="embedding-test" class="syn-btn syn-btn-ghost">测试连接并检测维度</button>
+                <button type="submit" id="embedding-save" class="syn-btn">保存并应用</button>
+              </div>
+              <p class="syn-hint" id="embedding-result" role="status"></p>
+            </form>
+            <div class="vector-status">
+              <h2>已应用的向量索引
+                <button id="embedding-refresh" type="button" class="syn-btn syn-btn-small syn-btn-ghost">刷新状态</button>
+              </h2>
+              <p class="syn-hint" id="embedding-current"></p>
+              <div id="embedding-coverage"></div>
+              <p class="syn-hint">覆盖率按片段统计，包含共享库和活跃工作区。换模型会自动重建向量，未打开的工作区下次使用时更新。</p>
+              <button id="embedding-rebuild" type="button" class="syn-btn syn-btn-ghost syn-btn-small">重建已保存模型的向量</button>
+            </div>
+          </section>
+          <section id="retrieval" class="syn-panel" role="tabpanel" aria-labelledby="tab-retrieval" data-tabpanel="retrieval" hidden>
+            <h2>本地 Markdown 检索</h2>
+            <form id="retrieval-form">
+              <fieldset class="retrieval-options">
+                <legend class="syn-visually-hidden">检索方式</legend>
+                <label><input type="radio" name="retrieval-mode" value="hybrid" required />
+                  <span><strong>混合检索</strong><span class="syn-hint">结合关键词和语义相似度。向量服务离线或索引未补齐时自动使用全文检索，恢复后自动切回。</span></span>
+                </label>
+                <label><input type="radio" name="retrieval-mode" value="fulltext" />
+                  <span><strong>仅全文检索</strong><span class="syn-hint">只匹配关键词。暂停生成和查询向量，保留已生成的向量。</span></span>
+                </label>
+              </fieldset>
+              <p class="syn-hint" id="retrieval-current"></p>
+              <div class="syn-actions"><button type="submit" id="retrieval-save" class="syn-btn">保存检索策略</button></div>
+            </form>
+          </section>
           <section id="logs" class="syn-panel" role="tabpanel" aria-labelledby="tab-logs" data-tabpanel="logs" hidden>
             <h2>运行日志
               <button type="button" id="logs-refresh" class="syn-btn syn-btn-ghost syn-btn-small">刷新日志</button>
