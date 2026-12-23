@@ -105,12 +105,140 @@
           </div>
           <div id="document-sources"></div>
         </section>
-        <section class="syn-panel project-panel" id="project-mcp" hidden>
-          <div class="project-head"><h3>MCP 接入</h3><span class="syn-hint" id="agent-count"></span></div>
-          <div id="project-agents"></div>
-          <p class="syn-hint">只检查本项目的配置。接入后请重新打开客户端，按提示信任项目或批准连接。<span id="project-agents-hint" hidden><code>.agents</code> 需要客户端支持。</span></p>
+      </div>
+      <div class="syn-panel project-panel" id="shared-library">
+        <div class="project-row">
+          <svg aria-hidden="true"><use href="/icons.svg#library"/></svg>
+          <div><h3>全局知识源</h3>
+            <p class="syn-hint" id="source-summary" role="status">正在读取全局索引…</p>
+            <p class="syn-hint" id="source-scope">所有工作区共用此配置。</p>
+          </div>
+          <div class="editor-switch" role="group" aria-label="全局知识源管理">
+            <button type="button" id="open-sources" aria-controls="sources" aria-expanded="false">配置来源</button>
+            <button type="button" id="open-workspaces" aria-controls="workspaces" aria-expanded="false">工作区映射</button>
+            <button type="button" id="open-index" aria-controls="index" aria-expanded="false">索引管理</button>
+          </div>
+        </div>
+        <ul id="flash-knowledge" class="syn-flash" role="status" hidden></ul>
+        <section id="sources" class="overview-editor" aria-labelledby="open-sources" hidden>
+          <div class="source-mode">
+            <h3>来源配置</h3>
+            <label><input id="sources-mode-single" type="radio" name="sources-mode" value="single" /> 单源</label>
+            <label><input id="sources-mode-multi" type="radio" name="sources-mode" value="multi" /> 多源</label>
+          </div>
+          <p class="syn-hint">保存会替换服务的全局来源列表。修改来源或更新本地 Markdown 后，请到「索引管理」重建全局索引。</p>
+          <div id="sources-single" class="form-grid">
+            <div class="syn-field">
+              <label for="source-type">来源类型</label>
+              <select id="source-type">
+                <option value="remote">OpenViking</option>
+                <option value="markdown">本地 Markdown 目录</option>
+              </select>
+            </div>
+            <div class="syn-field" id="source-address">
+              <label for="source-base-url">服务地址</label>
+              <input id="source-base-url" data-field="openviking.baseUrl" type="url" placeholder="http://127.0.0.1:1933" />
+            </div>
+            <div class="syn-field">
+              <label for="source-kb-uri" id="source-root-label">知识库 URI</label>
+              <input id="source-kb-uri" data-field="openviking.kbUri" type="text" placeholder="viking://resources/mlbb/battle" />
+            </div>
+            <div class="syn-field source-project-field">
+              <label for="source-project">项目名</label>
+              <input id="source-project" data-field="openviking.project" type="text" placeholder="项目名称" />
+            </div>
+          </div>
+
+          <div id="sources-multi" hidden>
+            <div id="sources-rows"></div>
+            <p class="syn-actions">
+              <button type="button" id="sources-add" class="syn-btn syn-btn-ghost syn-btn-small">+ OpenViking</button>
+              <button type="button" id="sources-add-local" class="syn-btn syn-btn-ghost syn-btn-small">+ 本地 Markdown</button>
+            </p>
+            <div class="syn-field">
+              <label for="sources-default-project">默认项目</label>
+              <select id="sources-default-project" data-field="defaultProject"></select>
+              <p class="syn-hint">仅列出已启用的项目源。</p>
+            </div>
+          </div>
+          <div class="syn-actions">
+            <button type="button" id="sources-test" class="syn-btn syn-btn-ghost">测试连接</button>
+            <button type="button" id="sources-save" class="syn-btn">保存并应用</button>
+          </div>
+        </section>
+        <section id="index" class="overview-editor" aria-labelledby="open-index" hidden>
+          <div class="project-head">
+            <div><h3>全局索引</h3><p class="syn-hint">只重建已保存的全局知识源。工作区文档由各项目独立同步。</p></div>
+            <button type="button" id="sources-rebuild" class="syn-btn syn-btn-ghost syn-btn-small">重建索引</button>
+          </div>
+          <div class="syn-table-wrap"><table class="syn-table">
+            <thead><tr><th>来源</th><th>配置</th><th>索引</th><th>文档</th><th>章节</th><th id="source-actions" hidden>操作</th></tr></thead>
+            <tbody id="sources-index-rows"></tbody>
+          </table></div>
+          <ul id="sources-warnings" class="syn-flash" hidden></ul>
+          <p id="sources-result" class="syn-hint" role="status" hidden></p>
+          <h3>重建进度</h3>
+          <div id="rebuild-status" data-section="rebuild-status">
+            <dl id="rebuild-kv" hidden class="syn-kv"></dl>
+            <p id="rebuild-status-text" class="syn-hint">未在重建。</p>
+            <ul id="rebuild-status-errors" class="syn-flash" hidden></ul>
+          </div>
+
+          <h3>重建历史</h3>
+          <div id="rebuild-history" data-section="rebuild-history">
+            <p class="syn-hint">最多显示最近 20 条记录，服务保留最近 50 次记录。</p>
+            <ul id="rebuild-history-warnings" class="syn-flash" hidden></ul>
+            <div class="syn-table-wrap"><table class="syn-table">
+              <thead><tr><th>完成时间</th><th>耗时</th><th>结果</th><th>范围</th><th>文档（总计 / 索引 / 跳过 / 失败）</th><th>失败摘要</th></tr></thead>
+              <tbody id="rebuild-history-rows"></tbody>
+            </table></div>
+            <p id="rebuild-history-empty" class="syn-hint">暂无重建记录。</p>
+          </div>
+        </section>
+        <section id="workspaces" class="overview-editor" aria-labelledby="open-workspaces" hidden>
+          <h3>工作区映射</h3>
+          <p class="syn-hint">仅在工作区没有 <code>.synaptex/config.json</code> 时生效。项目 MCP 只查根路径完全匹配的知识源，不附加其他全局源。</p>
+          <table class="syn-table">
+            <thead><tr><th>路径</th><th>知识源</th><th>操作</th></tr></thead>
+            <tbody id="workspaces-rows"></tbody>
+          </table>
+          <div class="syn-actions">
+            <button type="button" id="workspaces-current" class="syn-btn syn-btn-ghost syn-btn-small" hidden>填入当前工作区</button>
+            <button type="button" id="workspaces-add" class="syn-btn syn-btn-ghost syn-btn-small">新增映射</button>
+          </div>
+          <div class="syn-actions">
+            <button type="button" id="workspaces-refresh" class="syn-btn syn-btn-ghost">刷新</button>
+            <button type="button" id="workspaces-save" class="syn-btn">保存工作区映射</button>
+          </div>
+
+          <p id="workspaces-error" class="syn-hint" role="alert" hidden></p>
+          <p class="syn-hint">映射单独保存在服务数据目录的 <code>workspaces.json</code>，不随配置导出或备份。</p>
         </section>
       </div>
+      <section class="syn-panel project-panel" id="project-mcp" hidden>
+        <div class="project-head">
+          <div><h3>MCP 接入</h3><span class="syn-hint" id="agent-count"></span></div>
+          <button type="button" id="open-mcp" class="syn-btn syn-btn-ghost syn-btn-small" aria-controls="mcp" aria-expanded="false">手动接入</button>
+        </div>
+        <div id="project-agents"></div>
+        <p class="syn-hint" id="client-hint">接入后请重新打开客户端，按提示信任项目或批准连接。<span id="project-agents-hint" hidden><code>.agents</code> 需要客户端支持。</span></p>
+        <section id="mcp" class="overview-editor" aria-labelledby="open-mcp" hidden>
+          <ul id="flash-mcp" class="syn-flash" role="status" hidden></ul>
+          <h3>当前工作区的接入地址</h3>
+          <p id="integration-project" class="syn-hint"></p>
+          <div class="endpoint-line"><code id="mcp-endpoint" class="syn-code"></code>
+            <button type="button" id="endpoint-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制地址</button>
+          </div>
+          <p class="syn-hint">仅限本机使用。地址已绑定工作区，调用 <code>synaptex_answer</code> 时只需传入问题 <code>query</code>。</p>
+          <h3>客户端配置</h3>
+          <pre id="mcp-snippet" class="syn-code-block"></pre>
+          <div class="project-head">
+            <h3>接入提示词</h3>
+            <button type="button" id="integration-manual-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制提示词</button>
+          </div>
+          <pre id="integration-manual-prompt" class="syn-code-block"></pre>
+        </section>
+      </section>
     </div>
 
     <div id="search" class="syn-view" data-app-view-panel="search" role="region" aria-labelledby="search-title" hidden>
@@ -173,13 +301,13 @@
           <h3>索引状态</h3>
           <div class="syn-table-wrap">
             <table class="syn-table">
-              <thead><tr><th>source</th><th>配置</th><th>索引</th><th>documents</th><th>sections</th></tr></thead>
+              <thead><tr><th>来源</th><th>配置</th><th>索引</th><th>文档</th><th>章节</th></tr></thead>
               <tbody id="status-index-rows"></tbody>
             </table>
           </div>
           <h3>告警</h3>
           <ul id="status-warnings" class="syn-flash" hidden></ul>
-          <p class="syn-hint">日志尾部、配置导出与备份见 <a href="#logs">日志 / 诊断</a>。</p>
+          <p class="syn-hint">查看 <a href="#logs">运行日志</a> 或 <a href="#backups">配置与备份</a>。</p>
         </section>
       </div>
     </dialog>
@@ -188,7 +316,7 @@
       <div class="syn-settings-dialog-head">
         <div>
           <h2 id="settings-dialog-title">设置</h2>
-          <p class="syn-hint">主题即时生效，服务配置需保存后应用。</p>
+          <p class="syn-hint">服务配置对所有工作区生效。</p>
         </div>
         <div class="syn-theme-switch" role="radiogroup" aria-label="页面主题">
           <label><input class="syn-visually-hidden" type="radio" name="syn-theme" value="light" /><span><svg aria-hidden="true"><use href="/icons.svg#sun"/></svg>Light</span></label>
@@ -198,329 +326,182 @@
       </div>
 
       <div class="syn-settings-layout">
-        <aside class="syn-sidebar" aria-label="设置分区">
-          <p class="syn-sidebar-title">设置分区</p>
-          <nav id="settings-tabs" class="syn-tabs" role="tablist" aria-label="设置分区" aria-orientation="vertical">
-            <button type="button" class="syn-tab" id="tab-llm" role="tab" aria-selected="true" aria-controls="llm" data-tab="llm" tabindex="0">LLM 设置</button>
-            <button type="button" class="syn-tab" id="tab-sources" role="tab" aria-selected="false" aria-controls="sources" data-tab="sources" tabindex="-1">知识源</button>
-            <button type="button" class="syn-tab" id="tab-workspaces" role="tab" aria-selected="false" aria-controls="workspaces" data-tab="workspaces" tabindex="-1">知识源映射</button>
-            <button type="button" class="syn-tab" id="tab-memory" role="tab" aria-selected="false" aria-controls="memory" data-tab="memory" tabindex="-1">记忆查询</button>
-            <button type="button" class="syn-tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">日志 / 诊断</button>
-            <button type="button" class="syn-tab" id="tab-mcp" role="tab" aria-selected="false" aria-controls="mcp" data-tab="mcp" tabindex="-1">MCP 接入</button>
-          </nav>
-        </aside>
-
+        <nav id="settings-tabs" class="syn-tabs" role="tablist" aria-label="设置分区" aria-orientation="horizontal">
+          <button type="button" class="syn-tab" id="tab-llm" role="tab" aria-selected="true" aria-controls="llm" data-tab="llm" tabindex="0">回答模型</button>
+          <button type="button" class="syn-tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">运行日志</button>
+          <button type="button" class="syn-tab" id="tab-backups" role="tab" aria-selected="false" aria-controls="backups" data-tab="backups" tabindex="-1">配置与备份</button>
+        </nav>
         <div class="syn-panels">
           <ul id="flash-dialog" class="syn-flash" hidden></ul>
-  <!-- 区块 2：LLM 设置 -->
-  <section id="llm" class="syn-panel" role="tabpanel" aria-labelledby="tab-llm" data-tabpanel="llm">
-    <h2>LLM 设置</h2>
-    <form id="llm-form" autocomplete="off">
-      <div class="syn-field">
-        <label for="llm-base-url">HTTP 接口（OpenAI 兼容端点）</label>
-        <input id="llm-base-url" data-field="llm.baseUrl" type="url" required placeholder="https://llm.example.com/v1" />
-        <p class="syn-hint">协议：<code>chat-completions</code>（Phase 1 固定）</p>
-      </div>
-      <div class="syn-field">
-        <label for="llm-model">模型</label>
-        <input id="llm-model" data-field="llm.model" type="text" required placeholder="deepseek-flash" />
-      </div>
-      <div class="syn-field">
-        <label for="llm-effort">默认思考强度</label>
-        <select id="llm-effort" data-field="llm.reasoningEffort"></select>
-        <p id="llm-effort-note" class="syn-hint" hidden>该模型未在内置目录中，可选档位为固定枚举（未被模型确认）。</p>
-      </div>
-      <div class="syn-field">
-        <label for="llm-api-key-env">密钥环境变量名</label>
-        <input id="llm-api-key-env" data-field="llm.apiKeyEnv" type="text" required placeholder="LITLLM_API_KEY" />
-      </div>
-      <div class="syn-field">
-        <label for="llm-api-key">API Key（留空表示不修改；永不回显）</label>
-        <input id="llm-api-key" data-field="llm.apiKey" type="password" autocomplete="new-password" placeholder="已配置；留空表示不修改" />
-        <p id="llm-key-state" class="syn-hint">密钥状态未知。</p>
-      </div>
-      <details class="syn-details">
-        <summary>答案参数（高级）</summary>
-        <div class="syn-field">
-          <label for="llm-answer-mode">答案模式</label>
-          <select id="llm-answer-mode" data-field="answer.mode">
-            <option value="auto">auto</option>
-            <option value="fast">fast</option>
-            <option value="deep">deep</option>
-          </select>
-        </div>
-        <div class="syn-field">
-          <label for="llm-answer-topk">candidateTopK</label>
-          <input id="llm-answer-topk" data-field="answer.candidateTopK" type="number" min="1" step="1" />
-        </div>
-        <div class="syn-field">
-          <label for="llm-answer-timeout">timeoutMs</label>
-          <input id="llm-answer-timeout" data-field="answer.timeoutMs" type="number" min="1" step="1" />
-        </div>
-        <div class="syn-field">
-          <label for="llm-answer-citation">citationCheck</label>
-          <select id="llm-answer-citation" data-field="answer.citationCheck">
-            <option value="off">off</option>
-            <option value="heuristic">heuristic</option>
-            <option value="strict">strict</option>
-          </select>
-        </div>
-        <p class="syn-hint">保存后立即热应用；高级项以外的答案参数不在本页暴露。</p>
-      </details>
-      <div class="syn-actions">
-        <button type="button" id="llm-test" class="syn-btn syn-btn-ghost">测试连接</button>
-        <button type="submit" id="llm-save" class="syn-btn">保存并应用</button>
-        <button type="button" id="llm-clear" class="syn-btn syn-btn-danger">清除密钥</button>
-      </div>
-      <p id="llm-last-test" class="syn-hint" hidden></p>
-    </form>
-  </section>
+          <section id="llm" class="syn-panel" role="tabpanel" aria-labelledby="tab-llm" data-tabpanel="llm">
+            <h2>模型连接</h2>
+            <form id="llm-form" autocomplete="off">
+              <div class="syn-field">
+                <label for="llm-base-url">服务地址</label>
+                <input id="llm-base-url" data-field="llm.baseUrl" type="url" required placeholder="https://llm.example.com/v1" />
+                <p class="syn-hint">使用兼容 OpenAI Chat Completions 的接口。</p>
+              </div>
+              <div class="form-grid">
+                <div class="syn-field">
+                  <label for="llm-model">模型</label>
+                  <input id="llm-model" data-field="llm.model" type="text" required placeholder="deepseek-flash" />
+                </div>
+                <div class="syn-field">
+                  <label for="llm-effort">默认思考强度</label>
+                  <select id="llm-effort" data-field="llm.reasoningEffort"></select>
+                  <p id="llm-effort-note" class="syn-hint" hidden>请确认模型支持所选强度。</p>
+                </div>
+              </div>
+              <div class="syn-field">
+                <label for="llm-api-key">API 密钥</label>
+                <input id="llm-api-key" data-field="llm.apiKey" type="password" autocomplete="new-password" placeholder="留空保留原密钥，测试后需重新输入" />
+                <p id="llm-key-state" class="syn-hint">密钥状态未知。</p>
+              </div>
+              <details class="syn-details">
+                <summary>高级设置</summary>
+                <div class="syn-field">
+                  <label for="llm-api-key-env">密钥环境变量名</label>
+                  <input id="llm-api-key-env" data-field="llm.apiKeyEnv" type="text" required placeholder="LITLLM_API_KEY" />
+                </div>
+                <div class="form-grid">
+                  <div class="syn-field">
+                    <label for="llm-answer-mode">答案模式</label>
+                    <select id="llm-answer-mode" data-field="answer.mode">
+                      <option value="auto">自动</option>
+                      <option value="fast">快速</option>
+                      <option value="deep">深度</option>
+                    </select>
+                  </div>
+                  <div class="syn-field">
+                    <label for="llm-answer-topk">候选章节数</label>
+                    <input id="llm-answer-topk" data-field="answer.candidateTopK" type="number" min="1" step="1" />
+                  </div>
+                  <div class="syn-field">
+                    <label for="llm-answer-timeout">超时时间（毫秒）</label>
+                    <input id="llm-answer-timeout" data-field="answer.timeoutMs" type="number" min="1" step="1" />
+                  </div>
+                  <div class="syn-field">
+                    <label for="llm-answer-citation">引用校验</label>
+                    <select id="llm-answer-citation" data-field="answer.citationCheck">
+                      <option value="off">关闭</option>
+                      <option value="heuristic">启发式</option>
+                      <option value="strict">严格</option>
+                    </select>
+                  </div>
+                </div>
+              </details>
+              <div class="syn-actions">
+                <button type="button" id="llm-test" class="syn-btn syn-btn-ghost">测试连接</button>
+                <button type="submit" id="llm-save" class="syn-btn">保存并应用</button>
+                <button type="button" id="llm-clear" class="syn-btn syn-btn-danger">清除密钥</button>
+              </div>
+              <p id="llm-last-test" class="syn-hint" hidden></p>
+            </form>
+          </section>
 
-  <!-- 区块 3：知识源 -->
-  <section id="sources" class="syn-panel" role="tabpanel" aria-labelledby="tab-sources" data-tabpanel="sources" hidden>
-    <h2>知识源</h2>
-    <p class="syn-hint">单源使用一个知识库，多源可同时接入本地目录和 OpenViking。切换模式后保存会替换原有源列表。</p>
-    <p class="syn-hint">本地 Markdown 请填写服务所在机器的绝对目录。保存或变更文件后点击「重建索引」以更新 .md 内容。语义检索使用本机 Ollama 的 bge-m3，不可用时使用全文检索。</p>
-    <p>
-      <span class="syn-inline"><input id="sources-mode-single" type="radio" name="sources-mode" value="single" /> <label for="sources-mode-single">单源</label></span>
-      <span class="syn-inline"><input id="sources-mode-multi" type="radio" name="sources-mode" value="multi" /> <label for="sources-mode-multi">多源</label></span>
-    </p>
+          <section id="logs" class="syn-panel" role="tabpanel" aria-labelledby="tab-logs" data-tabpanel="logs" hidden>
+            <h2>运行日志
+              <button type="button" id="logs-refresh" class="syn-btn syn-btn-ghost syn-btn-small">刷新日志</button>
+            </h2>
+            <p id="logs-source-hint" class="syn-hint">显示当前进程最近 500 条日志，最多 256 KB。重启后清空。info 和 error 表示写入通道。</p>
+            <p id="logs-meta" class="syn-hint">未加载。</p>
+            <ul id="logs-lines" class="syn-log-list"></ul>
+            <p id="logs-empty" class="syn-hint" hidden>暂无日志行。</p>
+            <p id="logs-error" class="syn-hint" hidden></p>
+            <ul id="logs-warnings" class="syn-flash" hidden></ul>
 
-    <div id="sources-single">
-      <div class="syn-field">
-        <label for="source-type">来源类型</label>
-        <select id="source-type">
-          <option value="remote">OpenViking</option>
-          <option value="markdown">本地 Markdown 目录</option>
-        </select>
-      </div>
-      <div class="syn-field" id="source-address">
-        <label for="source-base-url">服务地址（baseUrl）</label>
-        <input id="source-base-url" data-field="openviking.baseUrl" type="url" placeholder="http://127.0.0.1:1933" />
-      </div>
-      <div class="syn-field">
-        <label for="source-kb-uri" id="source-root-label">知识库 URI（kbUri）</label>
-        <input id="source-kb-uri" data-field="openviking.kbUri" type="text" placeholder="viking://resources/mlbb/battle" />
-      </div>
-      <div class="syn-field">
-        <label for="source-project">project</label>
-        <input id="source-project" data-field="openviking.project" type="text" placeholder="mltrunk" />
-      </div>
-    </div>
+            <details class="syn-details">
+              <summary>诊断路径与托盘日志</summary>
+              <dl id="logs-kv" class="syn-kv"></dl>
+              <p class="syn-hint">进程日志不含 HTTP 访问记录和部分直接写入 stderr 的诊断信息。</p>
+              <h3>托盘日志文件（只读尾部）</h3>
+              <table class="syn-table">
+                <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>操作</th></tr></thead>
+                <tbody id="logs-file-rows"></tbody>
+              </table>
+              <p id="logs-file-note" class="syn-hint">
+                只读最后 64KB / 最多 200 行；托盘每次重启会<strong>截断</strong>
+                <code>service.out.log</code> / <code>service.err.log</code>，所以重启后旧内容不可恢复。
+              </p>
+              <ul id="logs-file-tail" class="syn-log-tail"></ul>
+            </details>
+          </section>
 
-    <div id="sources-multi" hidden>
-      <h3>源列表</h3>
-      <table class="syn-table">
-        <thead><tr><th>id</th><th>类型与服务地址</th><th>知识库 URI 或目录</th><th>project</th><th>scope</th><th>启用</th><th>操作</th></tr></thead>
-        <tbody id="sources-rows"></tbody>
-      </table>
-      <p class="syn-actions">
-        <button type="button" id="sources-add" class="syn-btn syn-btn-ghost syn-btn-small">+ OpenViking</button>
-        <button type="button" id="sources-add-local" class="syn-btn syn-btn-ghost syn-btn-small">+ 本地 Markdown</button>
-      </p>
-      <div class="syn-field">
-        <label for="sources-default-project">defaultProject</label>
-        <select id="sources-default-project" data-field="defaultProject"></select>
-        <p class="syn-hint">只列出 enabled 且 scope=project 的 source。</p>
-      </div>
-    </div>
+          <section id="backups" class="syn-panel" role="tabpanel" aria-labelledby="tab-backups" data-tabpanel="backups" hidden>
+            <h2>配置导出</h2>
+            <p class="syn-hint">
+              下载脱敏后的服务配置。密钥、工具凭据和地址中的登录信息会被隐藏。工作区映射和插件配置单独保存。
+            </p>
+            <p>
+              <a id="logs-export" class="syn-btn syn-btn-ghost" href="/api/settings/export?what=config" download>下载 config.json</a>
+            </p>
 
-    <h3>索引状态</h3>
-    <table class="syn-table">
-      <thead><tr><th>source</th><th>配置</th><th>索引</th><th>documents</th><th>sections</th></tr></thead>
-      <tbody id="sources-index-rows"></tbody>
-    </table>
-    <h3>告警</h3>
-    <ul id="sources-warnings" class="syn-flash" hidden></ul>
-    <div class="syn-actions">
-      <button type="button" id="sources-test" class="syn-btn syn-btn-ghost">测试连接</button>
-      <button type="button" id="sources-save" class="syn-btn">保存并应用</button>
-      <button type="button" id="sources-rebuild" class="syn-btn syn-btn-ghost">重建索引</button>
-    </div>
-    <p class="syn-hint">重建索引为同步执行：首次可能需要 1–2 分钟，页面等待上限 180s。重复点击会得到“重建进行中”。</p>
-    <p id="sources-result" class="syn-hint" hidden></p>
+            <h3>配置备份</h3>
+            <p class="syn-hint">
+              最近 200 份备份保留原始配置，可能包含连接凭据。<strong>请勿外发。</strong>
+            </p>
+            <table class="syn-table">
+              <thead><tr><th>备份文件</th><th>完成时间</th><th>大小</th><th>下载</th></tr></thead>
+              <tbody id="logs-backup-rows"></tbody>
+            </table>
+            <p id="logs-backups-error" class="syn-hint" hidden></p>
+            <p id="logs-backups-empty" class="syn-hint" hidden>暂无备份。</p>
 
-    <h3>重建进度</h3>
-    <div id="rebuild-status" data-section="rebuild-status">
-      <dl id="rebuild-kv" class="syn-kv"></dl>
-      <p id="rebuild-status-text" class="syn-hint">未在重建。</p>
-      <ul id="rebuild-status-errors" class="syn-flash" hidden></ul>
-      <p class="syn-hint">重建为同步执行：本区块每秒轮询一次状态，本次 POST 返回后进入 succeeded / failed 即停止（在跑期间读到上一次的终态不会停）。历史记录保留最近 50 次。</p>
-    </div>
+            <details id="memory" class="syn-details" data-section="openviking-memory">
+              <summary>兼容设置 · OpenViking 记忆查询</summary>
+              <p class="syn-hint">仅影响 DSH 的 OpenViking 插件。工作区文档检索不依赖此插件。</p>
+              <button type="button" id="memory-refresh" class="syn-btn syn-btn-ghost syn-btn-small">重新检测</button>
+              <dl id="memory-kv" class="syn-kv"></dl>
+              <div id="memory-controls" hidden>
+                <p class="syn-hint">
+                  这里是 <code>ovcli.conf</code> 的<strong>文件层解析值</strong>（<code>plugin.dsh</code> &gt; <code>plugin</code> &gt; 插件默认）：
+                  DSH 进程环境变量优先级最高，工作区 <code>.openviking/config.json</code> 也可能覆盖 <code>autoRecall</code>。
+                </p>
+                <p class="syn-hint">
+                  关闭查询会移除 OpenViking 的 <strong>MCP 查询工具与随包 skills</strong>，并<strong>停止自动召回与注入</strong>
+                  （<code>autoRecall:false</code>、<code>noAutoInject:true</code>）；<strong>采集与写入不受影响</strong>
+                  （<code>enabled</code>/<code>autoCapture</code> 本页永不修改）。
+                  写入后需<strong>重启 DSH</strong> 才生效，本工具不会自动重启。
+                </p>
 
-    <h3>重建历史</h3>
-    <div id="rebuild-history" data-section="rebuild-history">
-      <p class="syn-hint">本表最多显示最近 20 条（服务端保留最近 50 次），完成时间按本地时区显示。</p>
-      <ul id="rebuild-history-warnings" class="syn-flash" hidden></ul>
-      <table class="syn-table">
-        <thead><tr><th>完成时间</th><th>耗时</th><th>结果</th><th>范围</th><th>文档（total / indexed / skipped / failed）</th><th>失败摘要</th></tr></thead>
-        <tbody id="rebuild-history-rows"></tbody>
-      </table>
-      <p id="rebuild-history-empty" class="syn-hint">暂无重建记录。</p>
-    </div>
-  </section>
+                <h3>查询选项</h3>
+                <table class="syn-table">
+                  <thead><tr><th>键</th><th>当前值</th><th>来源</th></tr></thead>
+                  <tbody id="memory-knobs"></tbody>
+                </table>
 
-  <!-- 区块 4：工作区 → 知识库组映射 -->
-  <section id="workspaces" class="syn-panel" role="tabpanel" aria-labelledby="tab-workspaces" data-tabpanel="workspaces" hidden>
-    <h2>工作区知识源映射</h2>
-    <p class="syn-hint">根目录有 <code>.synaptex/config.json</code> 时，首次传入该工作区就会建立独立索引并监听文档变化。此时知识库只使用配置选中的文档，下面的映射不生效。</p>
-    <p class="syn-hint">
-      把工作区项目根绝对路径映射到一个知识库组（source id）。项目 MCP 的 KB 范围仅限根目录完全匹配的组，不额外引入 global 源。
-    </p>
-    <table class="syn-table">
-      <thead><tr><th>路径</th><th>组</th><th>操作</th></tr></thead>
-      <tbody id="workspaces-rows"></tbody>
-    </table>
-    <p><button type="button" id="workspaces-add" class="syn-btn syn-btn-ghost syn-btn-small">新增映射</button></p>
-    <div class="syn-actions">
-      <button type="button" id="workspaces-refresh" class="syn-btn syn-btn-ghost">刷新</button>
-      <button type="button" id="workspaces-save" class="syn-btn">保存工作区映射</button>
-    </div>
-    <p id="workspaces-error" class="syn-hint" hidden></p>
-    <p class="syn-hint">不检测 CodeGraph；映射写入独立文件 <code>workspaces.json</code>（在数据目录），不写入 <code>config.json</code>，也不参与配置导出/备份。</p>
-  </section>
+                <h3>采集开关（只读）</h3>
+                <table class="syn-table">
+                  <thead><tr><th>键</th><th>当前值</th><th>来源</th></tr></thead>
+                  <tbody id="memory-readonly"></tbody>
+                </table>
 
-  <!-- 区块 5：记忆查询开关（OpenViking） -->
-  <section id="memory" class="syn-panel" role="tabpanel" aria-labelledby="tab-memory" data-tabpanel="memory" data-section="openviking-memory" hidden>
-    <h2>记忆查询开关（OpenViking）</h2>
-    <p class="syn-hint">
-      这里是 <code>ovcli.conf</code> 的<strong>文件层解析值</strong>（<code>plugin.dsh</code> &gt; <code>plugin</code> &gt; 插件默认）：
-      DSH 进程环境变量优先级最高，工作区 <code>.openviking/config.json</code> 也可能覆盖 <code>autoRecall</code>。
-    </p>
-    <p class="syn-hint">
-      关闭查询会移除 OpenViking 的 <strong>MCP 查询工具与随包 skills</strong>，并<strong>停止自动召回与注入</strong>
-      （<code>autoRecall:false</code>、<code>noAutoInject:true</code>）；<strong>采集与写入不受影响</strong>
-      （<code>enabled</code>/<code>autoCapture</code> 本页永不修改）。
-      写入后需<strong>重启 DSH</strong> 才生效，本工具不会自动重启。
-    </p>
+                <div class="syn-field">
+                  <p class="syn-hint">目标查询开关（写入 <code>plugin.dsh</code> 的四个键）：</p>
+                  <p>
+                    <span class="syn-inline"><input id="memory-query-on" type="radio" name="memory-query" value="on" /> <label for="memory-query-on">开（默认）</label></span>
+                    <span class="syn-inline"><input id="memory-query-off" type="radio" name="memory-query" value="off" /> <label for="memory-query-off">关</label></span>
+                  </p>
+                </div>
 
-    <dl id="memory-kv" class="syn-kv"></dl>
+                <div class="syn-actions">
+                  <button type="button" id="memory-apply" class="syn-btn">应用</button>
+                </div>
 
-    <h3>查询四键</h3>
-    <table class="syn-table">
-      <thead><tr><th>键</th><th>当前值</th><th>来源</th></tr></thead>
-      <tbody id="memory-knobs"></tbody>
-    </table>
-
-    <h3>采集开关（只读）</h3>
-    <table class="syn-table">
-      <thead><tr><th>键</th><th>当前值</th><th>来源</th></tr></thead>
-      <tbody id="memory-readonly"></tbody>
-    </table>
-
-    <div class="syn-field">
-      <p class="syn-hint">目标查询开关（写入 <code>plugin.dsh</code> 的四个键）：</p>
-      <p>
-        <span class="syn-inline"><input id="memory-query-on" type="radio" name="memory-query" value="on" /> <label for="memory-query-on">开（默认）</label></span>
-        <span class="syn-inline"><input id="memory-query-off" type="radio" name="memory-query" value="off" /> <label for="memory-query-off">关</label></span>
-      </p>
-    </div>
-
-    <div class="syn-actions">
-      <button type="button" id="memory-apply" class="syn-btn">应用</button>
-      <button type="button" id="memory-refresh" class="syn-btn syn-btn-ghost">刷新</button>
-    </div>
-
-    <h3>备份</h3>
-    <p class="syn-hint">恢复会把整份文件回到所选备份（含连接字段）；恢复前会先备份当前状态，恢复本身可再恢复。</p>
-    <p>
-      <select id="memory-backups"></select>
-      <button type="button" id="memory-restore" class="syn-btn syn-btn-danger">恢复所选备份</button>
-    </p>
-    <p id="memory-restart-hint" class="syn-hint" hidden>已写入：重启 DSH 后生效（本工具不会自动重启）。</p>
-    <ul id="memory-warnings" class="syn-flash" hidden></ul>
-    <p id="memory-error" class="syn-hint" hidden></p>
-  </section>
-
-  <!-- 区块 6：日志 / 诊断 -->
-  <section id="logs" class="syn-panel" role="tabpanel" aria-labelledby="tab-logs" data-tabpanel="logs" hidden>
-    <h2>日志 / 诊断
-      <button type="button" id="logs-refresh" class="syn-btn syn-btn-ghost syn-btn-small">刷新日志</button>
-    </h2>
-    <dl id="logs-kv" class="syn-kv"></dl>
-    <p id="logs-source-hint" class="syn-hint">
-      来源：<strong>进程内日志环形缓冲</strong>（最近 500 条 / 上限 256KB）。<strong>不含</strong> HTTP 访问日志与部分直接写
-      stderr 的诊断行；每行的 <code>level</code> 是<strong>写入通道</strong>（info / error），不是严重度。
-    </p>
-
-    <h3>缓冲尾部</h3>
-    <p id="logs-meta" class="syn-hint">未加载。</p>
-    <ul id="logs-lines" class="syn-log-list"></ul>
-    <p id="logs-empty" class="syn-hint" hidden>暂无日志行。</p>
-    <p id="logs-error" class="syn-hint" hidden></p>
-    <ul id="logs-warnings" class="syn-flash" hidden></ul>
-
-    <h3>托盘日志文件（只读尾部）</h3>
-    <table class="syn-table">
-      <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>操作</th></tr></thead>
-      <tbody id="logs-file-rows"></tbody>
-    </table>
-    <p id="logs-file-note" class="syn-hint">
-      只读最后 64KB / 最多 200 行；托盘每次重启会<strong>截断</strong>
-      <code>service.out.log</code> / <code>service.err.log</code>，所以重启后旧内容不可恢复。
-    </p>
-    <ul id="logs-file-tail" class="syn-log-tail"></ul>
-
-    <h3>配置导出</h3>
-    <p class="syn-hint">
-      导出<strong>已脱敏</strong>的 <code>config.json</code>：<code>llm.apiKey</code>、
-      <code>memoryTools[].headers/env</code>、URL 里的 userinfo 都会打码；只读、不落盘。
-    </p>
-    <p>
-      <a id="logs-export" class="syn-btn syn-btn-ghost" href="/api/settings/export?what=config" download>下载 config.json</a>
-    </p>
-
-    <h3>配置备份</h3>
-    <p class="syn-hint">
-      下载内容是<strong>原样字节</strong>（可能含连接凭据），<strong>勿外发</strong>；仅列出本机
-      <code>config.json.bak-*</code>，最多 200 条。
-    </p>
-    <table class="syn-table">
-      <thead><tr><th>备份文件</th><th>完成时间</th><th>大小</th><th>下载</th></tr></thead>
-      <tbody id="logs-backup-rows"></tbody>
-    </table>
-    <p id="logs-backups-error" class="syn-hint" hidden></p>
-    <p id="logs-backups-empty" class="syn-hint" hidden>暂无备份。</p>
-  </section>
-
-  <!-- 区块 7：MCP 接入 -->
-  <section id="mcp" class="syn-panel" role="tabpanel" aria-labelledby="tab-mcp" data-tabpanel="mcp" hidden>
-    <h2 id="mcp-title">MCP 接入</h2>
-    <p class="syn-hint" id="integration-project">请先在概览选择工作区。</p>
-    <dl class="syn-kv">
-      <dt>端点</dt><dd><code id="mcp-endpoint">请选择工作区</code></dd>
-      <dt>传输</dt><dd><code>streamable-http</code></dd>
-      <dt>Server name</dt><dd><code>synaptex</code></dd>
-    </dl>
-
-    <div class="syn-integration">
-      <div class="syn-integration-head">
-        <h3>接入 Agent 工具</h3>
-        <button type="button" id="integration-refresh" class="syn-btn syn-btn-ghost syn-btn-small">重新检测</button>
-      </div>
-      <p class="syn-hint">可在工作区概览一键接入，或在此复制当前项目的配置。</p>
-
-      <h3>手动接入</h3>
-      <pre id="integration-manual-prompt" class="syn-code-block">请先选择工作区</pre>
-      <p><button type="button" id="integration-manual-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制接入提示词</button></p>
-
-      <h3 id="integration-config-title" hidden>项目配置</h3>
-      <p id="integration-status" class="syn-hint">尚未选择工作区</p>
-      <div id="integration-agents" class="syn-integration-agents"></div>
-    </div>
-
-    <h3>工具</h3>
-    <table class="syn-table">
-      <thead><tr><th>工具</th><th>用途</th></tr></thead>
-      <tbody>
-        <tr><td><code>synaptex_answer</code></td><td>接入地址已绑定 <code>workspace</code>，传入问题 <code>query</code>，可用 <code>source</code> 指定来源 ID。按批发布的工作区由 DSH 生成答案。</td></tr>
-      </tbody>
-    </table>
-
-    <h3>客户端配置</h3>
-    <pre id="mcp-snippet" class="syn-code-block">请选择工作区</pre>
-    <p class="syn-hint">只接受 POST；无状态、无 session；只监听回环地址，无鉴权，不要暴露到公网。</p>
-  </section>
+              </div>
+              <div id="memory-recovery" hidden>
+                <h3>插件配置备份</h3>
+                <p class="syn-hint">恢复会把整份文件回到所选备份（含连接字段）；恢复前会先备份当前状态，恢复本身可再恢复。</p>
+                <p>
+                  <select id="memory-backups"></select>
+                  <button type="button" id="memory-restore" class="syn-btn syn-btn-danger">恢复所选备份</button>
+                </p>
+              </div>
+              <p id="memory-restart-hint" class="syn-hint" hidden>已写入：重启 DSH 后生效（本工具不会自动重启）。</p>
+              <ul id="memory-warnings" class="syn-flash" hidden></ul>
+              <p id="memory-error" class="syn-hint" hidden></p>
+            </details>
+          </section>
         </div>
       </div>
     </dialog>

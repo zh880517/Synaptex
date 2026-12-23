@@ -2,11 +2,10 @@ import { refreshStatus } from './status.js';
 import { state } from './state.js';
 import { refreshSearchWorkspaces } from './search.js';
 import { byId, el, clear, syncModalOpenClass } from './ui.js';
-import { loadIntegration } from './integration.js';
 import { loadWorkspaces } from './workspaces.js';
 
-/** 管理页左侧分区（顺序与 HTML 的 6 个 panel 一致）。 */
-var SETTINGS_TABS = ['llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'];
+var SETTINGS_TABS = ['llm', 'logs', 'backups'];
+const EDITORS = ['sources', 'workspaces', 'index', 'mcp'];
 /** 主区的功能视图（左侧服务导航里的页内入口）。 */
 var APP_VIEWS = ['overview', 'search', 'sessions'];
 /** 顶部栏搜索（功能跳转）的条目。 */
@@ -15,12 +14,14 @@ var COMMANDS = [
   { label: '检索', hint: '快速检索', run: function () { goAppView('search'); } },
   { label: '会话', hint: '会话记录', run: function () { goAppView('sessions'); } },
   { label: '服务状态', hint: '配置校验 · 连通性 · 索引', run: openStatusDialog },
-  { label: 'LLM 设置', hint: '设置 · 模型 / 密钥', run: function () { openSettingsDialog('llm'); } },
-  { label: '知识源', hint: '设置 · 本地 Markdown / OpenViking', run: function () { openSettingsDialog('sources'); } },
-  { label: '知识源映射', hint: '设置 · 工作区映射', run: function () { openSettingsDialog('workspaces'); } },
-  { label: '记忆查询', hint: '设置 · 插件开关', run: function () { openSettingsDialog('memory'); } },
-  { label: '日志 / 诊断', hint: '设置 · 日志', run: function () { openSettingsDialog('logs'); } },
-  { label: 'MCP 接入', hint: '设置 · Agent 工具', run: function () { openSettingsDialog('mcp'); } },
+  { label: '回答模型', hint: '设置 · LLM / 密钥', run: () => openSettingsDialog('llm') },
+  { label: '知识源', hint: '概览 · 本地 Markdown / OpenViking', run: () => openEditor('sources') },
+  { label: '工作区映射', hint: '概览 · 知识源映射', run: () => openEditor('workspaces') },
+  { label: '索引管理', hint: '概览 · 全局索引重建 / 历史', run: () => openEditor('index') },
+  { label: '运行日志', hint: '设置 · 诊断', run: () => openSettingsDialog('logs') },
+  { label: '配置与备份', hint: '设置 · 导出 / 下载', run: () => openSettingsDialog('backups') },
+  { label: '记忆查询', hint: '兼容设置 · OpenViking', run: () => openSettingsDialog('backups', true) },
+  { label: 'MCP 接入', hint: '概览 · 客户端配置', run: () => openEditor('mcp') },
   { label: '打开完整检索页', hint: '/', run: function () { window.location.href = '/'; } }
 ];
 var commandMatches = [];
@@ -28,7 +29,7 @@ var commandActive = 0;
 
 /**
  * 管理页分区：hash → 分区名。支持直接命中 panel（#logs）以及 panel 内的锚点
- * （如 #logs-kv / #rebuild-status）；未知 hash 返回空串，保持当前分区。
+ * （如 #logs-kv / #memory）；未知 hash 返回空串，保持当前分区。
  */
 function settingsTabName(value) {
   var raw = String(value || '').replace(/^#/, '');
@@ -58,11 +59,7 @@ function activateSettingsTab(name, options) {
     }
     if (panel) panel.hidden = !selected;
   }
-  if (target === 'mcp' && state.integration === null) void loadIntegration();
-  // 首次直达 #workspaces 的数据由 refreshAll 负责，避免同时发起两轮读取。
-  if (state.initialized) {
-    if (target === 'workspaces' && state.workspaces === null) void loadWorkspaces();
-  }
+  byId('settings-dialog').querySelector('.syn-panels').scrollTop = 0;
   if (opts.updateHash === true) {
     var hash = '#' + target;
     if (window.location.hash !== hash && window.history
@@ -127,12 +124,18 @@ function openStatusDialog() {
   if (state.initialized) void refreshStatus();
 }
 
-function openSettingsDialog(tab) {
+function openSettingsDialog(tab, memory = false) {
   byId('status-dialog').close();
   const target = tab || document.querySelector('#settings-tabs [aria-selected="true"]')?.dataset.tab;
   activateSettingsTab(target, { updateHash: settingsTabName(window.location.hash) !== target });
   showDialog(byId('settings-dialog'), 'settings-open');
   revealSelectedTab();
+  if (memory) {
+    byId('memory').open = true;
+    window.history.replaceState(null, '', '#memory');
+    byId('memory').querySelector('summary').focus();
+    byId('memory').scrollIntoView({ block: 'start' });
+  }
 }
 
 // close 事件可能晚于另一个弹框打开。仅在锚点仍属于本弹框时恢复主视图。
@@ -142,7 +145,9 @@ function restoreAppHash(dialog) {
     : hash === '#settings' || settingsTabName(hash) !== '';
   if (!ownHash) return;
   const current = document.querySelector('.syn-app-nav-item[aria-current="true"]');
-  goAppView(current ? current.getAttribute('data-app-view') : 'overview');
+  const view = current?.dataset.appView || 'overview';
+  const editor = EDITORS.find(id => !byId(id).hidden);
+  window.history.replaceState(null, '', '#' + (view === 'overview' && editor ? editor : view));
 }
 
 function closeSettingsDialog(dialog) {
@@ -186,7 +191,37 @@ function showAppView(name) {
   }
 }
 
+function showEditor(target) {
+  for (const id of ['flash-knowledge', 'flash-mcp']) {
+    byId(id).hidden = true;
+    clear(byId(id));
+  }
+  for (const id of EDITORS) {
+    byId(id).hidden = target !== id;
+    byId('open-' + id).setAttribute('aria-expanded', String(target === id));
+  }
+  if (state.initialized && target === 'workspaces' && state.workspaces === null) void loadWorkspaces();
+}
+
+function openEditor(target, anchor = target) {
+  byId('settings-dialog').close();
+  byId('status-dialog').close();
+  closeCommand();
+  showAppView('overview');
+  showEditor(target);
+  window.history.replaceState(null, '', '#' + anchor);
+  const trigger = byId('open-' + target);
+  const focus = () => {
+    if (byId(target).hidden) return;
+    trigger.focus({ preventScroll: true });
+    const node = anchor === target ? trigger.closest('.project-panel') : byId(anchor);
+    node.scrollIntoView({ block: 'start' });
+  };
+  requestAnimationFrame(focus);
+}
+
 function goAppView(name) {
+  showEditor('');
   showAppView(name);
   closeCommand();
   if (window.history && typeof window.history.replaceState === 'function') {
@@ -204,13 +239,23 @@ function syncAppViewFromLocation() {
     openSettingsDialog();
     return;
   }
+  const node = byId(raw);
+  const editor = node?.closest('.overview-editor');
+  if (editor && EDITORS.includes(editor.id)) {
+    openEditor(editor.id, raw);
+    return;
+  }
   if (settingsTabName(window.location.hash) !== '') {
-    openSettingsDialog(settingsTabName(window.location.hash));
+    openSettingsDialog(settingsTabName(window.location.hash), !!node?.closest('#memory'));
+    const details = node?.closest('details');
+    if (details) details.open = true;
+    if (node && !node.matches('[data-tabpanel]')) node.scrollIntoView({ block: 'start' });
     return;
   }
   if (APP_VIEWS.indexOf(raw) >= 0) {
     byId('settings-dialog').close();
     byId('status-dialog').close();
+    showEditor('');
     showAppView(raw);
     return;
   }
@@ -235,6 +280,12 @@ function bindAppShell() {
       if (APP_VIEWS.indexOf(name) < 0) return;
       event.preventDefault();
       goAppView(name);
+    });
+  }
+  for (const id of EDITORS) {
+    byId('open-' + id).addEventListener('click', () => {
+      if (byId(id).hidden) openEditor(id);
+      else goAppView('overview');
     });
   }
   window.addEventListener('hashchange', syncAppViewFromLocation);

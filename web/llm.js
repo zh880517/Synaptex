@@ -33,7 +33,12 @@ function renderLlm() {
   if (select) {
     clear(select);
     var efforts = effortOptions(view);
-    for (var i = 0; i < efforts.length; i += 1) select.append(el('option', null, efforts[i]));
+    const labels = { auto: '自动', none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高' };
+    for (const effort of efforts) {
+      const option = el('option', null, labels[effort] || effort);
+      option.value = effort;
+      select.append(option);
+    }
     select.value = view.reasoningEffort || 'auto';
   }
   var note = byId('llm-effort-note');
@@ -42,6 +47,7 @@ function renderLlm() {
   setValue('llm-api-key', '');
   var keyState = byId('llm-key-state');
   if (keyState) keyState.textContent = '密钥：' + keyStateText(view.keyConfigured === true, view.keySource);
+  byId('llm-clear').hidden = view.keySource !== 'dpapi';
   var answer = view.answer || {};
   setValue('llm-answer-mode', answer.mode);
   setValue('llm-answer-topk', answer.candidateTopK);
@@ -131,17 +137,13 @@ async function onLlmTest() {
 async function onLlmSave(event) {
   if (event) event.preventDefault();
   clearFieldErrors();
-  if (!confirmAction('保存并立即应用 LLM 设置？')) return;
+  if (!confirmAction('保存并应用所有工作区的回答模型设置？')) return;
   await request(async function () {
     try {
       var result = await api('PUT', '/api/settings/llm', llmSaveBody());
       clearKeyInput();
       await syncConfigSave(result);
-      var changed = result && Array.isArray(result.changed) ? result.changed : [];
-      notice('ok', [
-        result && result.noop ? '设置未变化（noop）。' : 'LLM 设置已保存并热应用。',
-        changed.length > 0 ? '变更项：' + changed.join(', ') : '无配置项变更。'
-      ]);
+      notice('ok', [result?.noop ? '模型设置未变更。' : '已应用模型设置。']);
       await reloadLlmAndOverview();
     } catch (err) {
       clearKeyInput();
@@ -194,6 +196,10 @@ async function reloadLlmAndOverview() {
 
 function bindLlm() {
   var form = byId('llm-form');
+  form?.addEventListener('invalid', event => {
+    const details = event.target.closest('details');
+    if (details) details.open = true;
+  }, true);
   if (form) form.addEventListener('submit', function (event) { void onLlmSave(event); });
   var test = byId('llm-test');
   if (test) test.addEventListener('click', function () { void onLlmTest(); });

@@ -82,6 +82,8 @@ function renderMemory() {
   var select = byId('memory-backups');
   if (select) clear(select);
 
+  byId('memory-controls').hidden = !view?.available;
+  byId('memory-recovery').hidden = !memoryRestorable(view);
   if (!view) return;
 
   if (kv) {
@@ -258,6 +260,9 @@ async function onMemoryRefresh() {
 }
 
 function bindMemory() {
+  byId('memory').addEventListener('toggle', event => {
+    if (event.target.open && !state.memory) void onMemoryRefresh();
+  });
   var memoryApply = byId('memory-apply');
   if (memoryApply) memoryApply.addEventListener('click', function () { void onMemoryApply(); });
   var memoryRestore = byId('memory-restore');

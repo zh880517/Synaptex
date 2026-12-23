@@ -14,7 +14,7 @@ function acceptConfigViews(overview, llm, sources) {
   // 同一轮加载只接受一致的配置摘要，避免用 A 页的版本覆盖 B 页的修改。
   const views = [
     ['服务状态', overview, 'overview'],
-    ['LLM 设置', llm, 'llm'],
+    ['回答模型', llm, 'llm'],
     ['知识源', sources, 'sources'],
   ];
   const failures = [];

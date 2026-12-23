@@ -43,11 +43,12 @@ function renderSingleType() {
   var root = byId('source-kb-uri');
   if (type) type.value = local ? 'markdown' : 'remote';
   if (address) address.hidden = local;
-  if (label) label.textContent = local ? '本机目录绝对路径' : '知识库 URI（kbUri）';
+  if (label) label.textContent = local ? '本机目录绝对路径' : '知识库 URI';
   if (root) root.placeholder = local ? 'D:\\Knowledge\\docs' : 'viking://resources/mlbb/battle';
 }
 
 function toggleSourcesMode() {
+  byId('sources-test').hidden = state.mode === 'multi';
   var single = byId('sources-single');
   var multi = byId('sources-multi');
   if (single) single.hidden = state.mode !== 'single';
@@ -81,83 +82,95 @@ function renderRows() {
 }
 
 function sourceRow(row, index) {
-  var tr = el('tr');
-  tr.append(cellInput(row, index, 'id'));
-  var endpoint = el('td');
-  var type = el('select');
-  type.setAttribute('aria-label', '知识源 ' + (index + 1) + ' 类型');
-  type.append(el('option', null, 'OpenViking'), el('option', null, '本地 Markdown'));
-  var local = row.baseUrl === markdownUrl;
-  type.value = local ? '本地 Markdown' : 'OpenViking';
-  type.addEventListener('change', function () {
-    switchType(row, type.value === '本地 Markdown');
-    renderRows();
-  });
-  endpoint.append(type);
-  if (!local) {
-    var address = rowField(row, 'baseUrl', 'url');
-    address.setAttribute('data-field', 'sources[' + index + '].baseUrl');
-    address.placeholder = 'http://127.0.0.1:1933';
-    endpoint.append(address);
+  const group = el('fieldset', 'source-entry');
+  group.append(el('legend', null, '来源 ' + (index + 1)));
+  const fields = el('div', 'form-grid');
+  function field(key, label, control = rowField(row, key)) {
+    const wrapper = el('div', 'syn-field');
+    const caption = el('label', null, label);
+    control.id = 'source-' + index + '-' + key;
+    caption.htmlFor = control.id;
+    control.setAttribute('data-field', 'sources[' + index + '].' + key);
+    wrapper.append(caption, control);
+    fields.append(wrapper);
+    return control;
   }
-  tr.append(endpoint);
-  tr.append(cellInput(row, index, 'kbUri'));
-  tr.append(cellInput(row, index, 'project'));
-
-  var scopeCell = el('td');
-  var scope = el('select');
-  scope.append(el('option', null, 'project'));
-  scope.append(el('option', null, 'global'));
-  scope.value = row.scope === 'global' ? 'global' : 'project';
-  scope.addEventListener('change', function () {
+  function choice(values, current) {
+    const select = el('select');
+    for (const [value, text] of values) {
+      const option = el('option', null, text);
+      option.value = value;
+      select.append(option);
+    }
+    select.value = current;
+    return select;
+  }
+  const local = row.baseUrl === markdownUrl;
+  const type = field('type', '类型', choice([['markdown', '本地 Markdown'], ['remote', 'OpenViking']], local ? 'markdown' : 'remote'));
+  type.addEventListener('change', () => {
+    switchType(row, type.value === 'markdown');
+    renderRows();
+    byId(type.id).focus();
+  });
+  field('id', '来源 ID');
+  if (!local) field('baseUrl', '服务地址', rowField(row, 'baseUrl', 'url')).placeholder = 'http://127.0.0.1:1933';
+  field('kbUri', local ? '本机目录绝对路径' : '知识库 URI').placeholder = local ? 'D:\\Knowledge\\docs' : 'viking://resources/…';
+  field('project', '项目名');
+  const scope = field('scope', '检索范围', choice([['project', '指定项目'], ['global', '跨项目共享']], row.scope));
+  scope.addEventListener('change', () => {
     row.scope = scope.value;
     renderDefaultProject();
   });
-  scopeCell.append(scope);
-  tr.append(scopeCell);
-
-  var enabledCell = el('td');
-  var enabled = el('input');
+  const actions = el('div', 'syn-actions');
+  const enabled = el('input');
   enabled.type = 'checkbox';
   enabled.checked = row.enabled !== false;
-  enabled.addEventListener('change', function () {
+  enabled.addEventListener('change', () => {
     row.enabled = enabled.checked;
     renderDefaultProject();
   });
-  enabledCell.append(enabled);
-  tr.append(enabledCell);
-
-  var actions = el('td');
-  var test = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '测试');
+  const label = el('label', 'syn-inline');
+  label.append(enabled, '启用');
+  const test = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '测试连接');
   test.type = 'button';
-  test.addEventListener('click', function () {
-    void testRow(row);
-  });
-  var rebuild = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '重建此源');
-  rebuild.type = 'button';
-  rebuild.addEventListener('click', function () {
-    void onRebuildRow(row);
-  });
-  var remove = el('button', 'syn-btn syn-btn-danger syn-btn-small', '删除');
+  test.addEventListener('click', () => testRow(row));
+  const remove = el('button', 'syn-btn syn-btn-danger syn-btn-small', '删除');
   remove.type = 'button';
-  remove.addEventListener('click', function () {
-    if (!confirmAction('删除源 ' + (row.id || '(未命名)') + '？保存后才会生效；索引中的旧数据在重建时清理。')) return;
+  remove.addEventListener('click', () => {
+    if (!confirmAction('删除源 ' + (row.id || '(未命名)') + '？保存后生效，旧数据在重建时清理。')) return;
     state.rows.splice(index, 1);
     if (state.rows.length === 0) state.rows.push(blankSource());
     renderRows();
   });
-  actions.append(test, ' ', rebuild, ' ', remove);
-  tr.append(actions);
-  return tr;
+  actions.append(label, test, remove);
+  group.append(fields, actions);
+  return group;
 }
 
-function cellInput(row, index, key) {
-  var td = el('td');
-  var input = rowField(row, key, 'text');
-  if (key === 'kbUri') input.placeholder = row.baseUrl === markdownUrl ? '本机目录绝对路径' : 'viking://resources/…';
-  input.setAttribute('data-field', 'sources[' + index + '].' + key);
-  td.append(input);
-  return td;
+function renderSourceIndex(view) {
+  const index = view.index;
+  const count = view.sources.filter(source => source.enabled !== false).length;
+  const totals = index?.built ? index.total.documents + ' 篇文档 · ' + index.total.sections + ' 个章节' : '尚未建库';
+  byId('source-summary').textContent = count + ' 个启用来源 · ' + totals + (view.warnings?.length ? ' · 有告警' : '');
+  const rows = index?.bySource || [];
+  renderIndexRows('sources-index-rows', rows);
+  renderWarnings('sources-warnings', view.warnings);
+  const multi = view.mode === 'multi';
+  byId('source-actions').hidden = !multi;
+  if (!multi) return;
+  const body = byId('sources-index-rows');
+  if (!rows.length) body.firstChild.firstChild.colSpan = 6;
+  rows.forEach((row, i) => {
+    const cell = el('td');
+    if (row.enabled && row.configured) {
+      const button = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '重建此源');
+      button.type = 'button';
+      button.disabled = state.rebuild?.state === 'running';
+      button.addEventListener('click', () => onRebuildRow(row));
+      cell.append(button);
+    }
+    body.rows[i].append(cell);
+  });
 }
 
 function projectChoices() {
@@ -187,7 +200,10 @@ function renderDefaultProject() {
 
 function renderSources() {
   var view = state.sources;
-  if (!view) return;
+  if (!view) {
+    byId('source-summary').textContent = '全局知识源读取失败，请刷新页面重试。';
+    return;
+  }
   state.mode = view.mode === 'multi' ? 'multi' : 'single';
   toggleSourcesMode();
   setValue('source-base-url', view.openviking && view.openviking.baseUrl);
@@ -210,8 +226,7 @@ function renderSources() {
   if (state.rows.length === 0) state.rows.push(blankSource());
   state.defaultProject = typeof view.defaultProject === 'string' ? view.defaultProject : '';
   renderRows();
-  renderIndexRows('sources-index-rows', view.index ? view.index.bySource : []);
-  renderWarnings('sources-warnings', view.warnings);
+  renderSourceIndex(view);
 
   var masked = isMasked(view.openviking && view.openviking.baseUrl)
     || state.rows.some(function (row) { return isMasked(row.baseUrl); });
@@ -256,7 +271,7 @@ function sourcesSaveBody() {
 
 async function onSourcesSave() {
   clearFieldErrors();
-  if (!confirmAction('保存并应用当前知识源配置？')) return;
+  if (!confirmAction('替换全局知识源配置？这会影响所有使用全局库的检索，不修改工作区文档。')) return;
   await request(async function () {
     try {
       var result = await api('PUT', '/api/settings/sources', sourcesSaveBody());
@@ -265,9 +280,9 @@ async function onSourcesSave() {
       renderSources();
       state.overview = await api('GET', '/api/settings/overview');
       renderStatus();
-      var lines = [result && result.noop ? '源配置未变化（noop）。' : '源配置已保存并热应用。'];
+      var lines = [result && result.noop ? '全局来源未变更。' : '已保存全局来源。'];
       if (result && result.requiresIndexRebuild) {
-        lines.push('生效形态已改变：建议点击“重建索引”让检索与新配置一致。');
+        lines.push('请到「索引管理」重建全局索引。');
       }
       notice('ok', lines);
     } catch (err) {
@@ -279,7 +294,7 @@ async function onSourcesSave() {
 async function testRow(row) {
   clearFieldErrors();
   if (!row.baseUrl || !row.kbUri) {
-    notice('warn', [row.baseUrl === markdownUrl ? '请填写本机目录绝对路径。' : '请先填写该源的 baseUrl 与 kbUri。']);
+    notice('warn', [row.baseUrl === markdownUrl ? '请填写本机目录绝对路径。' : '请填写服务地址和知识库 URI。']);
     return;
   }
   await request(async function () {
@@ -305,31 +320,8 @@ function showProbeResult(result, prefix) {
   notice(ok ? 'ok' : 'warn', [text]);
 }
 
-async function onSourcesTest() {
-  clearFieldErrors();
-  if (state.mode === 'multi') {
-    var row = state.rows.filter(function (item) { return item.enabled !== false; })[0] || state.rows[0];
-    if (!row) {
-      notice('warn', ['没有可测试的源。']);
-      return;
-    }
-    await testRow(row);
-    return;
-  }
-  var baseUrl = formValue('source-base-url');
-  var kbUri = formValue('source-kb-uri');
-  if (!baseUrl || !kbUri) {
-    notice('warn', [baseUrl === markdownUrl ? '请填写本机目录绝对路径。' : '请先填写单源 baseUrl 与 kbUri。']);
-    return;
-  }
-  await request(async function () {
-    try {
-      var result = await api('POST', '/api/settings/sources/test', { source: { baseUrl: baseUrl, kbUri: kbUri } });
-      showProbeResult(result, '单源：');
-    } catch (err) {
-      showRequestError(err);
-    }
-  });
+function onSourcesTest() {
+  return testRow({ id: '单源', baseUrl: formValue('source-base-url'), kbUri: formValue('source-kb-uri') });
 }
 
 async function onStatusProbe() {
@@ -363,8 +355,9 @@ async function reloadOverviewAndSources() {
     showRequestError(err);
   }
   try {
-    state.sources = await api('GET', '/api/settings/sources');
-    renderSources();
+    // 重建只更新已保存的索引快照，保留正在编辑的来源和映射。
+    const view = await api('GET', '/api/settings/sources');
+    renderSourceIndex(view);
   } catch (err) {
     showRequestError(err);
   }
@@ -402,6 +395,7 @@ function bindSources() {
     add.addEventListener('click', function () {
       state.rows.push(blankSource());
       renderRows();
+      byId('source-' + (state.rows.length - 1) + '-id').focus();
     });
   }
   var local = byId('sources-add-local');
@@ -409,6 +403,7 @@ function bindSources() {
     local.addEventListener('click', function () {
       state.rows.push(blankSource(true));
       renderRows();
+      byId('source-' + (state.rows.length - 1) + '-id').focus();
     });
   }
   var defaultProject = byId('sources-default-project');

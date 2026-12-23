@@ -58,7 +58,7 @@ function rebuildPhaseText(phase) {
     idle: '空闲',
     starting: '启动中',
     building: '构建中',
-    pruning: '清理未配置 source',
+    pruning: '清理失效来源',
     finished: '已完成',
     failed: '失败'
   };
@@ -71,17 +71,17 @@ function renderRebuild(status) {
   var text = byId('rebuild-status-text');
   var errorsHost = byId('rebuild-status-errors');
   if (!status) return;
+  if (kv) kv.hidden = status.state === 'idle';
+  byId('open-index').textContent = status.state === 'running' ? '重建中…' : '索引管理';
   var totals = status.totals || {};
   if (kv) {
     appendKv(kv, '状态', String(status.state) + '（' + rebuildPhaseText(status.phase) + '）');
-    appendKv(kv, '当前 source', status.currentSource === null || status.currentSource === undefined ? '-' : String(status.currentSource));
+    appendKv(kv, '当前来源', status.currentSource === null || status.currentSource === undefined ? '-' : String(status.currentSource));
     appendKv(kv, '进度', status.progress === null || status.progress === undefined
       ? '-'
       : String(status.progress.done) + ' / ' + String(status.progress.total));
-    appendKv(kv, '文档', 'total ' + String(totals.total === undefined ? 0 : totals.total)
-      + ' / indexed ' + String(totals.indexed === undefined ? 0 : totals.indexed)
-      + ' / skipped ' + String(totals.skipped === undefined ? 0 : totals.skipped)
-      + ' / failed ' + String(totals.failed === undefined ? 0 : totals.failed));
+    appendKv(kv, '文档', '共 ' + (totals.total ?? 0) + ' 篇 · 已索引 ' + (totals.indexed ?? 0)
+      + ' · 跳过 ' + (totals.skipped ?? 0) + ' · 失败 ' + (totals.failed ?? 0));
     appendKv(kv, '耗时', status.elapsedMs === null || status.elapsedMs === undefined
       ? '-'
       : String(status.elapsedMs) + ' ms');
@@ -93,7 +93,7 @@ function renderRebuild(status) {
     } else if (status.state === 'succeeded') {
       text.textContent = '上次重建成功 · ' + String(status.elapsedMs === undefined ? '-' : status.elapsedMs) + ' ms';
     } else if (status.state === 'failed') {
-      text.textContent = '上次重建存在失败项（ok=' + String(status.ok === true ? 'true' : status.ok === false ? 'false' : 'null') + '）。';
+      text.textContent = '上次重建存在失败项，请检查下方错误。';
     } else {
       text.textContent = '未在重建。';
     }
@@ -208,6 +208,7 @@ async function pollRebuildOnce() {
     if (status !== null && shouldStopRebuildPolling(status.state, rebuildRequestActive)) {
       stopRebuildPolling();
       await refreshRebuildHistory();
+      await reloadAfterRebuild();
       return false;
     }
     if (status === null) {
@@ -264,44 +265,19 @@ async function runRebuild(body, label) {
     await request(async function () {
       try {
         var result = await api('POST', '/api/index/rebuild', body, controller ? { signal: controller.signal } : {});
-        var lines = [];
-        lines.push(result && result.ok ? '索引重建完成（' + label + '）。' : '索引重建结束（' + label + '，存在失败项）。');
-        var totals = result && result.totals ? result.totals : {};
-        lines.push(
-          'totals：total ' + String(totals.total === undefined ? 0 : totals.total)
-            + ' / indexed ' + String(totals.indexed === undefined ? 0 : totals.indexed)
-            + ' / skipped ' + String(totals.skipped === undefined ? 0 : totals.skipped)
-            + ' / removed ' + String(totals.removed === undefined ? 0 : totals.removed)
-            + ' / failed ' + String(totals.failed === undefined ? 0 : totals.failed)
-            + ' · prune=' + String(result && result.prune ? result.prune : '-')
-            + ' · ' + String(result && result.elapsedMs !== undefined ? result.elapsedMs : '-') + ' ms'
-        );
-        var sources = result && Array.isArray(result.sources) ? result.sources : [];
-        for (var i = 0; i < sources.length; i += 1) {
-          var source = sources[i] || {};
-          lines.push(
-            '· ' + String(source.id) + '：indexed ' + String(source.indexed === undefined ? 0 : source.indexed)
-              + ' / removed ' + String(source.removed === undefined ? 0 : source.removed)
-              + ' / failed ' + String(Array.isArray(source.failed) ? source.failed.length : 0)
-              + ' / ' + String(source.documents === undefined ? 0 : source.documents) + ' docs'
-              + ' / ' + String(source.sections === undefined ? 0 : source.sections) + ' sections'
-              + (source.retrievalMode === 'hybrid' ? ' · 全文与向量' : '')
-              + (source.retrievalMode === 'fulltext' && source.sections ? ' · 仅全文。确认本机 Ollama 已安装 bge-m3 后再次重建可补齐向量。' : '')
-              + (source.error ? ' · 错误：' + String(source.error) : '')
-          );
-        }
-        var errors = result && Array.isArray(result.errors) ? result.errors : [];
-        for (var j = 0; j < errors.length; j += 1) lines.push('错误：' + String(errors[j]));
-        if (result && result.created && result.sectionsVisible === false) {
-          lines.push('索引已写入：章节富化将在下次保存配置或重启后生效。');
-        }
-        if (inline) {
-          inline.textContent = '重建结果（' + label + '）：ok=' + (result && result.ok ? 'true' : 'false')
-            + ' · ' + String(result && result.elapsedMs !== undefined ? result.elapsedMs : '-') + ' ms'
-            + ' · prune=' + String(result && result.prune ? result.prune : '-');
-          inline.hidden = false;
-        }
-        notice(result && result.ok ? 'ok' : 'warn', lines);
+        const totals = result.totals || {};
+        const lines = (result.sources || []).map(source => {
+          const mode = source.retrievalMode === 'hybrid' ? ' · 全文与向量'
+            : source.retrievalMode === 'fulltext' && source.sections ? ' · 仅全文。确认 Ollama 已安装 bge-m3 后可重建补齐向量。' : '';
+          return source.id + ' · ' + source.documents + ' 篇文档 · ' + source.sections + ' 个章节' + mode
+            + (source.error ? ' · ' + source.error : '');
+        });
+        if (result.created && result.sectionsVisible === false) lines.push('章节富化将在下次保存配置或重启后生效。');
+        if (inline) inline.textContent = lines.join('\n');
+        const outcome = result.ok ? '重建完成' : '重建存在失败项';
+        notice(result.ok ? 'ok' : 'warn', [label + outcome + '，更新 ' + (totals.indexed ?? 0)
+          + ' 篇，移除 ' + (totals.removed ?? 0) + ' 篇，失败 ' + (totals.failed ?? 0) + ' 篇。', ...(result.errors || [])]);
+        stopRebuildPolling();
         await reloadAfterRebuild();
         // POST 已返回：补一次终态 + 历史（轮询若已停，这里保证区块不落后）。
         await refreshRebuildStatus();
@@ -349,7 +325,7 @@ async function runRebuild(body, label) {
 
 async function onRebuild() {
   clearFieldErrors();
-  if (!confirmAction('重建全部启用源的索引？首次可能需要 1–2 分钟，期间页面等待上限 180s。')) return;
+  if (!confirmAction('重建所有已启用的全局来源？工作区文档索引保持不变。')) return;
   await runRebuild({}, '全部源');
 }
 

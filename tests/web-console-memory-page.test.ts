@@ -39,17 +39,12 @@ const MEMORY_IDS = [
 ];
 
 describe('P2 S5：管理页记忆查询开关区块（静态锁）', () => {
-  it('W1 区块存在、class=syn-panel，且位于 #sources 与 #logs 之间', () => {
+  it('W1 兼容区块位于配置与备份内，默认折叠', () => {
     const html = readWeb('settings.html');
-    assert.match(html, /<section\s+id="memory"\s+class="syn-panel"/, '必须是 .syn-panel 区块');
-    const sections = {
-      sources: html.indexOf('id="sources"'),
-      memory: html.indexOf('id="memory"'),
-      logs: html.indexOf('id="logs"'),
-    };
-    assert.ok(sections.sources > 0 && sections.memory > 0 && sections.logs > 0, '三个区块都要存在');
-    assert.ok(sections.sources < sections.memory, '记忆区块必须在 OpenViking 源之后');
-    assert.ok(sections.memory < sections.logs, '记忆区块必须在日志之前');
+    assert.match(html, /<details id="memory" class="syn-details"/);
+    const backups = html.indexOf('id="backups"');
+    const memory = html.indexOf('id="memory"');
+    assert.ok(backups > 0 && memory > backups && memory < html.indexOf('</section>', backups));
     assert.match(html, /data-section="openviking-memory"/, '保留与 plan 一致的可发现标记');
   });
 
@@ -63,7 +58,7 @@ describe('P2 S5：管理页记忆查询开关区块（静态锁）', () => {
   it('W3 区块与脚本都不显示凭据：无 account/user/api_key/password/sk- 字样', () => {
     const html = readWeb('settings.html');
     const start = html.indexOf('id="memory"');
-    const end = html.indexOf('id="logs"');
+    const end = html.indexOf('</details>', start);
     assert.ok(start > 0 && end > start);
     const block = html.slice(start, end);
     for (const needle of ['account', 'api_key', 'user_id', 'type="password"', 'sk-']) {
@@ -81,7 +76,7 @@ describe('P2 S5：管理页记忆查询开关区块（静态锁）', () => {
   it('W4 两句免责声明写清：文件层解析值 + off 的副作用（含停止召回）与采集不受影响', () => {
     const html = readWeb('settings.html');
     const start = html.indexOf('id="memory"');
-    const end = html.indexOf('id="logs"');
+    const end = html.indexOf('</details>', start);
     const block = html.slice(start, end);
     // ① 文件层解析值 + 两个覆盖来源
     assert.match(block, /文件层解析值/);
@@ -146,9 +141,9 @@ describe('P2 S5：管理页记忆查询开关区块（静态锁）', () => {
     assert.match(html, /<input id="memory-query-off" type="radio" name="memory-query" value="off"/);
   });
 
-  it('W9 既有四区块 id 仍在且顺序未被挪动', () => {
+  it('W9 概览先于状态弹框和服务设置', () => {
     const html = readWeb('settings.html');
-    const order = ['id="status"', 'id="llm"', 'id="sources"', 'id="memory"', 'id="logs"'];
+    const order = ['id="sources"', 'id="status"', 'id="llm"', 'id="logs"', 'id="backups"', 'id="memory"'];
     let last = -1;
     for (const needle of order) {
       const index = html.indexOf(needle);

@@ -524,7 +524,7 @@ describe('T7 HTTP /mcp 与工厂一致 + 接入/工具表同步', () => {
     }
   });
 
-  it('项目接入 tools=[synaptex_answer]、提示词无 search/expand；设置页工具表只剩 synaptex_answer', () => {
+  it('项目接入 tools=[synaptex_answer]、提示词无 search/expand；概览手动接入只说明 synaptex_answer', () => {
     const home = makeTempDir('mcp-ws-home-');
     try {
       const view = buildMcpIntegrationView('http://127.0.0.1:4318/mcp/project', home);
@@ -534,9 +534,10 @@ describe('T7 HTTP /mcp 与工厂一致 + 接入/工具表同步', () => {
       assert.equal(view.manual.prompt.includes('synaptex_search'), false);
       assert.equal(view.manual.prompt.includes('synaptex_expand'), false);
       const html = readFileSync(path.join(WORKSPACE_ROOT, 'web', 'settings.html'), 'utf8');
-      const toolsBlock = html.slice(html.indexOf('<h3>工具</h3>'), html.indexOf('<h3>客户端配置</h3>'));
+      const toolsBlock = html.slice(html.indexOf('<section id="mcp"'), html.indexOf('<h3>客户端配置</h3>'));
       assert.match(toolsBlock, /synaptex_answer/);
-      assert.match(toolsBlock, /workspace/);
+      assert.match(toolsBlock, /绑定工作区/);
+      assert.match(toolsBlock, /query/);
       assert.equal(toolsBlock.includes('synaptex_search'), false);
       assert.equal(toolsBlock.includes('synaptex_expand'), false);
     } finally {

@@ -51,7 +51,7 @@ function renderStatus() {
   var ov = view.openviking || {};
   appendKv(
     dl,
-    '知识源',
+    '全局知识源',
     (ov.mode === 'multi' ? '多源' : (ov.baseUrl === 'local://markdown' ? '本地 Markdown' : String(ov.baseUrl || '-'))
       + ' · ' + String(ov.kbUri || '-') + ' · project=' + String(ov.project || '-'))
       + ' · sources ' + String(ov.enabledCount === undefined ? 0 : ov.enabledCount)
@@ -60,7 +60,7 @@ function renderStatus() {
   );
   appendKv(
     dl,
-    '索引',
+    '全局索引',
     view.index && view.index.built
       ? String(view.index.documents) + ' docs / ' + String(view.index.sections) + ' sections'
       : '未构建（本地 Markdown 需要先重建索引）'
@@ -101,7 +101,7 @@ function answerStatusText(llm, index) {
   if (llm.answerAvailable) return '可用';
   if (!llm.keyConfigured) return '不可用（需要 LLM key）';
   if (!index?.built) return '不可用（请先重建索引）';
-  return '不可用（请查看日志 / 诊断）';
+  return '不可用（请查看运行日志诊断信息）';
 }
 
 export { renderStatus, refreshStatus };

@@ -16,7 +16,6 @@ const state = {
   logs: null,
   backups: null,
   logTail: null,
-  integration: null,
   agentSnippet: '',
   rows: []
 };

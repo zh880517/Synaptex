@@ -71,6 +71,15 @@ async function testDraft(page, base, ok) {
   assert.equal(await page.inputValue('#llm-answer-topk'), '9');
 }
 
+async function openOverviewPanel(page, id) {
+  if (await page.isVisible('#settings-dialog')) await page.click('#settings-close');
+  if (!await page.isVisible('#overview')) await page.click('nav [data-app-view="overview"]');
+  if (!await page.isVisible('#' + id)) await page.click('#open-' + id);
+  await page.locator('#' + id).waitFor();
+  assert.equal(await page.getAttribute('#open-' + id, 'aria-expanded'), 'true');
+  assert.equal(await page.isVisible('#settings-dialog'), false);
+}
+
 async function verifyForms({ page, peer, url, base }) {
   await page.bringToFront();
   await page.goto(url + '/settings#llm');
@@ -81,9 +90,9 @@ async function verifyForms({ page, peer, url, base }) {
   await peer.goto(url + '/settings#llm');
   await ready(peer);
   await peer.fill('#llm-model', 'stale');
-  await page.click('#tab-sources');
+  await openOverviewPanel(page, 'sources');
   await page.fill('#source-project', 'draft-project');
-  await page.click('#tab-llm');
+  await page.click('#settings-open');
   await save(page, 'llm');
   await peer.bringToFront();
   await save(peer, 'llm', 409);
@@ -92,23 +101,23 @@ async function verifyForms({ page, peer, url, base }) {
   await ready(peer);
   assert.equal(await peer.inputValue('#llm-model'), 'draft-model');
   await page.bringToFront();
-  await page.click('#tab-sources');
+  await openOverviewPanel(page, 'sources');
   assert.equal(await page.inputValue('#source-project'), 'draft-project');
   await save(page, 'sources');
-  await page.click('#tab-llm');
+  await page.click('#settings-open');
   await page.fill('#llm-model', 'second-model');
-  await page.click('#tab-sources');
+  await openOverviewPanel(page, 'sources');
   await page.fill('#source-project', 'second-project');
   await save(page, 'sources');
-  await page.click('#tab-llm');
+  await page.click('#settings-open');
   assert.equal(await page.inputValue('#llm-model'), 'second-model');
   await save(page, 'llm');
-  await page.click('#tab-logs');
+  await page.click('#tab-backups');
   assert.equal(await page.locator('#logs-backup-rows a').count(), 4);
 }
 
 async function verifyRebuild({ page, release, service }) {
-  await page.click('#tab-sources');
+  await openOverviewPanel(page, 'index');
   await page.click('#sources-rebuild');
   await page.locator('#rebuild-kv').getByText(/running/).waitFor();
   await page.reload();
@@ -149,7 +158,7 @@ async function checkPanel(page, tab) {
 }
 
 async function verifyThemes({ page, peer, url, shot, writes }) {
-  await page.click('#settings-close');
+  await page.locator('#source-summary').filter({ hasText: '1 篇文档' }).waitFor();
   await page.click('nav [data-app-view="search"]');
   await page.fill('#service-search-query', 'Shared');
   await page.click('#service-search-submit');
@@ -165,7 +174,7 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
   await page.bringToFront();
   const before = writes.length;
   await page.click('#settings-open');
-  assert.equal(new URL(page.url()).hash, '#sources');
+  assert.equal(new URL(page.url()).hash, '#llm');
   await page.click('#tab-llm');
   await page.fill('#llm-model', 'theme-draft');
   await theme(page, 'dark');
@@ -195,7 +204,7 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
       assert.equal(new URL(page.url()).hash, '#search');
       await page.click('#settings-open');
       assert.equal(await page.inputValue('#llm-model'), 'theme-draft');
-      for (const tab of ['llm', 'sources', 'workspaces', 'memory', 'mcp', 'logs']) {
+      for (const tab of ['llm', 'backups', 'logs']) {
         await page.click('#tab-' + tab);
         assert.equal(await page.isVisible('#' + tab), true);
         const fits = await page.locator('#settings-dialog').evaluate(dialog => {
@@ -205,25 +214,7 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
         });
         assert.ok(fits, name + '/' + width + '/' + tab);
         await checkPanel(page, name + '/' + width + '/' + tab);
-        if (tab === 'sources') {
-          const address = await page.inputValue('#source-base-url');
-          const root = await page.inputValue('#source-kb-uri');
-          await page.selectOption('#source-type', 'markdown');
-          assert.equal(await page.isVisible('#source-base-url'), false);
-          assert.equal(await page.inputValue('#source-kb-uri'), '');
-          await page.fill('#source-kb-uri', 'directory-draft');
-          await checkPanel(page, name + '/' + width + '/markdown');
-          await page.selectOption('#source-type', 'remote');
-          assert.equal(await page.inputValue('#source-base-url'), address);
-          assert.equal(await page.inputValue('#source-kb-uri'), root);
-          await page.selectOption('#source-type', 'markdown');
-          assert.equal(await page.inputValue('#source-kb-uri'), 'directory-draft');
-          await page.fill('#source-kb-uri', '');
-          await page.selectOption('#source-type', 'remote');
-          await page.check('#sources-mode-multi');
-          await checkPanel(page, name + '/' + width + '/multi');
-          await page.check('#sources-mode-single');
-        }
+        if (tab === 'llm' && (width === 1280 || width === 320)) await shot(page, name + '-' + width + '-model');
       }
       assert.equal(await peer.isVisible('text=Bravo two'), true);
       assert.ok(await peer.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -249,10 +240,58 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
   assert.equal(writes.length, before, '主题与导航不能触发写操作');
 }
 
+async function checkOverview(page, label) {
+  const overflow = await page.evaluate(() => [document.documentElement, document.querySelector('#overview'),
+    document.querySelector('#shared-library'), document.querySelector('.overview-editor:not([hidden])')]
+    .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.tagName));
+  assert.deepEqual(overflow, [], label);
+}
+
+async function verifySourceEditors({ page, shot, writes }) {
+  const before = writes.length;
+  for (const width of [1280, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: width >= 768 ? 900 : 740 });
+    for (const name of ['light', 'dark']) {
+      await page.click('#settings-open');
+      await switchTo(page, name);
+      await openOverviewPanel(page, 'sources');
+      const address = await page.inputValue('#source-base-url');
+      const root = await page.inputValue('#source-kb-uri');
+      await page.selectOption('#source-type', 'markdown');
+      assert.equal(await page.isVisible('#source-base-url'), false);
+      assert.equal(await page.inputValue('#source-kb-uri'), '');
+      await page.fill('#source-kb-uri', 'directory-draft');
+      await checkOverview(page, name + '/' + width + '/markdown');
+      await page.selectOption('#source-type', 'remote');
+      assert.equal(await page.inputValue('#source-base-url'), address);
+      assert.equal(await page.inputValue('#source-kb-uri'), root);
+      await page.selectOption('#source-type', 'markdown');
+      assert.equal(await page.inputValue('#source-kb-uri'), 'directory-draft');
+      await page.fill('#source-kb-uri', '');
+      await page.selectOption('#source-type', 'remote');
+      await page.check('#sources-mode-multi');
+      await checkOverview(page, name + '/' + width + '/multi');
+      await page.click('#sources-add-local');
+      await page.fill('#source-1-id', 'extra');
+      await page.fill('#source-1-kbUri', 'local-draft');
+      await page.selectOption('#source-1-type', 'remote');
+      assert.equal(await page.inputValue('#source-1-kbUri'), '');
+      await page.selectOption('#source-1-type', 'markdown');
+      assert.equal(await page.inputValue('#source-1-kbUri'), 'local-draft');
+      await checkOverview(page, name + '/' + width + '/extra');
+      await page.locator('.source-entry').last().getByText('删除').click();
+      await page.check('#sources-mode-single');
+      if (width === 1280 || width === 320) await shot(page, name + '-' + width + '-sources');
+      await openOverviewPanel(page, 'index');
+      await checkOverview(page, name + '/' + width + '/index');
+    }
+  }
+  assert.equal(writes.length, before, '切换来源、分区与主题不触发保存或重建');
+}
+
 async function verifyWorkspaceAndLogs({ page, dataDir, shot }) {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.click('#settings-open');
-  await page.click('#tab-workspaces');
+  await openOverviewPanel(page, 'workspaces');
   await page.click('#workspaces-add');
   const workspace = path.join(dataDir, 'project-long-name-'.repeat(8));
   await page.fill('.syn-workspace-path', 'relative');
@@ -268,11 +307,14 @@ async function verifyWorkspaceAndLogs({ page, dataDir, shot }) {
   for (const width of [320, 1280]) {
     await page.setViewportSize({ width, height: width === 320 ? 740 : 900 });
     for (const name of ['light', 'dark']) {
+      await page.click('#settings-open');
       await switchTo(page, name);
-      await checkPanel(page, name + '/' + width + '/workspace');
+      await page.click('#settings-close');
+      await checkOverview(page, name + '/' + width + '/workspace');
       await shot(page, name + '-' + width + '-workspace');
     }
   }
+  await page.click('#settings-open');
   await page.click('#tab-logs');
   await page.route('**/api/logs?*', route => route.fulfill({ status: 503,
     json: { error: { message: '模拟日志源暂时不可用' } } }), { times: 1 });
@@ -290,6 +332,8 @@ async function verifyWorkspaceAndLogs({ page, dataDir, shot }) {
   await ready(page);
   assert.equal(await page.isVisible('#logs-error'), false);
   assert.match(await page.textContent('#logs-lines'), /long-log/);
+  await page.click('#logs summary');
+  await page.locator('#logs-file-rows').waitFor();
   assert.equal(await page.locator('#logs-file-rows button:enabled').count(), 0);
 }
 
@@ -304,9 +348,34 @@ async function verifyStorageAndDirectLink({ context, url }) {
   await ready(page);
   assert.equal(await page.isVisible('.syn-workspace-path'), true);
   await theme(page, 'dark');
+  await page.click('#settings-open');
   await switchTo(page, 'light');
+  await page.click('#settings-close');
+  assert.equal(new URL(page.url()).hash, '#workspaces');
+  assert.equal(requests.filter(p => p === '/api/settings/openviking-memory').length, 0);
   assert.equal(requests.filter(p => p === '/api/settings/workspaces').length, 1);
   assert.equal(requests.filter(p => p === '/api/settings/sources').length, 1);
+  for (const [hash, visible] of [['sources', 'sources'], ['rebuild-status', 'index'], ['rebuild-history', 'index'], ['memory', 'memory-refresh']]) {
+    await page.goto(url + '/settings#' + hash);
+    await page.locator('#' + visible).waitFor();
+    assert.equal(await page.isVisible('#settings-dialog'), hash === 'memory');
+  }
+  await page.locator('#memory-kv dt').first().waitFor();
+  await page.route('**/api/settings/sources', async route => {
+    const original = await route.fetch();
+    const view = await original.json();
+    view.mode = 'multi';
+    view.index.bySource.push({ id: 'obsolete', configured: false, enabled: false, indexed: true });
+    await route.fulfill({ response: original, json: view });
+  });
+  await page.goto(url + '/settings?fixture=multi#index');
+  await ready(page);
+  assert.equal(await page.locator('#sources-index-rows button').count(), 1);
+  assert.equal(await page.locator('#sources-index-rows tr').last().locator('button').count(), 0);
+  await openOverviewPanel(page, 'sources');
+  await page.fill('#source-0-id', 'draft-only');
+  await openOverviewPanel(page, 'index');
+  assert.equal(await page.locator('#sources-index-rows tr').first().locator('td').first().textContent(), 'default');
   await page.close();
 }
 
@@ -476,6 +545,14 @@ async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
   await page.locator('#project-docs').filter({ hasText: '2 篇文档' }).waitFor();
   assert.match(await sources.textContent(), /按批发布 · 发布后首次查询自动同步/);
   await shot(page, 'project-sources');
+  assert.match(await page.textContent('#source-scope'), /只查工作区文档/);
+  await openOverviewPanel(page, 'sources');
+  await page.selectOption('#source-type', 'markdown');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  assert.ok(await page.locator('.syn-topbar').evaluate(header => header.getBoundingClientRect().top === 0));
+  assert.ok(await page.locator('#sources-save').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await shot(page, 'project-shared-source');
+  await page.click('#open-sources');
   await sources.getByText('撤销授权').click();
   await page.locator('#docs-state').filter({ hasText: '待授权' }).waitFor();
   assert.ok(await page.isDisabled('#docs-sync'));
@@ -490,17 +567,21 @@ async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
   await page.locator('#agent-count').filter({ hasText: '3 / 3' }).waitFor();
   await add(other, '');
   assert.equal(await page.textContent('#project-current'), path.basename(other));
-  assert.equal(await page.isVisible('#project-mcp'), false);
+  await page.locator('#open-mcp').waitFor();
   assert.equal(await page.locator('#project-agents .project-row').count(), 0);
   mkdirSync(path.join(other, '.codex'));
   await page.click('#project-refresh');
   await page.locator('#agent-count').filter({ hasText: '0 / 1' }).waitFor();
   assert.deepEqual(await page.locator('#project-agents strong').allTextContents(), ['Codex']);
   assert.equal(await page.isVisible('#project-agents-hint'), false);
-  await page.click('#settings-open');
-  await page.click('#tab-mcp');
-  assert.deepEqual(await page.locator('#integration-agents h3').allTextContents(), ['Codex']);
-  await page.click('#settings-close');
+  await page.getByRole('button', { name: '查看 Codex 配置' }).click();
+  assert.match(await page.textContent('#agent-dialog-snippet'), /mcp_servers.synaptex/);
+  await page.click('#agent-dialog-close');
+  await openOverviewPanel(page, 'workspaces');
+  await page.click('#workspaces-current');
+  await page.click('#workspaces-current');
+  assert.deepEqual(await page.locator('.syn-workspace-path').evaluateAll(inputs => inputs.map(input => input.value)).then(v => v.slice(1)), [other]);
+  await page.click('#open-workspaces');
   await shot(page, 'project-single-agent');
   await page.click('#project-toggle');
   await shot(page, 'project-list');
@@ -526,14 +607,20 @@ async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
   await page.click('#project-save');
   await page.locator('#project-current').filter({ hasText: '新名称' }).waitFor();
   await page.locator('#agent-count').filter({ hasText: '3 / 3' }).waitFor();
-  await page.click('#settings-open');
-  await page.click('#tab-mcp');
+  await openOverviewPanel(page, 'mcp');
   assert.match(await page.textContent('#mcp-endpoint'), /\/mcp\/[a-f0-9-]{36}$/);
-  await page.click('#settings-close');
+  const endpoint = await page.textContent('#mcp-endpoint');
+  await page.reload();
+  await page.locator('#mcp').waitFor();
+  assert.equal(await page.textContent('#mcp-endpoint'), endpoint);
+  assert.equal(await page.isVisible('#settings-dialog'), false);
+  await page.click('#open-mcp');
   await page.click('#project-edit');
   await page.click('#project-remove');
   await page.locator('#project-root').filter({ hasText: other }).waitFor();
   await page.locator('#agent-count').filter({ hasText: '0 / 1' }).waitFor();
+  await openOverviewPanel(page, 'mcp');
+  assert.notEqual(await page.textContent('#mcp-endpoint'), endpoint);
 }
 
 export async function exercise({ context, output, packageDir, sandbox }) {
@@ -570,7 +657,7 @@ export async function exercise({ context, output, packageDir, sandbox }) {
     }
     const args = { page, peer, base, url, service, release, dataDir, shot, writes, context, sandbox };
     const passed = [];
-    for (const scenario of [verifyForms, verifyRebuild, verifyThemes, verifyWorkspaceAndLogs,
+    for (const scenario of [verifyForms, verifyRebuild, verifyThemes, verifySourceEditors, verifyWorkspaceAndLogs,
       verifyStorageAndDirectLink, verifyWorkspaceDocuments, verifyProjectOverview]) {
       await scenario(args);
       assert.deepEqual(errors, []);

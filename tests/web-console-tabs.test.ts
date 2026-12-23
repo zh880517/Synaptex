@@ -4,7 +4,7 @@
  * 口径：
  * - 主区左侧是服务入口（概览 / 检索 / 会话），可收起；
  * - 服务状态与设置由顶部栏两个按钮分别打开独立的 `<dialog>`；
- * - 设置弹框有 6 个设置分区，服务状态独立。
+ * - 设置弹框有 3 个设置分区，服务状态独立。
  * 断言直接读 `web/` 源文件，不启动服务、不写临时目录。
  */
 import assert from 'node:assert/strict';
@@ -15,7 +15,7 @@ import vm from 'node:vm';
 import { WORKSPACE_ROOT } from './helpers/tmp.js';
 import { readWeb } from './helpers/web.js';
 
-const TABS = ['llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'] as const;
+const TABS = ['llm', 'logs', 'backups'] as const;
 const APP_VIEWS = ['overview', 'search', 'sessions'] as const;
 
 /** 从 console.js 抽出单个函数源码（与 rebuild-monitor-page 的纯函数抽取同款）。 */
@@ -56,20 +56,20 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(nav, /data-app-view="overview"[^>]*aria-current="true"/);
     assert.match(nav, /data-app-view="search"/);
     assert.match(nav, /data-app-view="sessions"/);
-    assert.doesNotMatch(nav, /data-app-view="mcp"/, 'MCP 已收进设置弹框，不再是服务入口');
+    assert.doesNotMatch(nav, /data-app-view="mcp"/, 'MCP 已收进项目概览，不再是服务入口');
     assert.match(nav, /aria-label="检索"[^>]*title="检索"/);
     assert.match(nav, /aria-label="会话"[^>]*title="会话"/);
   });
 
-  it('T2 服务状态独立，设置弹框只保留六个分区', () => {
+  it('T2 服务状态独立，设置弹框只保留三个分区', () => {
     const html = readWeb('settings.html');
     assert.match(html, /<dialog id="settings-dialog" class="syn-settings-dialog" aria-labelledby="settings-dialog-title">/);
     assert.match(html, /id="settings-close"/);
-    assert.match(html, /id="settings-tabs"[^>]*role="tablist"[^>]*aria-orientation="vertical"/);
+    assert.match(html, /id="settings-tabs"[^>]*role="tablist"[^>]*aria-orientation="horizontal"/);
     assert.match(html, /id="flash-dialog"/);
 
     const tabs = [...html.matchAll(/<button[^>]*data-tab="([a-z]+)"[^>]*>/g)].map((match) => match[1]);
-    assert.deepEqual(tabs, [...TABS], '弹框内部是 6 个设置分区');
+    assert.deepEqual(tabs, [...TABS], '弹框内部是 3 个设置分区');
     const panels = [...html.matchAll(/<section id="([a-z]+)" class="syn-panel"[^>]*data-tabpanel="([a-z]+)"/g)];
     assert.deepEqual(panels.map((match) => match[1]), [...TABS], '设置 panel 数量/顺序不变');
     for (const match of panels) assert.equal(match[2], match[1], 'data-tabpanel 必须与 section id 一致');
@@ -83,7 +83,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(status, /id="status-kv"/);
     assert.doesNotMatch(html, /id="tab-status"/);
     const hidden = [...html.matchAll(/<section id="([a-z]+)" class="syn-panel"[^>]*\bhidden\b[^>]*>/g)].map((match) => match[1]);
-    assert.deepEqual(hidden, ['sources', 'workspaces', 'memory', 'logs', 'mcp']);
+    assert.deepEqual(hidden, ['logs', 'backups']);
   });
 
   it('T3 弹框 ARIA、panel 顺序与 #status 的 #logs 入口保持', () => {
@@ -93,10 +93,11 @@ describe('管理页应用壳与设置弹框', () => {
       assert.match(html, new RegExp(`<section id="${id}" class="syn-panel"[^>]*aria-labelledby="tab-${id}"`), `缺少 ${id} panel → tab 关联`);
     }
     assert.match(html, /<a href="#logs">/, '#status 的日志入口必须保留');
-    assert.equal((html.match(/<section id="/g) ?? []).length, 7, '应有 6 个设置分区和独立状态面板');
+    assert.equal((html.match(/role="tabpanel"/g) ?? []).length, 3);
+    assert.equal((html.match(/class="overview-editor"/g) ?? []).length, 4);
     const positions = TABS.map((id) => html.indexOf(`<section id="${id}"`));
     for (let index = 1; index < positions.length; index += 1) {
-      assert.ok(positions[index - 1]! < positions[index]!, '6 个 panel 的源码顺序不能变');
+      assert.ok(positions[index - 1]! < positions[index]!, '3 个 panel 的源码顺序不能变');
     }
   });
 
@@ -141,13 +142,13 @@ describe('管理页应用壳与设置弹框', () => {
     assert.equal(fn('#status'), '', '独立状态弹框不属于设置页签');
     assert.equal(fn('llm'), 'llm');
     assert.equal(fn('#logs-kv'), 'logs', 'panel 内锚点应归到所在分区');
-    assert.equal(fn('#mcp'), 'mcp', 'MCP 设置分区也可由 hash 直达');
-    assert.equal(fn('#rebuild-status'), 'sources', '重建锚点应归到 OpenViking 源分区');
+    assert.equal(fn('#mcp'), '', '项目接入由概览处理');
+    assert.equal(fn('#rebuild-status'), '', '重建锚点由概览处理');
     assert.equal(fn('#nope'), '', '未知 hash 不切分区');
     assert.equal(fn(''), '', '空 hash 保持默认分区');
   });
 
-  it('T6 CSS：可收起服务侧栏、非全屏弹框、弹框内部左侧页签、窄屏适配', () => {
+  it('T6 CSS：可收起服务侧栏、非全屏弹框、弹框内部水平页签、窄屏适配', () => {
     const css = readWeb('console.css');
     assert.match(css, /\.syn-app-shell\s*\{[\s\S]*?grid-template-columns:\s*auto minmax\(0, 1fr\);/);
     assert.match(css, /\.syn-topbar\s*\{[\s\S]*?position:\s*sticky;/);
@@ -155,7 +156,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(css, /\.syn-app-sidebar\s*\{[\s\S]*?width:\s*232px;/);
     assert.match(css, /\.syn-app-sidebar--collapsed\s*\{[\s\S]*?width:\s*64px;/);
     assert.match(css, /\.syn-command\s*\{[\s\S]*?position:\s*absolute;/);
-    assert.match(css, /\.syn-integration-agents\s*\{[\s\S]*?grid-template-columns:/);
+    assert.match(css, /\.form-grid\s*\{[\s\S]*?grid-template-columns:/);
     assert.match(css, /\.syn-agent-dialog\s*\{[\s\S]*?width:\s*min\(760px, calc\(100vw - 40px\)\);/);
     assert.match(css, /\.syn-settings-dialog\s*\{[\s\S]*?width:\s*min\(1080px, calc\(100vw - 48px\)\);/);
     assert.match(css, /\.syn-settings-dialog\s*\{[\s\S]*?height:\s*min\(86vh, 820px\);/);
@@ -182,14 +183,14 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(html, /id="mcp-snippet"/);
     assert.match(html, /id="integration-manual-prompt"/);
     assert.match(html, /id="integration-manual-copy"/);
-    assert.match(html, /id="integration-agents"/);
-    assert.match(html, /id="integration-status"/);
+    assert.match(html, /id="project-agents"/);
+    assert.match(html, /id="agent-count"/);
     assert.match(html, /id="agent-dialog"/);
     assert.match(html, /id="agent-dialog-copy"/);
     assert.match(html, /synaptex_answer/);
     assert.doesNotMatch(html, /synaptex_search|synaptex_read/);
     assert.equal(html.includes('synaptex_expand'), false, 'MCP 工具表不再列出 synaptex_expand');
-    assert.match(html, /streamable-http/);
+    assert.match(readWeb('integration.js'), /streamable-http/);
     assert.match(html, /id="app-command"/);
     assert.match(html, /id="app-command-input"/);
     assert.match(html, /id="app-command-list"/);
@@ -207,22 +208,27 @@ describe('管理页应用壳与设置弹框', () => {
     assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'web', 'sessions.html')), false, '旧会话页文件应已删除');
   });
 
-  it('T9 全局页头已移除；MCP 接入收进设置弹框并在首次打开时加载检测', () => {
+  it('T9 项目接入、来源、映射和索引在概览中各有唯一的展开入口', () => {
     const html = readWeb('settings.html');
-    assert.equal(html.includes('class="syn-app-head"'), false, '服务台不应再重复全局页头');
-    assert.equal(html.includes('从左侧选择服务；状态与设置收在顶部栏。'), false);
-
+    assert.equal(html.includes('class="syn-app-head"'), false);
+    const overview = html.slice(html.indexOf('id="overview"'), html.indexOf('id="search"'));
     const dialog = /<dialog id="settings-dialog"[\s\S]*?<\/dialog>/.exec(html)?.[0] ?? '';
-    assert.match(dialog, /id="tab-mcp"[^>]*aria-controls="mcp"/);
-    assert.match(dialog, /<section id="mcp" class="syn-panel"[^>]*data-tabpanel="mcp"[^>]*hidden/);
-    assert.match(dialog, /id="integration-manual-prompt"/);
-    assert.match(dialog, /id="mcp-endpoint"/);
+    for (const id of ['sources', 'workspaces', 'index', 'mcp']) {
+      assert.match(overview, new RegExp('id="open-' + id + '".*aria-controls="' + id + '".*aria-expanded="false"'));
+      assert.match(overview, new RegExp('id="' + id + '" class="overview-editor" aria-labelledby="open-' + id + '" hidden'));
+      assert.equal(dialog.includes('id="' + id + '"'), false);
+      assert.equal(html.split('id="' + id + '"').length, 2);
+    }
+    assert.match(overview, /id="integration-manual-prompt"/);
+    assert.match(overview, /id="mcp-endpoint"/);
+    assert.match(readWeb('shell.js'), /openEditor\(editor.id, raw\)/);
+  });
 
-    const js = readWeb('console.js');
-    assert.match(js, /var SETTINGS_TABS = \['llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'\];/);
-    assert.match(js, /openSettingsDialog\('mcp'\)/);
-    assert.match(js, /if \(target === 'mcp' && state\.integration === null\) void loadIntegration\(\);/);
-    assert.equal(js.includes("goAppView('mcp')"), false, 'MCP 不应再是主区服务视图');
+  it('兼容设置折叠在配置与备份内，未展开时不主动读取插件配置', () => {
+    const html = readWeb('settings.html');
+    assert.match(html, /id="backups"[^>]+data-tabpanel="backups"[\s\S]*?<details id="memory" class="syn-details" data-section="openviking-memory">/);
+    assert.doesNotMatch(html, /id="tab-memory"/);
+    assert.match(readWeb('memory.js'), /event.target.open && !state.memory/);
   });
 
   it('T10 弹框叠加：关闭内层接入弹框后外层设置弹框仍保持滚动锁', () => {

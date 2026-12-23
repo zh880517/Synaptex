@@ -515,6 +515,7 @@ interface PollHarness {
   setStatuses(list: ReadonlyArray<unknown>): void;
   attempts(): number;
   historyRefreshes(): number;
+  indexRefreshes(): number;
   pendingTimers(): number;
   inFlight(): boolean;
   fireNext(): void;
@@ -546,6 +547,8 @@ function loadPollHarness(options: { mutate?: (functions: string) => string } = {
   var rebuildRequestActive = false;
   var statusQueue = [];
   var historyRefreshes = 0;
+  var indexRefreshes = 0;
+  async function reloadAfterRebuild() { indexRefreshes += 1; }
   var timers = [];
   var setTimeout = function (fn, ms) {
     var handle = { fn: fn, ms: ms, cancelled: false };
@@ -576,6 +579,7 @@ ${functions}
     setStatuses: function (list) { statusQueue = list.slice(); },
     attempts: function () { return rebuildPollAttempts; },
     historyRefreshes: function () { return historyRefreshes; },
+    indexRefreshes: function () { return indexRefreshes; },
     pendingTimers: pendingTimers,
     inFlight: function () { return rebuildPollInFlight; },
     fireNext: function () {
@@ -626,6 +630,7 @@ describe('P3 独立测试：页面轮询真实调度时序', () => {
     assert.equal(harness.attempts(), 3);
     assert.equal(harness.pendingTimers(), 0, 'POST 返回后终态 → 停止轮询');
     assert.equal(harness.historyRefreshes(), 1, '停止时刷新一次历史');
+    assert.equal(harness.indexRefreshes(), 1, '停止时刷新一次全局索引摘要');
     assert.equal(harness.inFlight(), false);
   });
 

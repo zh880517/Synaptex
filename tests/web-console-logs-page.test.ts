@@ -88,8 +88,8 @@ describe('P4-D 页面静态锁：日志面板', () => {
     for (const id of LOG_IDS) {
       assert.ok(block.includes(`id="${id}"`), `#logs 缺少 id="${id}"`);
     }
-    // 原 5 个 panel + 追加的 MCP 接入 panel + 工作区 panel。
-    assert.equal((readWeb('settings.html').match(/<section id="/g) ?? []).length, 7);
+    assert.equal((readWeb('settings.html').match(/role="tabpanel"/g) ?? []).length, 3);
+    assert.match(block, /id="backups"[\s\S]*id="logs-export"/);
   });
 
   it('W2 #status 有指向 #logs 的入口链接', () => {

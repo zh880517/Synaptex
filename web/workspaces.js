@@ -110,7 +110,7 @@ function renderWorkspaceRows() {
     var sourceIds = workspaceSourceIds();
     if (state.workspaceRows.length === 0) {
       var emptyRow = el('tr');
-      var cell = el('td', null, '暂无工作区映射：点击“新增工作区”添加。');
+      var cell = el('td', null, '暂无映射。可填入当前工作区或手动新增。');
       cell.colSpan = 3;
       emptyRow.append(cell);
       tbody.append(emptyRow);
@@ -206,6 +206,18 @@ async function onWorkspacesRefresh() {
 }
 
 function bindWorkspaces() {
+  byId('workspaces-current').addEventListener('click', () => {
+    const path = byId('project-root').textContent;
+    if (!path) return;
+    const key = value => /^[a-z]:[\\/]|^\\\\/i.test(value)
+      ? value.replaceAll('/', '\\').toLowerCase().replace(/\\+$/, '') : value.replace(/\/+$/, '');
+    let index = state.workspaceRows.findIndex(row => key(row.path.trim()) === key(path));
+    if (index < 0) {
+      index = state.workspaceRows.push({ ...blankWorkspace(), path }) - 1;
+      renderWorkspaces();
+    }
+    byId('workspaces-rows').querySelectorAll('select')[index].focus();
+  });
   var workspacesAdd = byId('workspaces-add');
   if (workspacesAdd) workspacesAdd.addEventListener('click', function () { onWorkspacesAdd(); });
   var workspacesSave = byId('workspaces-save');

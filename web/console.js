@@ -37,12 +37,12 @@ async function refreshAll() {
         api('GET', '/api/settings/sources'),
         api('GET', '/api/settings/workspaces'),
       ]),
-      onMemoryRefresh(), refreshRebuild(), reloadLogs(), reloadBackups(),
+      state.memory && byId('memory').open ? onMemoryRefresh() : null, refreshRebuild(), reloadLogs(), reloadBackups(),
     ]);
     acceptConfigViews(overview, llm, sources);
     if (overview.status === 'fulfilled') renderStatus();
     if (llm.status === 'fulfilled') renderLlm();
-    if (sources.status === 'fulfilled') renderSources();
+    renderSources();
     acceptWorkspaces(workspaces);
   });
 }

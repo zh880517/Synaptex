@@ -39,31 +39,31 @@ function extractFunctionSource(js: string, name: string): string {
 function workspacePanel(): string {
   const html = readWeb('settings.html');
   const start = html.indexOf('<section id="workspaces"');
-  const end = html.indexOf('<section id="memory"', start);
+  const end = html.indexOf('</section>', start);
   assert.ok(start > 0 && end > start, '缺少 workspaces 区块或位置不在 sources 与 memory 之间');
   return html.slice(start, end);
 }
 
-describe('T2 设置页工作区分区（静态锁）', () => {
-  it('panel/字段/按钮 id 齐全，位于 #sources 与 #memory 之间，tab 与 panel 关联', () => {
+describe('T2 概览工作区映射（静态锁）', () => {
+  it('panel/字段/按钮 id 齐全，位于 #sources 与 #memory 之间，展开按钮与面板关联', () => {
     const html = readWeb('settings.html');
     const sources = html.indexOf('id="sources"');
     const workspaces = html.indexOf('id="workspaces"');
     const memory = html.indexOf('id="memory"');
     assert.ok(sources > 0 && workspaces > sources && workspaces < memory, '顺序必须为 sources → workspaces → memory');
-    assert.match(html, /<button[^>]*id="tab-workspaces"[^>]*role="tab"[^>]*aria-controls="workspaces"[^>]*data-tab="workspaces"/);
-    assert.match(html, /<section id="workspaces" class="syn-panel"[^>]*role="tabpanel"[^>]*aria-labelledby="tab-workspaces"[^>]*data-tabpanel="workspaces"[^>]*hidden/);
+    assert.match(html, /<button[^>]*id="open-workspaces"[^>]*aria-controls="workspaces"[^>]*aria-expanded="false"/);
+    assert.match(html, /<section id="workspaces" class="overview-editor"[^>]*aria-labelledby="open-workspaces"[^>]*hidden/);
     const block = workspacePanel();
     for (const id of ['workspaces-rows', 'workspaces-add', 'workspaces-save', 'workspaces-refresh', 'workspaces-error']) {
       assert.ok(block.includes(`id="${id}"`), `缺少 id="${id}"`);
     }
-    for (const label of ['路径', '组', '操作']) assert.ok(block.includes(`<th>${label}</th>`), `表头缺少 ${label}`);
+    for (const label of ['路径', '知识源', '操作']) assert.ok(block.includes(`<th>${label}</th>`), `表头缺少 ${label}`);
     assert.match(block, /<button type="button" id="workspaces-add"/);
     assert.match(block, /<button type="button" id="workspaces-refresh"/);
     assert.match(block, /<button type="button" id="workspaces-save"/);
-    assert.match(block, /KB 范围/);
-    assert.match(block, /global/);
-    assert.match(block, /不检测 CodeGraph/);
+    assert.match(block, /项目 MCP/);
+    assert.match(block, /不附加其他全局源/);
+    assert.match(block, /根路径完全匹配/);
     assert.match(block, /workspaces\.json/);
     assert.match(block, /config\.json/);
   });
@@ -83,7 +83,7 @@ describe('T2 设置页工作区分区（静态锁）', () => {
 
   it('console.js：SETTINGS_TABS 顺序、函数齐全、路由/字段/CSRF 头与 409 刷新分支', () => {
     const js = readWeb('console.js');
-    assert.match(js, /var SETTINGS_TABS = \['llm', 'sources', 'workspaces', 'memory', 'logs', 'mcp'\];/);
+    assert.match(js, /var SETTINGS_TABS = \['llm', 'logs', 'backups'\];/);
     for (const name of [
       'loadWorkspaces',
       'renderWorkspaces',
@@ -102,7 +102,7 @@ describe('T2 设置页工作区分区（静态锁）', () => {
     assert.match(js, /workspaces\[/);
     assert.match(js, /\.path'/);
     assert.match(js, /\.group'/);
-    assert.match(js, /if \(target === 'workspaces' && state\.workspaces === null\) void loadWorkspaces\(\);/);
+    assert.match(js, /if \(state\.initialized && target === 'workspaces' && state\.workspaces === null\) void loadWorkspaces\(\);/);
     assert.match(js, /data-action/, '删除按钮应带 data-action');
     assert.match(js, /err\.status === 409/);
     assert.match(js, /await loadWorkspaces\(\)/);
@@ -547,7 +547,7 @@ describe('T2 工作区页面：真实页面可服务', () => {
       assert.equal(res.status, 200, pathname);
       assert.match(res.headers.get('content-type') ?? '', /^text\/html/);
       assert.match(html, /id="workspaces"/);
-      assert.match(html, /id="tab-workspaces"/);
+      assert.match(html, /id="open-workspaces"/);
       assert.match(html, /id="workspaces-rows"/);
       assert.match(html, /id="workspaces-save"/);
       assert.match(html, /synaptex_answer/);

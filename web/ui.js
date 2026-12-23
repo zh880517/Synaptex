@@ -108,6 +108,7 @@ function applyRebuildButtonState() {
   if (!button) return;
   var running = inFlight > 0 || !!(state.rebuild && state.rebuild.state === 'running');
   button.disabled = running;
+  byId('sources-index-rows')?.querySelectorAll('button').forEach(item => { item.disabled = running; });
 }
 
 async function request(task) {
@@ -122,13 +123,14 @@ async function request(task) {
 }
 
 function noticeHosts() {
-  var ids = byId('status-dialog')?.open ? ['flash-status'] : ['flash', 'flash-dialog', 'flash-agent'];
-  var hosts = [];
-  for (var i = 0; i < ids.length; i += 1) {
-    var host = byId(ids[i]);
-    if (host) hosts.push(host);
+  if (byId('status-dialog')?.open) return [byId('flash-status')];
+  if (byId('agent-dialog')?.open) return [byId('flash-agent')];
+  if (byId('settings-dialog')?.open) return [byId('flash-dialog')];
+  if (!byId('overview').hidden) {
+    if (document.querySelector('#shared-library .overview-editor:not([hidden])')) return [byId('flash-knowledge')];
+    if (!byId('project-mcp').hidden && !byId('mcp').hidden) return [byId('flash-mcp')];
   }
-  return hosts;
+  return [byId('flash')];
 }
 
 function noticeItem(kind, text) {
@@ -138,6 +140,9 @@ function noticeItem(kind, text) {
     var li = el('li', 'syn-' + kind, text);
     hosts[i].append(li);
     hosts[i].hidden = false;
+    if (hosts[i].id === 'flash-knowledge' || hosts[i].id === 'flash-mcp') {
+      hosts[i].scrollIntoView({ block: 'nearest' });
+    }
     items.push(li);
   }
   return items;
@@ -207,6 +212,8 @@ function fieldErrors(fields) {
     if (!field || typeof field.path !== 'string') continue;
     var target = targets[field.path];
     if (!target || typeof target.setAttribute !== 'function') continue;
+    const details = target.closest?.('details');
+    if (details) details.open = true;
     target.setAttribute('aria-invalid', 'true');
     var message = el('p', 'syn-field-error', field.message);
     target.insertAdjacentElement('afterend', message);
@@ -277,7 +284,7 @@ function copyText(text) {
     navigator.clipboard.writeText(text).then(function () {
       notice('ok', ['已复制。']);
     }, function () {
-      /* 剪贴板失败静默（不打扰用户） */
+      notice('warn', ['无法访问剪贴板，请手动复制。']);
     });
   }
 }

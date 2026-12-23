@@ -23,12 +23,12 @@ const gateway: GatewayRunner = {
   },
 };
 
-/** `#sources` 区块切片（从 `<section id="sources"` 到下一个 `<section`）。 */
+/** `#index` 区块切片（从 `<section id="index"` 到下一个 `<section`）。 */
 function sourcesBlock(): string {
   const html = readWeb('settings.html');
-  const start = html.indexOf('<section id="sources"');
-  const end = html.indexOf('<section id="memory"');
-  assert.ok(start > 0 && end > start, 'sources / memory 区块必须存在且顺序正确');
+  const start = html.indexOf('<section id="index"');
+  const end = html.indexOf('</section>', start);
+  assert.ok(start > 0 && end > start, '必须存在全局索引面板');
   return html.slice(start, end);
 }
 
@@ -67,16 +67,16 @@ function loadPureFunctions(js: string, names: readonly string[]): Record<string,
 }
 
 describe('P3 S5：重建进度/历史区块（静态锁）', () => {
-  it('W1 两个区块存在且都在 #sources 内（#memory 之前）', () => {
+  it('W1 两个区块存在且都在 #index 内（#memory 之前）', () => {
     const block = sourcesBlock();
     for (const id of ['rebuild-status', 'rebuild-history', 'rebuild-kv', 'rebuild-history-rows']) {
-      assert.ok(block.includes(`id="${id}"`), `#sources 内缺少 id="${id}"`);
+      assert.ok(block.includes(`id="${id}"`), `#index 内缺少 id="${id}"`);
     }
     const html = readWeb('settings.html');
     assert.ok(html.indexOf('id="rebuild-status"') < html.indexOf('id="memory"'), '进度区块必须在记忆区块之前');
     assert.ok(html.indexOf('id="rebuild-history"') < html.indexOf('id="memory"'), '历史区块必须在记忆区块之前');
-    // 原 5 个 panel + 追加的 MCP 接入 panel + 工作区 panel。
-    assert.equal((html.match(/<section id="/g) ?? []).length, 7, '应有 7 个 panel（status/llm/sources/workspaces/memory/logs/mcp）');
+    assert.equal((html.match(/class="overview-editor"/g) ?? []).length, 4);
+    assert.ok(html.indexOf('id="index"') < html.indexOf('id="search"'));
   });
 
   it('W2 历史表头 6 列（含「范围」），且源码里 tbody 不含假数据行', () => {
@@ -314,10 +314,10 @@ describe('P3 S5：真实页面与既有区块', () => {
     }
   });
 
-  it('W10 既有区块顺序与导航未变（status → llm → sources → memory → logs）', () => {
+  it('W10 全局知识源在概览内，日志和兼容设置在服务设置内', () => {
     const html = readWeb('settings.html');
     let last = -1;
-    for (const needle of ['id="status"', 'id="llm"', 'id="sources"', 'id="memory"', 'id="logs"']) {
+    for (const needle of ['id="sources"', 'id="status"', 'id="llm"', 'id="logs"', 'id="memory"']) {
       const index = html.indexOf(needle);
       assert.ok(index > last, `${needle} 的位置或存在性异常`);
       last = index;

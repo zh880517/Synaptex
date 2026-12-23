@@ -5,7 +5,8 @@ import { selectProjectSearch, resetSearch } from './search.js';
 let projects = [];
 let current;
 let documents;
-let renderSettings;
+let renderConnection;
+let showSnippet;
 let revision = 0;
 let reload = 0;
 let poll;
@@ -61,6 +62,8 @@ function menu(open) {
 
 function selectProject(project) {
   current = project;
+  byId('workspaces-current').hidden = !project;
+  byId('source-scope').textContent = '所有工作区共用此配置。';
   ++graphRevision;
   clearTimeout(graphPoll);
   byId('docs-more').open = false;
@@ -77,7 +80,7 @@ function selectProject(project) {
   byId('project-actions').hidden = !project;
   byId('project-empty').hidden = !!project;
   byId('project-details').hidden = true;
-  renderSettings(null, current);
+  renderConnection(null, current);
   selectProjectSearch(projects, project);
   feedback('');
   if (project) {
@@ -128,6 +131,9 @@ function renderOverview(result) {
   documents = result.docs;
   const sources = documents.sources ?? [];
   const configured = !!documents.include?.length || sources.length > 0;
+  byId('source-scope').textContent = documents.error ? '请先检查工作区文档配置。配置无效时不会改查全局库。'
+    : configured ? '当前项目 MCP 只查工作区文档，不使用全局映射。'
+      : '当前项目未配置文档，可通过工作区映射指定知识源。';
   const blocked = sources.some(source => !source.authorized);
   const missing = sources.some(source => source.authorized && !source.available);
   const index = documents.index;
@@ -191,9 +197,9 @@ function renderOverview(result) {
     list.append(row);
   }
   if (indexing) poll = setTimeout(() => loadIntegration(), 1500);
-  renderSettings(result.integration, current);
+  renderConnection(result.integration, current);
   const agents = result.integration.agents;
-  byId('project-mcp').hidden = !agents.length;
+  byId('client-hint').hidden = !agents.length;
   byId('project-agents-hint').hidden = !agents.some(item => item.id === 'agents');
   byId('agent-count').textContent = agents.length
     ? agents.filter(item => item.connected).length + ' / ' + agents.length + ' 已配置' : '';
@@ -206,6 +212,11 @@ function renderOverview(result) {
     if (agent.error) text.append(el('p', 'project-error', agent.error));
     row.append(text, el('span', 'project-badge' + (agent.connected ? ' is-ok' : ''),
       agent.error ? '需检查' : agent.connected ? '已配置' : '未接入'));
+    const snippet = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '查看配置');
+    snippet.type = 'button';
+    snippet.setAttribute('aria-label', '查看 ' + agent.label + ' 配置');
+    snippet.addEventListener('click', () => showSnippet(agent, current, result.integration.server.url));
+    row.append(snippet);
     if (!agent.connected && !agent.error) {
       const button = el('button', 'syn-btn syn-btn-small', '一键接入');
       button.type = 'button';
@@ -261,9 +272,8 @@ export async function loadIntegration(action = 'status', body = {}) {
       return;
     }
     details.hidden = true;
-    renderSettings(null, current);
+    renderConnection(null, current);
     feedback(describeError(err), true);
-    byId('integration-status').textContent = describeError(err);
   }
 }
 
@@ -377,8 +387,9 @@ async function saveProject(mode) {
   }
 }
 
-export function bindProjects(render) {
-  renderSettings = render;
+export function bindProjects(render, snippet) {
+  renderConnection = render;
+  showSnippet = snippet;
   for (const id of ['project-add', 'project-menu-add', 'project-start']) {
     byId(id).addEventListener('click', () => editProject('add'));
   }
