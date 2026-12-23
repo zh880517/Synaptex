@@ -452,7 +452,11 @@ async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
   await page.locator('#project-docs').filter({ hasText: 'docs · 1 篇文档' }).waitFor();
   assert.ok(existsSync(path.join(main, '.synaptex/index.db')));
   assert.deepEqual(JSON.parse(readFileSync(configFile, 'utf8')).include, ['docs/**/*.md']);
-  assert.equal(await page.textContent('#docs-state'), '已启用');
+  assert.equal(await page.textContent('#docs-state'), '自动同步');
+  assert.match(await page.textContent('#project-docs'), /自动监听.*最近同步/);
+  assert.equal(await page.isVisible('#docs-sync'), false);
+  await page.click('#docs-more summary');
+  assert.equal(await page.textContent('#docs-sync'), '重新同步');
   const synced = page.waitForResponse(r => r.url().endsWith('/api/projects/sync'));
   await page.click('#docs-sync');
   assert.equal((await synced).status(), 200);
@@ -467,9 +471,10 @@ async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
   await page.click('#project-refresh');
   const sources = page.locator('#document-sources');
   await sources.getByText('外部指南', { exact: true }).waitFor();
+  await page.click('#docs-more summary');
   await page.click('#docs-sync');
   await page.locator('#project-docs').filter({ hasText: '2 篇文档' }).waitFor();
-  assert.match(await sources.textContent(), /按批发布 · 不监听/);
+  assert.match(await sources.textContent(), /按批发布 · 发布后首次查询自动同步/);
   await shot(page, 'project-sources');
   await sources.getByText('撤销授权').click();
   await page.locator('#docs-state').filter({ hasText: '待授权' }).waitFor();

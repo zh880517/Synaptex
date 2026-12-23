@@ -1356,6 +1356,15 @@ body[data-page] .syn-theme-switch svg { width: 16px; height: 16px; }
 .project-row svg { color: var(--muted); }
 body[data-page] .project-panel h3 { margin: 0; font-size: 15px; }
 .project-row .syn-hint { margin: 3px 0 0; }
+.project-sync { position: relative; flex: none; }
+.project-sync summary { display: list-item; user-select: none; }
+.project-sync > div {
+  position: absolute; z-index: 3; right: 0; top: calc(100% + 6px); width: min(250px, 75vw);
+  padding: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.project-sync button { width: 100%; }
+.project-sync .syn-hint { margin-top: 8px; }
 .project-panel > .syn-hint { padding: 13px 0; margin: 0; border-top: 1px solid var(--border); }
 .project-badge {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;

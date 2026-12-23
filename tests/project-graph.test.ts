@@ -27,6 +27,19 @@ test('概览和重复启用已初始化项目都只检查状态，不自动 sync
   assert.deepEqual(calls, Array(2).fill(['codegraph.js', 'status', '--json', root]));
 });
 
+test('已有索引需要重建时单独提示，不误报未启用或主动重建', async t => {
+  const root = project(t);
+  const graph = new ProjectGraph(locate, async (_, args) => {
+    assert.equal(args[1], 'status');
+    return ok({ initialized: true, projectPath: root, pendingChanges: { modified: 2 },
+      index: { state: 'complete', reindexRecommended: true } });
+  });
+  const result = await graph.status(root);
+  assert.ok(result.enabled);
+  assert.match(result.message, /建议全量重建/);
+  assert.ok(!result.canInitialize);
+});
+
 test('同一项目重复点击仅初始化一次，等待退出再确认，不阻塞另一个项目', async t => {
   const root = project(t);
   const other = project(t);
@@ -85,6 +98,8 @@ test('子工作区不会借用或同步上级索引，init 返回成功也要核
 
 test('CLI 缺失、状态异常和外部重建时不触发初始化', async t => {
   const root = project(t);
+  const empty = new ProjectGraph(locate, async () => ok({ initialized: false }));
+  assert.equal((await empty.status(root)).canInitialize, true);
   assert.match((await new ProjectGraph(() => undefined).enable(root)).message, /未找到/);
   let inits = 0;
   for (const result of [ok({}), { ...ok({ initialized: false }), timedOut: true },
@@ -93,7 +108,9 @@ test('CLI 缺失、状态异常和外部重建时不触发初始化', async t =>
       if (args.includes('init')) inits++;
       return result;
     });
-    assert.equal((await graph.enable(root)).enabled, false);
+    const state = await graph.enable(root);
+    assert.equal(state.enabled, false);
+    assert.ok(!state.canInitialize);
   }
   assert.equal(inits, 0);
 });

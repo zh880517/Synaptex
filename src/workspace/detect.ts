@@ -549,7 +549,10 @@ export class CodeGraphDetectorImpl implements CodeGraphDetectLike {
     this.readdir = options.readdir ?? ((dir: string) => readdirSync(dir));
     this.nodeExecutable = options.nodeExecutable;
     this.now = options.now ?? (() => Date.now());
-    this.statusTimeoutMs = options.statusTimeoutMs ?? DEFAULT_STATUS_TIMEOUT_MS;
+    // 大型工作区的 CLI 状态检查可能超过默认 5 秒，仍受本次问答剩余时间限制。
+    const configured = Number(envValue(this.env, 'SYNAPTEX_CODEGRAPH_STATUS_TIMEOUT_MS'));
+    this.statusTimeoutMs = options.statusTimeoutMs
+      ?? (Number.isInteger(configured) && configured > 0 && configured <= 30_000 ? configured : DEFAULT_STATUS_TIMEOUT_MS);
     this.syncTimeoutMs = options.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS;
     this.log = options.log ?? (() => undefined);
     const injectedLocate = options.locate;

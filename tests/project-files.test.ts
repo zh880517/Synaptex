@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  existsSync, linkSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync,
+  existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -104,7 +104,65 @@ test('损坏、重复键、禁用和同名冲突均不覆盖文件或暴露原�
   }
 });
 
-test('拒绝目录链接、文件硬链接和经目录链接进入的工作区', t => {
+test('Codex 识别项目内的目录联接，接入写到真实目录并保留联接', t => {
+  const root = workspace(t);
+  const real = path.join(root, '.agents', 'codex');
+  const alias = path.join(root, '.codex');
+  mkdirSync(real, { recursive: true });
+  symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const file = path.join(real, 'config.toml');
+  writeFileSync(file, '# keep\n');
+  assert.equal(projectAgents(root, url).find(x => x.id === 'codex')?.connected, false);
+  connectProjectAgent(root, url, 'codex');
+  assert.equal(projectAgents(root, url).find(x => x.id === 'codex')?.connected, true);
+  assert.ok(lstatSync(alias).isSymbolicLink());
+  assert.ok(readFileSync(file, 'utf8').startsWith('# keep\n'));
+  assert.equal(readFileSync(path.join(alias, 'config.toml'), 'utf8'), readFileSync(file, 'utf8'));
+});
+
+test('Claude 的项目内双硬链接保留同一文件、原有配置和重复接入幂等性', t => {
+  const root = workspace(t);
+  mkdirSync(path.join(root, '.claude'));
+  mkdirSync(path.join(root, '.agents', 'claude'), { recursive: true });
+  const first = path.join(root, '.mcp.json');
+  const peer = path.join(root, '.agents', 'claude', 'mcp.json');
+  const original = '{"mcpServers":{"other":{"command":"保留我","n":9223372036854775807}}}';
+  writeFileSync(peer, original);
+  linkSync(peer, first);
+  const identity = lstatSync(peer, { bigint: true }).ino;
+  const view = () => projectAgents(root, url).find(x => x.id === 'claude')!;
+  assert.equal(view().error, undefined);
+  assert.equal(readFileSync(peer, 'utf8'), original);
+  connectProjectAgent(root, url, 'claude');
+  const saved = readFileSync(peer, 'utf8');
+  assert.equal(JSON.parse(saved).mcpServers.synaptex.url, url);
+  assert.ok(saved.includes('保留我') && saved.includes('9223372036854775807'));
+  assert.ok(view().connected);
+  connectProjectAgent(root, url, 'claude');
+  for (const file of [first, peer]) {
+    assert.equal(lstatSync(file, { bigint: true }).ino, identity);
+    assert.equal(lstatSync(file).nlink, 2);
+    assert.equal(readFileSync(file, 'utf8'), saved);
+  }
+  linkSync(peer, path.join(workspace(t), 'third.json'));
+  assert.match(view().error!, /链接/);
+  assert.throws(() => connectProjectAgent(root, url, 'claude'), /链接/);
+});
+
+test('即使文件名匹配，Claude 硬链接的另一端也不能经联接指向外部', t => {
+  const root = workspace(t);
+  const other = workspace(t);
+  mkdirSync(path.join(root, '.claude'));
+  mkdirSync(path.join(root, '.agents'));
+  symlinkSync(other, path.join(root, '.agents', 'claude'), process.platform === 'win32' ? 'junction' : 'dir');
+  const external = path.join(other, 'mcp.json');
+  writeFileSync(external, '{}');
+  linkSync(external, path.join(root, '.mcp.json'));
+  assert.throws(() => connectProjectAgent(root, url, 'claude'), /链接/);
+  assert.equal(readFileSync(external, 'utf8'), '{}');
+});
+
+test('拒绝外部目录链接、未知文件硬链接和经目录链接进入的工作区', t => {
   const root = workspace(t);
   const other = workspace(t);
   const alias = path.join(root, '.codex');

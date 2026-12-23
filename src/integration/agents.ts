@@ -239,6 +239,7 @@ export class Projects {
     const item = this.find(body.id);
     const root = item.path;
     const url = origin + '/mcp/' + item.id;
+    if (action === 'graph-status') return this.graph.status(root);
     if (action === 'graph') return this.graph.enable(root);
     if (action === 'connect') {
       if (typeof body.agent !== 'string') invalid('请选择接入工具。');
@@ -265,6 +266,8 @@ export class Projects {
     let docs;
     try { docs = knowledge(root, documents); }
     catch { docs = { error: '无法读取 .synaptex/config.json，请检查格式和目录权限。' }; }
-    return { project: item, docs, integration: buildMcpIntegrationView(url, root), graph: await this.graph.status(root) };
+    // 大项目的 CLI 检查较慢。页面独立请求，已有 API 调用方仍可一次获取完整概览。
+    return { project: item, docs, integration: buildMcpIntegrationView(url, root),
+      graph: body.deferGraph === true ? undefined : await this.graph.status(root) };
   }
 }

@@ -151,10 +151,13 @@ test('保存文档目录立即建立独立库并监听，重选范围清理旧�
   const first = await post('folder', { id, digest: initial.docs.digest, folder: 'docs' });
   assert.equal(existsSync(db), true);
   assert.deepEqual(documents.workspaces(), [root]);
-  assert.deepEqual(first.docs.index, { state: 'ready', documents: 1, sections: 1 });
+  const { lastSyncedAt, ...counts } = first.docs.index;
+  assert.ok(Number.isFinite(Date.parse(lastSyncedAt)));
+  assert.deepEqual(counts, { state: 'ready', documents: 1, sections: 1 });
   assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).include, ['docs/**/*.md']);
   const prefix = 'markdown://workspace/';
   assert.ok(await documents.document(root, prefix + 'docs/a.md'));
+  assert.equal((await post('status', { id })).docs.index.lastSyncedAt, lastSyncedAt);
   const next = await post('folder', { id, digest: first.docs.digest, folder: 'other' });
   assert.equal(next.docs.index.documents, 1);
   assert.equal(await documents.document(root, prefix + 'docs/a.md'), undefined);
@@ -163,6 +166,18 @@ test('保存文档目录立即建立独立库并监听，重选范围清理旧�
   writeFileSync(path.join(root, 'other/b.md'), '# New\n\nAdded');
   assert.equal((await post('sync', { id })).docs.index.documents, 2);
   assert.equal(readFileSync(config, 'utf8'), before);
+});
+
+test('概览可以独立检查 CodeGraph，CLI 缺失时不提供初始化入口', async t => {
+  const { root, post } = await setup(t);
+  const { id } = await post('add', { path: root });
+  const overview = await post('status', { id, deferGraph: true });
+  assert.equal(overview.graph, undefined);
+  assert.ok(overview.docs && overview.integration);
+  const graph = await post('graph-status', { id });
+  assert.equal(graph.canInitialize, false);
+  assert.match(graph.message, /服务.*CLI/);
+  assert.deepEqual((await post('status', { id })).graph, graph);
 });
 
 test('知识库范围只取工作区本地配置，外部改动、移走和恢复均不写入服务设置', async t => {

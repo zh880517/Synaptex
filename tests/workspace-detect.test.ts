@@ -66,6 +66,17 @@ function recording(handler: (call: Call, index: number) => CommandResult | Promi
 const FAKE_CLI: CodeGraphCommand = { command: 'codegraph', args: [] };
 
 describe('T4 CodeGraph 检测：status/sync/缓存', () => {
+  it('大型项目可覆盖 CLI 检测时限，保留问答预算上限，异常值沿用默认', async () => {
+    for (const [value, expected] of [['20000', 20000], ['30001', 5000], ['0', 5000], ['bad', 5000]] as const) {
+      const { run, calls } = recording(() => ok(status()));
+      const detector = createCodeGraphDetector({ env: { SYNAPTEX_CODEGRAPH_STATUS_TIMEOUT_MS: value },
+        locate: () => FAKE_CLI, run });
+      await detector.ensureFresh(WS);
+      assert.equal(calls[0]?.options.timeoutMs, expected);
+      await detector.ensureFresh(WS, 2000);
+      assert.ok(calls[1]!.options.timeoutMs <= 2000);
+    }
+  });
   it('CLI 不存在 → 不可用且不缓存、不调用 runner', async () => {
     const { run, calls } = recording(() => ok(status()));
     const detector = createCodeGraphDetector({

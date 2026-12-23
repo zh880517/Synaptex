@@ -93,9 +93,15 @@
             <svg aria-hidden="true"><use href="/icons.svg#folder"/></svg>
             <div><h3>本地工作区知识库</h3><p class="syn-hint" id="project-docs"></p></div>
             <span id="docs-state" class="project-badge" role="status"></span>
-            <button type="button" class="syn-btn syn-btn-ghost syn-btn-small" id="docs-sync" hidden>同步索引</button>
             <button type="button" class="syn-btn syn-btn-small" id="folder-edit">选择文件夹并启用</button>
             <button type="button" class="syn-btn syn-btn-small" id="source-add" hidden>添加来源</button>
+            <details class="project-sync" id="docs-more" hidden>
+              <summary class="syn-btn syn-btn-ghost syn-btn-small">更多操作</summary>
+              <div>
+                <button type="button" class="syn-btn syn-btn-ghost syn-btn-small" id="docs-sync">重新同步</button>
+                <p class="syn-hint">若文档更新后仍查到旧内容，可重新核对所有来源的文件和正文。</p>
+              </div>
+            </details>
           </div>
           <div id="document-sources"></div>
         </section>

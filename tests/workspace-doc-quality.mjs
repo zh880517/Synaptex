@@ -72,6 +72,10 @@ const access = [
   ['在 Claude 里接入项目会改到哪个配置', [/Claude/, /\.mcp\.json/, /一键接入/]],
   ['如何给仓库取个别名', [/名称/, /文件夹名/, /改名/]],
   ['怎么让项目用上代码索引', [/启用/, /CodeGraph/, /初始化/]],
+  ['我自己能运行 CodeGraph，Windows 服务却说没找到怎么办', [/服务账户/, /SYNAPTEX_CODEGRAPH_PATH/, /重启/]],
+  ['项目的 .codex 目录联接到仓库内部，写入配置会拆开吗', [/联接/, /保留/, /config\.toml/]],
+  ['Claude 的两个配置文件共用硬链接，能直接接入吗', [/硬链接/, /\.agents\/claude\/mcp\.json/, /原位/]],
+  ['点刷新状态会触发文件扫描并改变最近同步时间吗', [/最近同步/, /刷新状态/, /扫描/]],
   ['从列表里移除一个项目还会保留文档吗', [/移出/, /保留/, /地址/]],
 ];
 const questions = [...cases, ...followups, ...validation, ...access, ...controls];

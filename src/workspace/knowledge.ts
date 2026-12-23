@@ -154,6 +154,7 @@ class WorkspaceIndex {
   private debounce?: NodeJS.Timeout;
   private retry?: NodeJS.Timeout;
   private running?: Promise<void>;
+  private lastSyncedAt?: string;
   private embedding = false;
   private scan = true;
   private verifyContents = true;
@@ -298,7 +299,7 @@ class WorkspaceIndex {
       const revision = publicationRevision(mount.directory);
       return !revision || this.publications.get(mount.id) !== this.stamp(mount, revision);
     })) return { state: 'pending' as const };
-    return { state: 'ready' as const, ...this.store.counts(),
+    return { state: 'ready' as const, lastSyncedAt: this.lastSyncedAt, ...this.store.counts(),
       ...(this.config.version === 2 && { bySource: this.store.countsBySource() }) };
   }
 
@@ -333,6 +334,7 @@ class WorkspaceIndex {
 
   private async drain(): Promise<void> {
     const signal = this.controller.signal;
+    const syncing = this.scan || this.changed.size > 0 || this.pending.size > 0;
     while (this.scan || this.changed.size || this.pending.size) {
       // 仅发布信号和手动同步能触发这类目录的读取。普通目录的事件不会扫描它们。
       for (const [mount, stamp] of this.pending) {
@@ -377,6 +379,7 @@ class WorkspaceIndex {
         }
       }
     }
+    if (syncing) this.lastSyncedAt = new Date().toISOString();
     this.fill();
   }
 

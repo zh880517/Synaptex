@@ -1,11 +1,12 @@
 import {
-  closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync,
+  closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync,
+  realpathSync, statSync, writeSync, type BigIntStats,
 } from 'node:fs';
 import path from 'node:path';
 import { applyEdits, modify, visit } from 'jsonc-parser';
 import { parse as parseToml } from 'smol-toml';
 import { validateMarkdownRoot } from '../kb/markdown.js';
-import { nodeFileOps, serializeConfig, writeConfigAtomic } from '../settings/config-store.js';
+import { isStrictlyInside, nodeFileOps, serializeConfig, writeConfigAtomic } from '../settings/config-store.js';
 
 const targets = [
   { id: 'codex', label: 'Codex', path: '.codex/config.toml' },
@@ -19,33 +20,79 @@ const maxBytes = 1024 * 1024;
 // 只向页面返回预先编写的消息，避免解析器异常带出其它 server 的令牌、环境变量等。
 class ProjectFileError extends Error {}
 
-function readProjectFile(root: string, file: string): string | undefined {
+function projectFile(root: string, target: Target): string {
   if (validateMarkdownRoot(root) || path.relative(root, realpathSync.native(root)) !== ''
     || !lstatSync(root).isDirectory()) {
     throw new ProjectFileError('请选择普通本机项目目录，不能使用用户根目录或链接。');
   }
-  const dir = path.dirname(file);
+  const requested = path.join(root, target.path);
+  const dir = path.dirname(requested);
+  const real = realpathSync.native(dir);
+  if (path.relative(dir, real) && (target.id !== 'codex' || !isStrictlyInside(root, real))) {
+    throw new ProjectFileError('配置目录不能通过链接指向工作区外。');
+  }
+  const file = path.join(real, path.basename(requested));
   const codexHome = process.env.CODEX_HOME?.trim();
-  if (codexHome && path.relative(file, path.join(codexHome, 'config.toml')) === '') {
-    throw new ProjectFileError('不能修改 Codex 用户级配置。');
+  if (codexHome && target.id === 'codex') {
+    const home = lstatSync(codexHome, { throwIfNoEntry: false }) ? realpathSync.native(codexHome) : codexHome;
+    if (!path.relative(real, home)) throw new ProjectFileError('不能修改 Codex 用户级配置。');
   }
-  const parent = lstatSync(dir, { throwIfNoEntry: false });
-  if (!parent) return;
-  if (!parent.isDirectory() || parent.isSymbolicLink() || path.relative(dir, realpathSync.native(dir)) !== '') {
-    throw new ProjectFileError('配置目录必须是普通目录，不能经过链接。');
+  return file;
+}
+
+// 只有这两个项目路径能完整解释链接计数时才允许共享。不能仅凭 nlink 判断归属。
+function checkLinks(root: string, file: string, info: BigIntStats): void {
+  if (info.isFile() && info.nlink === 1n) return;
+  if (info.isFile() && info.nlink === 2n && file === path.join(root, '.mcp.json')) {
+    const peer = path.join(root, '.agents', 'claude', 'mcp.json');
+    const other = lstatSync(peer, { bigint: true, throwIfNoEntry: false });
+    if (other?.isFile() && other.nlink === 2n && other.dev === info.dev && other.ino === info.ino
+      && !path.relative(peer, realpathSync.native(peer))) return;
   }
+  throw new ProjectFileError('配置存在无法确认归属的链接，请检查项目配置。');
+}
+
+function readProjectFile(root: string, file: string): { text?: string; info?: BigIntStats } {
   const before = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  if (!before) return;
-  if (!before.isFile() || before.nlink !== 1n) throw new ProjectFileError('配置必须是无链接的普通文件。');
+  if (!before) return {};
+  checkLinks(root, file, before);
   if (before.size > BigInt(maxBytes)) throw new ProjectFileError('配置超过 1 MiB，请手动检查。');
   const fd = openSync(file, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW));
   try {
     const info = fstatSync(fd, { bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || info.dev !== before.dev || info.ino !== before.ino
+    if (!info.isFile() || info.nlink !== before.nlink || info.dev !== before.dev || info.ino !== before.ino
       || info.size !== before.size || path.relative(file, realpathSync.native(file)) !== '') {
       throw new ProjectFileError('配置已变化，请刷新后重试。');
     }
-    return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd));
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd)), info };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// 原子替换单个路径会拆散硬链接。复核打开的文件和两个名字，再通过同一描述符写回。
+function updateShared(root: string, file: string, before: BigIntStats, original: string, next: string) {
+  const fd = openSync(file, constants.O_RDWR | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW));
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    if (info.ino !== before.ino || info.dev !== before.dev || info.nlink !== 2n || info.size !== before.size
+      || path.relative(file, realpathSync.native(file))) throw new ProjectFileError('配置已变化，请刷新后重试。');
+    checkLinks(root, file, info);
+    const bytes = readFileSync(fd);
+    if (new TextDecoder('utf-8', { fatal: true }).decode(bytes) !== original) {
+      throw new ProjectFileError('配置已变化，请刷新后重试。');
+    }
+    const write = (data: Buffer) => {
+      if (writeSync(fd, data, 0, data.length, 0) !== data.length) throw new Error('写入不完整');
+      ftruncateSync(fd, data.length);
+      fsyncSync(fd);
+    };
+    try {
+      write(Buffer.from((bytes.length > Buffer.byteLength(original) ? '\uFEFF' : '') + next));
+    } catch (error) {
+      write(bytes);
+      throw error;
+    }
   } finally {
     closeSync(fd);
   }
@@ -102,20 +149,24 @@ function append(text: string | undefined, codex: boolean, url: string): string {
 
 function inspect(root: string, url: string, target: Target, connect: boolean): ProjectAgent {
   try {
-    const file = path.join(root, target.path);
+    const file = projectFile(root, target);
     const codex = target.id === 'codex';
-    const original = readProjectFile(root, file);
+    const { text: original, info } = readProjectFile(root, file);
     if (connected(original, codex, url)) return { ...target, connected: true };
     const next = append(original, codex, url);
     if (Buffer.byteLength(next) > maxBytes || !connected(next, codex, url)) {
       throw new ProjectFileError('无法安全合并配置，请手动检查。');
     }
-    if (connect) {
+    if (connect && info?.nlink === 2n && original !== undefined) {
+      updateShared(root, file, info, original, next);
+    } else if (connect) {
       writeConfigAtomic(file, next, {
         fs: {
           ...nodeFileOps,
           rename(from, to) {
-            if (readProjectFile(root, file) !== original) throw new Error('配置已变化');
+            if (projectFile(root, target) !== file) throw new Error('配置目录已变化');
+            const current = readProjectFile(root, file);
+            if (current.text !== original || current.info?.nlink !== info?.nlink) throw new Error('配置已变化');
             nodeFileOps.rename(from, to);
           },
         },
@@ -134,7 +185,10 @@ function inspect(root: string, url: string, target: Target, connect: boolean): P
 function hasAgentDirectory(root: string, target: Target): boolean {
   try {
     const dir = lstatSync(path.join(root, '.' + target.id), { throwIfNoEntry: false });
-    return !!dir && dir.isDirectory() && !dir.isSymbolicLink();
+    if (dir?.isDirectory() && !dir.isSymbolicLink()) return true;
+    if (target.id !== 'codex' || !dir?.isSymbolicLink()) return false;
+    const alias = path.join(root, '.codex');
+    return isStrictlyInside(root, realpathSync.native(alias)) && statSync(alias).isDirectory();
   } catch {
     return false;
   }

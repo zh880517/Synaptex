@@ -9,6 +9,8 @@ let renderSettings;
 let revision = 0;
 let reload = 0;
 let poll;
+let graphPoll;
+let graphRevision = 0;
 
 function post(action, body) {
   return api('POST', '/api/projects/' + action, body);
@@ -59,6 +61,9 @@ function menu(open) {
 
 function selectProject(project) {
   current = project;
+  ++graphRevision;
+  clearTimeout(graphPoll);
+  byId('docs-more').open = false;
   ++revision;
   clearTimeout(poll);
   const location = new URL(window.location.href);
@@ -75,7 +80,10 @@ function selectProject(project) {
   renderSettings(null, current);
   selectProjectSearch(projects, project);
   feedback('');
-  if (project) void loadIntegration();
+  if (project) {
+    void loadIntegration();
+    void loadGraph();
+  }
 }
 
 async function refreshList(preferred) {
@@ -91,18 +99,32 @@ async function refreshList(preferred) {
 }
 
 function renderGraph(graph) {
-  clearTimeout(poll);
   const status = byId('graph-state');
-  status.textContent = graph.running ? '初始化中' : graph.enabled ? '已启用' : '未启用';
+  status.textContent = graph.running ? '初始化中' : graph.enabled ? '已启用' : graph.canInitialize ? '未启用' : '需检查';
   status.classList.toggle('is-ok', graph.enabled);
   byId('graph-message').textContent = graph.message === '已启用' ? '可在回答中查证本项目代码' : graph.message;
-  byId('graph-enable').hidden = graph.enabled || graph.running;
-  if (graph.running) poll = setTimeout(() => loadIntegration(), 2500);
+  byId('graph-enable').hidden = !graph.canInitialize;
+  if (graph.running) graphPoll = setTimeout(() => loadGraph(), 2500);
+}
+
+async function loadGraph(enable = false) {
+  const request = ++graphRevision;
+  clearTimeout(graphPoll);
+  const badge = byId('graph-state');
+  badge.classList.remove('is-ok');
+  badge.textContent = enable ? '初始化中' : '检查中';
+  byId('graph-enable').hidden = true;
+  byId('graph-message').textContent = enable ? '正在建立代码索引，完成后自动更新。' : '正在检查当前项目的代码索引…';
+  try {
+    const graph = await post(enable ? 'graph' : 'graph-status', { id: current.id });
+    if (request === graphRevision) renderGraph(graph);
+  } catch (err) {
+    if (request === graphRevision) renderGraph({ message: describeError(err) });
+  }
 }
 
 function renderOverview(result) {
   byId('project-details').hidden = false;
-  renderGraph(result.graph);
   documents = result.docs;
   const sources = documents.sources ?? [];
   const configured = !!documents.include?.length || sources.length > 0;
@@ -110,25 +132,29 @@ function renderOverview(result) {
   const missing = sources.some(source => source.authorized && !source.available);
   const index = documents.index;
   const indexing = index?.state === 'indexing';
+  const published = sources.filter(source => source.sync === 'publish').length;
+  const mode = !published ? '自动监听' : published === sources.length ? '发布后首次查询自动同步' : '自动监听与按批发布';
   const folder = documents.folder === '.' ? current.path : documents.folder || documents.include?.join('、');
   const scope = [
     folder,
     documents.exclude?.length ? '排除 ' + documents.exclude.join('、') : '',
     sources.length ? sources.length + ' 个来源' : documents.folder === null ? '在 .synaptex/config.json 中编辑' : '',
     index?.state === 'ready' ? index.documents + ' 篇文档 · ' + index.sections + ' 个章节' : '',
+    configured && !blocked && !missing ? mode : '',
+    index?.lastSyncedAt ? '最近同步 ' + new Date(index.lastSyncedAt).toLocaleString('zh-CN', { hour12: false }) : '',
   ].filter(Boolean).join(' · ');
   byId('project-docs').textContent = documents.error || scope || '选好 Markdown 目录后自动生成配置并建立索引';
   const status = byId('docs-state');
   status.textContent = documents.error ? '需检查' : blocked ? '待授权' : missing ? '目录不可用' : indexing ? '索引中' : index?.state === 'pending' ? '待同步'
-    : configured ? '已启用' : '未启用';
+    : configured ? '自动同步' : '未启用';
   status.classList.toggle('is-ok', configured && !blocked && !missing && !indexing && index?.state !== 'pending');
   const edit = byId('folder-edit');
   edit.hidden = !!documents.error || documents.folder === null;
   edit.textContent = configured ? '修改文件夹' : '选择文件夹并启用';
   edit.classList.toggle('syn-btn-ghost', configured);
   edit.disabled = indexing;
-  byId('docs-sync').hidden = !configured;
-  byId('docs-sync').disabled = indexing || blocked;
+  byId('docs-more').hidden = !configured;
+  byId('docs-sync').disabled = indexing || blocked || missing;
   byId('source-add').hidden = !configured;
   byId('source-add').disabled = indexing;
   const list = byId('document-sources');
@@ -138,7 +164,7 @@ function renderOverview(result) {
     const text = el('div');
     const counts = index?.bySource?.find(item => item.sourceId === source.id);
     text.append(el('strong', null, source.name), el('p', 'syn-hint', source.root),
-      el('p', 'syn-hint', [source.id, source.sync === 'publish' ? '按批发布 · 不监听' : '自动监听', source.include.join('、'),
+      el('p', 'syn-hint', [source.id, source.sync === 'publish' ? '按批发布 · 发布后首次查询自动同步' : '自动监听', source.include.join('、'),
         source.exclude.length ? '排除 ' + source.exclude.join('、') : '',
         index?.state === 'ready' ? (counts?.documents ?? 0) + ' 篇文档' : ''].filter(Boolean).join(' · ')));
     row.append(text);
@@ -164,7 +190,7 @@ function renderOverview(result) {
     });
     list.append(row);
   }
-  if (indexing && !result.graph.running) poll = setTimeout(() => loadIntegration(), 1500);
+  if (indexing) poll = setTimeout(() => loadIntegration(), 1500);
   renderSettings(result.integration, current);
   const agents = result.integration.agents;
   byId('project-mcp').hidden = !agents.length;
@@ -212,18 +238,13 @@ export async function loadIntegration(action = 'status', body = {}) {
     byId('docs-state').textContent = '索引中';
     byId('docs-state').classList.remove('is-ok');
     feedback(action !== 'sync' ? '正在保存本地配置并建立索引…' : '正在同步工作区文档…');
-  } else if (action === 'graph') {
-    byId('graph-enable').hidden = true;
-    byId('graph-state').textContent = '初始化中';
-    byId('graph-message').textContent = '正在建立代码索引，完成后自动更新。';
   } else {
     feedback(action === 'connect' ? '正在写入项目配置…' : '正在检查工作区…');
   }
   try {
-    const result = await post(action, { id: current.id, ...body });
+    const result = await post(action, { id: current.id, ...body, deferGraph: true });
     if (id !== revision) return;
-    if (action === 'graph') renderGraph(result);
-    else renderOverview(result);
+    renderOverview(result);
     if (indexing) {
       resetSearch();
       if (result.docs.sources?.some(source => !source.authorized)) feedback('请授权所列目录或移除未授权来源，工作区已暂停检索。');
@@ -388,8 +409,22 @@ export function bindProjects(render) {
   byId('project-refresh').addEventListener('click', () => refreshList(current?.id));
   byId('folder-edit').addEventListener('click', () => chooseKnowledgeFolder());
   byId('source-add').addEventListener('click', () => chooseKnowledgeFolder('add'));
-  byId('docs-sync').addEventListener('click', () => loadIntegration('sync'));
-  byId('graph-enable').addEventListener('click', () => loadIntegration('graph'));
+  const more = byId('docs-more');
+  document.addEventListener('click', event => {
+    if (more.open && !more.contains(event.target)) more.open = false;
+  });
+  more.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      more.open = false;
+      more.querySelector('summary').focus();
+    }
+  });
+  byId('docs-sync').addEventListener('click', () => {
+    more.open = false;
+    more.querySelector('summary').focus();
+    void loadIntegration('sync');
+  });
+  byId('graph-enable').addEventListener('click', () => loadGraph(true));
   byId('project-browse').addEventListener('click', browseDirectory);
   byId('project-path').addEventListener('input', () => { byId('project-name').placeholder = '默认使用文件夹名'; });
   byId('project-remove').addEventListener('click', () => saveProject('remove'));
