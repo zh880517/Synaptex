@@ -9,18 +9,36 @@ const pattern = z.string().min(1).max(512).refine(value =>
   value === value.trim() && !/[\\:\0!{}\[\]()|]/.test(value)
   && value.split('/').every(part => part && part !== '.' && part !== '..'
     && (!part.includes('**') || part === '**')));
-const schema = z.object({
-  version: z.literal(1),
+const scope = z.object({
   include: z.array(pattern).min(1),
   exclude: z.array(pattern).default([]),
 }).strict();
+const directory = z.string().min(1).max(1024).refine(value => {
+  if (path.isAbsolute(value)) return !validateMarkdownRoot(value) && !value.split(/[\\/]/).includes('..');
+  const relative = value.replace(/^\.\//, '');
+  return value === '.' || (value.trim() === value && isVisiblePath(relative));
+});
+const source = scope.extend({
+  id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
+  name: z.string().trim().min(1).max(80).regex(/^[^\u0000-\u001f]+$/),
+  root: directory,
+  sync: z.enum(['watch', 'publish']).optional(),
+});
+export const schema = z.discriminatedUnion('version', [
+  scope.extend({ version: z.literal(1) }),
+  z.object({ version: z.literal(2), sources: z.array(source).min(1).max(32) }).strict(),
+]).refine(config => config.version === 1 ||
+  new Set(config.sources.map(item => item.id.toLowerCase())).size === config.sources.length);
+
+export type DocumentScope = z.output<typeof scope>;
+export type DocumentSource = z.output<typeof source>;
 export type KnowledgeConfig = z.output<typeof schema>;
 
 /** 配置、数据库及 SQLite 辅助文件不能经链接指向其他工作区或已有文件。 */
 function regularFile(file: string) {
   const info = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (info && (!info.isFile() || info.nlink !== 1n)) {
-    throw new Error('.synaptex/' + path.basename(file) + ' 必须是无链接的普通文件');
+    throw new Error(path.basename(file) + ' 必须是无链接的普通文件');
   }
   return info;
 }
@@ -77,14 +95,14 @@ function matches(relative: string, glob: string): boolean {
     : path.matchesGlob(relative, glob);
 }
 
-export function matchesDocument(config: KnowledgeConfig, relative: string): boolean {
+export function matchesDocument(config: DocumentScope, relative: string): boolean {
   return isMarkdownPath(relative)
     && config.include.some(glob => matches(relative, glob))
     && !config.exclude.some(glob => matches(relative, glob));
 }
 
 /** 仅剪掉确定不可能命中的目录，避免 docs 限定的工作区遍历整个工程。 */
-export function mayContainDocument(config: KnowledgeConfig, relative: string): boolean {
+export function mayContainDocument(config: DocumentScope, relative: string): boolean {
   if (!isVisiblePath(relative)) return false;
   if (config.exclude.some(glob => glob.endsWith('/**') && matches(relative, glob.slice(0, -3)))) return false;
   const directories = relative.split('/');
@@ -96,4 +114,30 @@ export function mayContainDocument(config: KnowledgeConfig, relative: string): b
     }
     return true;
   });
+}
+
+export function documentSources(config: KnowledgeConfig): DocumentSource[] {
+  if (config.version === 2) return config.sources;
+  return [{ id: 'workspace', name: '工作区文档', root: '.', include: config.include, exclude: config.exclude }];
+}
+
+/** 每批发布只有一个标记。仅在请求入口读取，不监听目录，也不按定时器轮询。 */
+export function publicationRevision(directory: string): string | undefined {
+  const file = path.join(directory, '.synaptex-revision');
+  const stat = regularFile(file);
+  if (!stat) return;
+  if (stat.size > 64n) throw new Error('发布标记过大');
+  const fd = openSync(file, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW));
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    if (!info.isFile() || info.nlink !== 1n || info.dev !== stat.dev || info.ino !== stat.ino ||
+        path.relative(file, realpathSync.native(file))) throw new Error('发布标记读取期间发生变化');
+    const bytes = Buffer.alloc(65);
+    const n = readSync(fd, bytes);
+    const revision = bytes.toString('utf8', 0, n).trim();
+    if (n !== Number(stat.size) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(revision)) {
+      throw new Error('无效的 .synaptex-revision 发布标记');
+    }
+    return revision;
+  } finally { closeSync(fd); }
 }

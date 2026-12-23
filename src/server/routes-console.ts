@@ -210,7 +210,7 @@ export async function handleConsoleRequest(
         const close = () => controller.abort();
         res.once('close', close);
         try {
-          const result = await projects.chooseFolder(body.id, controller.signal);
+          const result = await projects.chooseFolder(body.id, controller.signal, body.source === true);
           if (!res.destroyed) sendJson(res, 200, result);
         } catch (err) {
           if (!controller.signal.aborted) throw err;

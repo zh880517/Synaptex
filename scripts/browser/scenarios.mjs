@@ -378,7 +378,7 @@ async function verifyWorkspaceDocuments({ page, url, sandbox, shot }) {
   assert.equal(await results.locator('li').count(), 0);
 }
 
-async function verifyProjectOverview({ page, url, sandbox, shot }) {
+async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
   await page.setViewportSize({ width: 1240, height: 850 });
   await page.goto(url + '/settings');
   await ready(page);
@@ -456,6 +456,27 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   const synced = page.waitForResponse(r => r.url().endsWith('/api/projects/sync'));
   await page.click('#docs-sync');
   assert.equal((await synced).status(), 200);
+  const outside = makeTempDir('published-', sandbox);
+  writeFileSync(path.join(outside, 'hello.md'), '# External\n\nPublished');
+  writeFileSync(path.join(outside, '.synaptex-revision'), '12345678-1234-4123-8123-123456789abc');
+  const external = { id: 'guides', name: '外部指南', root: outside, sync: 'publish', include: ['**/*.md'], exclude: [] };
+  service.workspaceRuntime.knowledge.grants.update(main, [external], external);
+  writeFileSync(configFile, JSON.stringify({ version: 2, sources: [
+    { id: 'local', name: '本地指南', root: './docs', include: ['**/*.md'] }, external,
+  ] }));
+  await page.click('#project-refresh');
+  const sources = page.locator('#document-sources');
+  await sources.getByText('外部指南', { exact: true }).waitFor();
+  await page.click('#docs-sync');
+  await page.locator('#project-docs').filter({ hasText: '2 篇文档' }).waitFor();
+  assert.match(await sources.textContent(), /按批发布 · 不监听/);
+  await shot(page, 'project-sources');
+  await sources.getByText('撤销授权').click();
+  await page.locator('#docs-state').filter({ hasText: '待授权' }).waitFor();
+  assert.ok(await page.isDisabled('#docs-sync'));
+  await sources.locator('.project-row').filter({ hasText: '外部指南' }).getByText('移除').click();
+  await page.locator('#project-docs').filter({ hasText: '1 篇文档' }).waitFor();
+  assert.ok(existsSync(path.join(outside, 'hello.md')));
   for (const agent of ['codex', 'claude', 'agents']) {
     const button = page.locator('[data-agent="' + agent + '"]');
     await button.click();

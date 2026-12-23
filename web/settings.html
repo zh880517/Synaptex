@@ -95,7 +95,9 @@
             <span id="docs-state" class="project-badge" role="status"></span>
             <button type="button" class="syn-btn syn-btn-ghost syn-btn-small" id="docs-sync" hidden>同步索引</button>
             <button type="button" class="syn-btn syn-btn-small" id="folder-edit">选择文件夹并启用</button>
+            <button type="button" class="syn-btn syn-btn-small" id="source-add" hidden>添加来源</button>
           </div>
+          <div id="document-sources"></div>
         </section>
         <section class="syn-panel project-panel" id="project-mcp" hidden>
           <div class="project-head"><h3>MCP 接入</h3><span class="syn-hint" id="agent-count"></span></div>
@@ -505,7 +507,7 @@
     <table class="syn-table">
       <thead><tr><th>工具</th><th>用途</th></tr></thead>
       <tbody>
-        <tr><td><code>synaptex_answer</code></td><td>接入地址已绑定 <code>workspace</code>，只需传入问题 <code>query</code>。</td></tr>
+        <tr><td><code>synaptex_answer</code></td><td>接入地址已绑定 <code>workspace</code>，传入问题 <code>query</code>，可用 <code>source</code> 指定来源 ID。按批发布的工作区由 DSH 生成答案。</td></tr>
       </tbody>
     </table>
 

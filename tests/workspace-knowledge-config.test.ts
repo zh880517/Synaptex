@@ -84,6 +84,7 @@ test('枚举、单文件刷新、直接读取统一应用路径过滤，监听�
     version: 1, include: ['README.md', 'docs/**/*.md', 'pkg-?/docs/*.md'], exclude: ['**/Archive/**', '**/secret.md'],
   }));
   const config = readKnowledgeConfig(root)!;
+  assert.ok(config.version === 1);
   const subdirs = ['docs', 'docs/参考', 'pkg-a', 'pkg-a/docs'];
   for (const name of [...subdirs, 'docs/Archive', 'pkg-a/docs/sub', 'src', '.private']) mkdirSync(path.join(root, name));
   const paths = ['README.md', 'docs/b.md', 'docs/参考/空 格#%.md', 'pkg-a/docs/b.md'];
@@ -116,6 +117,7 @@ test('本仓库只同步知识库成稿，扩大文档根目录时仍显式排�
   mkdirSync(dir);
   copyFileSync(path.join(WORKSPACE_ROOT, '.synaptex/config.json'), file);
   const config = readKnowledgeConfig(root)!;
+  assert.ok(config.version === 1);
   assert.ok(matchesDocument(config, 'docs/knowledge/workspace-documents.md'));
   assert.ok(matchesDocument(config, 'docs/knowledge/topics/setup.md'));
   for (const other of ['README.md', 'docs/README.md', 'docs/plans.md', 'docs/development/testing-safety.md']) {
@@ -124,4 +126,20 @@ test('本仓库只同步知识库成稿，扩大文档根目录时仍显式排�
   const wider = { ...config, include: ['docs/**/*.md'] };
   assert.equal(mayContainDocument(wider, 'docs/development'), false);
   assert.equal(matchesDocument(wider, 'docs/development/plans/backlog.md'), false);
+});
+
+test('多个来源要求唯一 ID、严格路径与明确的收录范围', t => {
+  const { dir, file } = workspace(t);
+  mkdirSync(dir);
+  const source = { id: 'guide', name: '指南', root: './Docs', include: ['**/*.md'] };
+  const check = (sources: object[]) => {
+    writeFileSync(file, JSON.stringify({ version: 2, sources }));
+    return readKnowledgeConfig(path.dirname(dir));
+  };
+  assert.equal(check([source])?.version, 2);
+  assert.throws(() => check([]), /配置无效/);
+  for (const change of [{ id: 'Guide' }, { id: '../bad' }, { root: '../docs' }, { root: 'docs/../x' },
+    { root: '.hidden' }, { root: 'foo\\bar' }, { root: 'node_modules/pkg' }, { include: [] }, { exclude: ['../**'] }]) {
+    assert.throws(() => check([source, { ...source, id: 'other', ...change }]), /配置无效/);
+  }
 });

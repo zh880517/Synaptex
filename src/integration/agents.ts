@@ -3,10 +3,10 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { isVisiblePath, validateMarkdownRoot } from '../kb/markdown.js';
-import { digestOf, serializeConfig, writeConfigAtomic } from '../settings/config-store.js';
+import { isStrictlyInside, digestOf, serializeConfig, writeConfigAtomic } from '../settings/config-store.js';
 import { SettingsError } from '../settings/errors.js';
 import type { WorkspaceKnowledge } from '../workspace/knowledge.js';
-import { readKnowledgeConfig } from '../workspace/knowledge-config.js';
+import { publicationRevision, readKnowledgeConfig, schema, documentSources, type DocumentSource } from '../workspace/knowledge-config.js';
 import { ProjectGraph } from '../workspace/project-graph.js';
 import { validateWorkspaceInput, workspacePathKey } from '../workspace/store.js';
 import { pickFolder, type FolderPicker } from './folder-picker.js';
@@ -44,13 +44,23 @@ function displayName(value: unknown, root: string) {
 
 function knowledge(root: string, documents?: WorkspaceKnowledge) {
   const config = readKnowledgeConfig(root);
-  const include = config?.include ?? [];
+  const include = config?.version === 1 ? config.include : [];
+  const sources = config?.version === 2 ? config.sources.map(source => {
+    const authorized = documents?.grants.allowed(root, source) ?? false;
+    const dir = path.resolve(root, source.root);
+    let available = false;
+    if (authorized) {
+      try { available = lstatSync(dir).isDirectory() && !path.relative(dir, realpathSync.native(dir)); }
+      catch { /* 目录暂时不可用时仍可从概览修改配置。 */ }
+    }
+    return { ...source, external: path.isAbsolute(source.root), authorized, available };
+  }) : undefined;
   const first = include[0];
-  const folder = !first ? '' : include.length !== 1 ? null : first === '**/*.md' ? '.'
+  const folder = sources ? null : !first ? '' : include.length !== 1 ? null : first === '**/*.md' ? '.'
     : /^[^*?]+\/\*\*\/\*\.md$/.test(first) ? first.slice(0, -8) : null;
   return {
-    folder, include, exclude: config?.exclude ?? [], digest: digestOf(JSON.stringify(config ?? null)),
-    index: config ? documents?.status(root, config) : undefined,
+    folder, include, sources, exclude: config?.version === 1 ? config.exclude : [], digest: digestOf(JSON.stringify(config ?? null)),
+    index: config && !sources?.some(source => !source.available) ? documents?.status(root, config) : undefined,
   };
 }
 
@@ -77,11 +87,73 @@ function documentFolder(root: string, raw: unknown): string {
   return relative;
 }
 
+function updateSources(root: string, body: Record<string, unknown>, documents: WorkspaceKnowledge, selected?: string) {
+  let config;
+  try { config = readKnowledgeConfig(root); }
+  catch { invalid('无法读取 .synaptex/config.json，请先检查配置。'); }
+  if (digestOf(JSON.stringify(config ?? null)) !== body.digest) {
+    throw new SettingsError('索引配置已变化，请刷新后重试。', { code: 'ECONFLICT' });
+  }
+  let sources = config ? documentSources(config) : [];
+  const previous = sources.find(source => source.id === body.sourceId);
+  if (body.sourceId !== undefined && !previous) invalid('未找到该文档来源。');
+  let approved: DocumentSource | undefined;
+  if (body.operation === 'revoke') {
+    if (!previous || !path.isAbsolute(previous.root)) invalid('请选择外部来源。');
+    documents.grants.update(root, sources.filter(source => source !== previous));
+    documents.release(root);
+    return;
+  }
+  if (body.operation === 'remove') {
+    if (!previous || sources.length < 2) invalid('请至少保留一个来源。');
+    sources = sources.filter(source => source !== previous);
+  } else {
+    if (!selected) invalid('请重新选择文件夹。');
+    const dir = rootDirectory(selected);
+    if (isStrictlyInside(dir, root)) invalid('不能把工作区的上级目录设为来源。');
+    if (body.operation === 'authorize') {
+      if (!previous || workspacePathKey(path.resolve(root, previous.root)) !== workspacePathKey(dir)) {
+        invalid('所选文件夹与待授权来源不一致。');
+      }
+      approved = previous;
+    } else {
+      const internal = dir === root || isStrictlyInside(root, dir);
+      const folder = internal ? documentFolder(root, dir) : dir;
+      const base = path.basename(dir).replace(/[^a-z0-9_-]/gi, '').slice(0, 48).replace(/^[-_]+/, '') || 'docs';
+      let id = base;
+      for (let i = 2; sources.some(s => s.id.toLowerCase() === id.toLowerCase()); i++) id = base + '-' + i;
+      let sync: DocumentSource['sync'];
+      try { sync = publicationRevision(dir) ? 'publish' : undefined; }
+      catch { invalid('请检查所选目录的 .synaptex-revision 发布标记。'); }
+      approved = {
+        ...(sync && { sync }),
+        id: previous?.id ?? id, name: displayName(body.name, dir), root: folder,
+        include: previous?.include ?? ['**/*.md'], exclude: previous?.exclude ?? [],
+      };
+      if (previous && config?.version === 1) {
+        if (knowledge(root).folder === null) invalid('请在配置文件中编辑自定义范围。');
+        approved.include = ['**/*.md'];
+      }
+      if (previous) sources[sources.indexOf(previous)] = approved;
+      else sources.push(approved);
+    }
+  }
+  const keys = sources.map(source => workspacePathKey(path.resolve(root, source.root)));
+  if (new Set(keys).size !== keys.length) invalid('该目录已添加。');
+  const parsed = schema.safeParse({ version: 2, sources });
+  if (!parsed.success) invalid('文档来源配置无效，请检查路径和来源数量。');
+  const text = serializeConfig(parsed.data);
+  if (Buffer.byteLength(text) > 65536) invalid('索引配置过大。');
+  if (body.operation !== 'authorize') writeConfigAtomic(path.join(root, '.synaptex', 'config.json'), text);
+  documents.grants.update(root, sources, approved);
+}
+
 export function buildMcpIntegrationView(url: string, root: string) {
   return {
     server: { name: 'synaptex', transport: 'streamable-http', url, tools: ['synaptex_answer'] },
     manual: { prompt: '只在当前项目配置 synaptex（streamable-http），地址 ' + url
-      + '。保留其他服务器，不修改用户级配置。验证 synaptex_answer，仅需传 query，workspace 已由地址绑定。' },
+      + '。保留其他服务器，不修改用户级配置。workspace 已由地址绑定。用 synaptex_answer 提问。'
+      + '传入 query，可选用 source 指定工作区文档来源 ID，由 DSH 返回答案。' },
     agents: projectAgents(root, url),
   };
 }
@@ -90,6 +162,7 @@ export function buildMcpIntegrationView(url: string, root: string) {
 export class Projects {
   private readonly file: string;
   private picking = false;
+  private selection?: { id: unknown; token: string; path: string; expires: number };
 
   constructor(dir: string, private readonly graph = new ProjectGraph(), private readonly picker: FolderPicker = pickFolder) {
     this.file = path.join(dir, 'projects.json');
@@ -120,13 +193,22 @@ export class Projects {
     return item;
   }
 
-  async chooseFolder(id: unknown, signal: AbortSignal) {
+  async chooseFolder(id: unknown, signal: AbortSignal, source = false) {
     const root = id === undefined ? undefined : this.find(id).path;
     if (this.picking) throw new SettingsError('文件夹选择器已打开，请先完成选择。', { code: 'ECONFLICT' });
     this.picking = true;
     try {
       const selected = await this.picker(root, signal);
       if (!selected) return { path: null };
+      if (root && source) {
+        const dir = rootDirectory(selected);
+    if (isStrictlyInside(dir, root)) invalid('不能把工作区的上级目录设为来源。');
+        const token = randomUUID();
+        this.selection = { id, path: dir, token, expires: Date.now() + 5 * 60_000 };
+        const external = dir !== root && !isStrictlyInside(root, dir);
+        return { path: external ? dir : documentFolder(root, dir), token, external,
+          published: !!lstatSync(path.join(dir, '.synaptex-revision'), { throwIfNoEntry: false }) };
+      }
       return { path: root ? documentFolder(root, selected) : rootDirectory(selected) };
     } finally {
       this.picking = false;
@@ -147,6 +229,10 @@ export class Projects {
       const item = projects.find(p => p.id === body.id);
       if (!item) invalid('工作区未注册。');
       if (action === 'rename') item.name = displayName(body.name, item.path);
+      if (action === 'remove') {
+        documents?.grants.update(item.path, []);
+        documents?.release(item.path);
+      }
       this.save(action === 'remove' ? projects.filter(p => p !== item) : projects);
       return item;
     }
@@ -158,14 +244,22 @@ export class Projects {
       if (typeof body.agent !== 'string') invalid('请选择接入工具。');
       try { connectProjectAgent(root, url, body.agent); }
       catch (error) { invalid(error instanceof Error ? error.message : '写入失败，请检查项目配置。'); }
-    } else if (action === 'folder' || action === 'sync') {
+    } else if (action === 'folder' || action === 'source' || action === 'sync') {
       if (!documents) throw new SettingsError('工作区索引服务不可用。', { code: 'EUNAVAILABLE' });
+      if (action === 'source') {
+        const chosen = this.selection;
+        const valid = chosen && chosen.id === item.id && chosen.token === body.token && chosen.expires > Date.now();
+        if (valid) this.selection = undefined;
+        updateSources(root, body, documents, valid ? chosen.path : undefined);
+      }
       if (action === 'folder') setFolder(root, body.folder, body.digest);
       try {
-        await documents.synchronize(root);
+        const pending = action === 'source' && knowledge(root, documents).sources?.some(source => !source.authorized);
+        if (pending) documents.release(root);
+        else await documents.synchronize(root);
       } catch {
-        const prefix = action === 'folder' ? '本地配置已保存，' : '';
-        throw new SettingsError(prefix + '索引同步失败，请检查文档格式和目录权限后重试。', { code: 'EUNAVAILABLE' });
+        const prefix = action !== 'sync' ? '本地配置已保存，' : '';
+        throw new SettingsError(prefix + '索引同步失败，请检查文档格式、来源授权和目录权限后重试。', { code: 'EUNAVAILABLE' });
       }
     } else if (action !== 'status') invalid('未知工作区操作。');
     let docs;

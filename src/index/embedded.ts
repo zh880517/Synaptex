@@ -225,18 +225,23 @@ export class EmbeddedIndex {
   }
 
   search(sourceId: string, origin: string, query: string, vector?: Float32Array): Hit[] {
-    if (!this.ready()) return [];
+    return this.searchSources([{ id: sourceId, origin }], query, vector);
+  }
+
+  /** 同一工作区的目录共用排名，只有允许的 (来源, 目录指纹) 组合进入候选。 */
+  searchSources(sources: readonly { id: string; origin: string }[], query: string, vector?: Float32Array): Hit[] {
+    if (!sources.length || !this.ready()) return [];
     if (vector) checkVector(vector);
     return this.atomic(() => {
       const match = matchExpression(query);
       const lexical = match ? this.db.prepare(`
         SELECT e.id AS rowid,e.uri,e.section_id AS sectionId
         FROM embedded_fts JOIN embedded_sections e ON e.id=embedded_fts.rowid
-        WHERE embedded_fts MATCH ? AND e.source_id=? AND e.origin=?
+        WHERE embedded_fts MATCH ? AND (e.source_id,e.origin) IN (VALUES ${sources.map(() => '(?,?)').join(',')})
         ORDER BY bm25(embedded_fts,2,4,1),e.id LIMIT ${TOP}
-      `).all(match, sourceId, origin) as unknown as Ref[] : [];
+      `).all(match, ...sources.flatMap(s => [s.id, s.origin])) as unknown as Ref[] : [];
 
-      const dense = vector ? this.vectors(sourceId, origin).map(({ rowid, uri, sectionId, parts }) => {
+      const dense = vector ? sources.flatMap(s => this.vectors(s.id, s.origin)).map(({ rowid, uri, sectionId, parts }) => {
         let similarity = -Infinity;
         for (const v of parts) {
           let score = 0;

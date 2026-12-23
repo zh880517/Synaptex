@@ -92,6 +92,10 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
         throw new WorkspaceInputError('工作区文档索引不可用：' + errorMessage(error));
       }
     }
+    const source = input.source;
+    if (source !== undefined && !documentGateway?.hasWorkspaceSource?.(source)) {
+      throw new WorkspaceInputError('指定的工作区文档来源不存在或未启用。');
+    }
     const gateway = documentGateway ?? this.deps.gateway;
     let entry: WorkspaceEntry | undefined;
     try {
@@ -101,7 +105,10 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       entry = undefined;
     }
     if (input.projectBound && entry && workspacePathKey(entry.path) !== workspacePathKey(workspace)) entry = undefined;
-    const kbContext = documentGateway ? requestContext({ federation: false })
+    const kbContext = documentGateway ? requestContext({
+      federation: false,
+      ...(source === undefined ? {} : { workspaceScope: { sourceIds: [source], includeGlobal: false } }),
+    })
       : entry ? requestContext({ workspaceScope: { sourceIds: [entry.group], includeGlobal: !input.projectBound }, federation: false })
         : undefined;
     const kbEnabled = kbContext !== undefined;
@@ -120,7 +127,8 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
           ? Math.min(50, Math.floor(input.topK))
           : (this.deps.topKDefault ?? DEFAULT_ANSWER.candidateTopK);
         const response = await withWorkspaceTimeout(
-          gateway.search(query, topK, kbContext),
+          gateway.search(query, topK, documentGateway && this.deps.dsh && topK > 5
+            ? { ...kbContext, workspaceSeeds: true } : kbContext),
           remaining(),
           'workspace kb search timeout',
         );
@@ -137,17 +145,22 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       }
     }
 
-    const fallback = (): WorkspaceAnswerResult => ({
-      query,
-      text: '',
-      answered: false,
-      results,
-      degraded,
-      ...(partial ? { partial: true } : {}),
-      ...(sourcesField === undefined ? {} : { sources: sourcesField }),
-      ...(kbError === undefined ? {} : { error: kbError }),
-      latencyMs: elapsed(),
-    });
+    const fallback = (): WorkspaceAnswerResult => {
+      if (source !== undefined || documentGateway?.requireDsh) {
+        throw new WorkspaceInputError('DSH 未能生成答案，请检查模型设置或稍后重试。');
+      }
+      return {
+        query,
+        text: '',
+        answered: false,
+        results,
+        degraded,
+        ...(partial ? { partial: true } : {}),
+        ...(sourcesField === undefined ? {} : { sources: sourcesField }),
+        ...(kbError === undefined ? {} : { error: kbError }),
+        latencyMs: elapsed(),
+      };
+    };
 
     // 3) 无 DSH（无 key/未注入）：仅回退 KB，不触发 CodeGraph 检测/代码读取。
     const dsh = this.deps.dsh;

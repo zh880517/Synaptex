@@ -133,7 +133,7 @@ function renderServiceSearch(result, workspace) {
       trigger.type = 'button';
       trigger.addEventListener('click', () => openDocument(workspace, hit, trigger));
       title.append(trigger);
-      path = path.replace(/^markdown:\/\/[^/]+\//, '');
+      path = path.replace(/^markdown:\/\/(?:workspace\/)?/, '');
       try { path = decodeURIComponent(path); } catch { /* 保留原路径 */ }
     } else {
       title.textContent = label;

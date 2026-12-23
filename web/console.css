@@ -1352,7 +1352,7 @@ body[data-page] .syn-theme-switch svg { width: 16px; height: 16px; }
 .project-panel .project-head { padding: 18px 0 14px; border-bottom: 1px solid var(--border); }
 .project-row { padding: 18px 0; flex-wrap: wrap; }
 .project-row > div { flex-basis: 180px; }
-.project-row + .project-row { border-top: 1px solid var(--border); }
+#document-sources .project-row, .project-row + .project-row { border-top: 1px solid var(--border); }
 .project-row svg { color: var(--muted); }
 body[data-page] .project-panel h3 { margin: 0; font-size: 15px; }
 .project-row .syn-hint { margin: 3px 0 0; }

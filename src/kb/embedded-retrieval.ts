@@ -66,20 +66,28 @@ export async function fillVectors(
 }
 
 /** 同一请求内多个本地源共用一次查询向量。缺向量的源整库走全文，避免偏向已处理的文档。 */
-export function localQuery(query: string, timeoutMs: number) {
+export function localQuery(query: string, timeoutMs: number, workspace?: readonly KbSource[]) {
   let pending: Promise<Float32Array | undefined> | undefined;
-  return async (source: KbSource, index: EmbeddedIndex | undefined, limit: number): Promise<SourceOutcome> => {
-    if (!index) throw new Error('请先重建 Markdown 知识库索引');
-    const origin = source.origin ?? source.client.origin ?? '';
+  const scope = (source: KbSource) => ({ id: source.id, origin: source.origin ?? source.client.origin ?? '' });
+  const search = async (index: EmbeddedIndex, sources: ReturnType<typeof scope>[]) => {
+    const complete = () => !sources.some(s => index.missing(s.id, s.origin, 1).length);
     let vector: Float32Array | undefined;
-    if (index.hasVectors(source.id, origin) && !index.missing(source.id, origin, 1).length) {
+    if (sources.some(s => index.hasVectors(s.id, s.origin)) && complete()) {
       pending ??= embedLocal([query], AbortSignal.timeout(Math.min(3000, Math.max(1, Math.floor(timeoutMs * 0.8)))))
         .then(rows => rows[0], () => undefined);
       vector = await pending;
-      // 等待模型期间可能刚好有新文档入库，不能让未向量化的章节在混合排名中吃亏。
-      if (vector && index.missing(source.id, origin, 1).length) vector = undefined;
+      // 等待模型时可能正好有新文档入库。
+      if (vector && !complete()) vector = undefined;
     }
-    const hits = index.search(source.id, origin, query, vector).slice(0, limit);
+    return { hits: index.searchSources(sources, query, vector), hybrid: !!vector };
+  };
+  let pooled: ReturnType<typeof search> | undefined;
+  return async (source: KbSource, index: EmbeddedIndex | undefined, limit: number): Promise<SourceOutcome> => {
+    if (!index) throw new Error('请先重建 Markdown 知识库索引');
+    const result = workspace ? await (pooled ??= search(index, workspace.map(scope))) : await search(index, [scope(source)]);
+    const hits = (workspace
+      ? result.hits.filter(hit => hit.uri.startsWith('markdown://' + source.id + '/'))
+      : result.hits).slice(0, limit);
     const scores = new Map<string, Map<string, number>>();
     for (const hit of hits) {
       const group = scores.get(hit.uri) ?? new Map<string, number>();
@@ -88,7 +96,7 @@ export function localQuery(query: string, timeoutMs: number) {
     }
     return {
       source, docs: [...scores.keys()].map(uri => ({ uri, score: 0 })),
-      mode: vector ? 'hybrid' : 'fulltext',
+      mode: result.hybrid ? 'hybrid' : 'fulltext',
       sectionScore(uri, section) {
         const fused = section.sectionId && scores.get(uri)?.get(section.sectionId);
         return typeof fused === 'number' ? { fused } : null;

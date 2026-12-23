@@ -80,6 +80,6 @@ export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): Worksp
     ...(options.log === undefined ? {} : { log: options.log }),
   });
 
-  const knowledge = options.knowledge ?? new WorkspaceKnowledge({ log: options.log });
+  const knowledge = options.knowledge ?? new WorkspaceKnowledge({ log: options.log, dataDir: options.dataDir });
   return { store, detector, codeGraph, grep, knowledge };
 }

@@ -104,28 +104,66 @@ function renderOverview(result) {
   byId('project-details').hidden = false;
   renderGraph(result.graph);
   documents = result.docs;
-  const configured = !!documents.include?.length;
+  const sources = documents.sources ?? [];
+  const configured = !!documents.include?.length || sources.length > 0;
+  const blocked = sources.some(source => !source.authorized);
+  const missing = sources.some(source => source.authorized && !source.available);
   const index = documents.index;
   const indexing = index?.state === 'indexing';
   const folder = documents.folder === '.' ? current.path : documents.folder || documents.include?.join('、');
   const scope = [
     folder,
     documents.exclude?.length ? '排除 ' + documents.exclude.join('、') : '',
-    documents.folder === null ? '在 .synaptex/config.json 中编辑' : '',
+    sources.length ? sources.length + ' 个来源' : documents.folder === null ? '在 .synaptex/config.json 中编辑' : '',
     index?.state === 'ready' ? index.documents + ' 篇文档 · ' + index.sections + ' 个章节' : '',
   ].filter(Boolean).join(' · ');
   byId('project-docs').textContent = documents.error || scope || '选好 Markdown 目录后自动生成配置并建立索引';
   const status = byId('docs-state');
-  status.textContent = documents.error ? '需检查' : indexing ? '索引中' : index?.state === 'pending' ? '待同步'
+  status.textContent = documents.error ? '需检查' : blocked ? '待授权' : missing ? '目录不可用' : indexing ? '索引中' : index?.state === 'pending' ? '待同步'
     : configured ? '已启用' : '未启用';
-  status.classList.toggle('is-ok', configured && !indexing && index?.state !== 'pending');
+  status.classList.toggle('is-ok', configured && !blocked && !missing && !indexing && index?.state !== 'pending');
   const edit = byId('folder-edit');
   edit.hidden = !!documents.error || documents.folder === null;
   edit.textContent = configured ? '修改文件夹' : '选择文件夹并启用';
   edit.classList.toggle('syn-btn-ghost', configured);
   edit.disabled = indexing;
   byId('docs-sync').hidden = !configured;
-  byId('docs-sync').disabled = indexing;
+  byId('docs-sync').disabled = indexing || blocked;
+  byId('source-add').hidden = !configured;
+  byId('source-add').disabled = indexing;
+  const list = byId('document-sources');
+  list.replaceChildren();
+  for (const source of sources) {
+    const row = el('div', 'project-row');
+    const text = el('div');
+    const counts = index?.bySource?.find(item => item.sourceId === source.id);
+    text.append(el('strong', null, source.name), el('p', 'syn-hint', source.root),
+      el('p', 'syn-hint', [source.id, source.sync === 'publish' ? '按批发布 · 不监听' : '自动监听', source.include.join('、'),
+        source.exclude.length ? '排除 ' + source.exclude.join('、') : '',
+        index?.state === 'ready' ? (counts?.documents ?? 0) + ' 篇文档' : ''].filter(Boolean).join(' · ')));
+    row.append(text);
+    function action(label, handler) {
+      const button = el('button', 'syn-btn syn-btn-ghost syn-btn-small', label);
+      button.type = 'button';
+      button.disabled = indexing;
+      button.addEventListener('click', handler);
+      row.append(button);
+    }
+    if (!source.authorized) action('选择目录授权', () => chooseKnowledgeFolder('authorize', source.id));
+    if (source.authorized && !source.available) row.append(el('span', 'project-error', '目录不可用'));
+    if (source.external && source.authorized) action('撤销授权', () => {
+      if (confirmAction('撤销「' + source.name + '」的读取权限？重新授权或移除该来源前，工作区将暂停检索。')) {
+        void loadIntegration('source', { digest: documents.digest, sourceId: source.id, operation: 'revoke' });
+      }
+    });
+    action('更换文件夹', () => chooseKnowledgeFolder('replace', source.id));
+    if (sources.length > 1) action('移除', () => {
+      if (confirmAction('移除来源「' + source.name + '」并清理其索引？原文会保留。')) {
+        void loadIntegration('source', { digest: documents.digest, sourceId: source.id, operation: 'remove' });
+      }
+    });
+    list.append(row);
+  }
   if (indexing && !result.graph.running) poll = setTimeout(() => loadIntegration(), 1500);
   renderSettings(result.integration, current);
   const agents = result.integration.agents;
@@ -165,13 +203,15 @@ export async function loadIntegration(action = 'status', body = {}) {
   const id = ++revision;
   clearTimeout(poll);
   const details = byId('project-details');
-  const indexing = action === 'sync' || action === 'folder';
+  const indexing = action === 'sync' || action === 'folder' || action === 'source';
   if (indexing) {
     byId('folder-edit').disabled = true;
+    byId('source-add').disabled = true;
+    byId('document-sources').querySelectorAll('button').forEach(button => { button.disabled = true; });
     byId('docs-sync').disabled = true;
     byId('docs-state').textContent = '索引中';
     byId('docs-state').classList.remove('is-ok');
-    feedback(action === 'folder' ? '正在保存本地配置并建立索引…' : '正在同步工作区文档…');
+    feedback(action !== 'sync' ? '正在保存本地配置并建立索引…' : '正在同步工作区文档…');
   } else if (action === 'graph') {
     byId('graph-enable').hidden = true;
     byId('graph-state').textContent = '初始化中';
@@ -186,7 +226,8 @@ export async function loadIntegration(action = 'status', body = {}) {
     else renderOverview(result);
     if (indexing) {
       resetSearch();
-      feedback(action === 'folder' ? '已保存 .synaptex/config.json，全文索引已就绪。' : '工作区索引已同步。');
+      if (result.docs.sources?.some(source => !source.authorized)) feedback('请授权所列目录或移除未授权来源，工作区已暂停检索。');
+      else feedback(action !== 'sync' ? '已保存 .synaptex/config.json，全文索引已就绪。' : '工作区索引已同步。');
     } else {
       feedback(action === 'connect' ? '项目配置已写入，请重新打开客户端。' : '');
     }
@@ -234,18 +275,24 @@ function editProject(mode) {
 
 let choosing;
 
-async function chooseKnowledgeFolder() {
+async function chooseKnowledgeFolder(operation = 'folder', sourceId) {
   const project = current;
   const digest = documents.digest;
-  const button = byId('folder-edit');
+  const button = byId(operation === 'folder' ? 'folder-edit' : 'source-add');
   button.disabled = true;
   try {
-    const result = await post('pick-folder', { id: project.id });
+    const result = await post('pick-folder', { id: project.id, source: true });
     if (!result.path || current !== project) return;
-    await loadIntegration('folder', { folder: result.path, digest });
+    if (operation === 'folder' && !result.external && !result.published) {
+      await loadIntegration('folder', { folder: result.path, digest });
+    } else {
+      if (result.external && !confirmAction('允许「' + project.name + '」索引外部目录中的 Markdown？\n' + result.path)) return;
+      if (operation === 'folder' && documents.include?.length) sourceId = 'workspace';
+      await loadIntegration('source', { token: result.token, operation, sourceId, digest });
+    }
   } catch (err) {
     if (current !== project) return;
-    if (err.code === 'EUNAVAILABLE') editProject('folder');
+    if (operation === 'folder' && err.code === 'EUNAVAILABLE') editProject('folder');
     else feedback(describeError(err), true);
   } finally {
     if (current === project) button.disabled = false;
@@ -339,7 +386,8 @@ export function bindProjects(render) {
   });
   byId('project-edit').addEventListener('click', () => editProject('rename'));
   byId('project-refresh').addEventListener('click', () => refreshList(current?.id));
-  byId('folder-edit').addEventListener('click', chooseKnowledgeFolder);
+  byId('folder-edit').addEventListener('click', () => chooseKnowledgeFolder());
+  byId('source-add').addEventListener('click', () => chooseKnowledgeFolder('add'));
   byId('docs-sync').addEventListener('click', () => loadIntegration('sync'));
   byId('graph-enable').addEventListener('click', () => loadIntegration('graph'));
   byId('project-browse').addEventListener('click', browseDirectory);

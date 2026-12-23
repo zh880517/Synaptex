@@ -42,6 +42,10 @@ export interface GatewayOptions {
   sections?: SectionStore;
   /** 实验入口，默认不创建、不查询本地全文索引。 */
   localRetrieval?: LocalRetrievalOptions;
+  /** 同一工作区的多个 Markdown 目录在单个索引中统一排名。 */
+  poolWorkspaceSources?: boolean;
+  /** 发布型知识库只返回回答模型生成的结果，禁用章节回退。 */
+  requireDsh?: boolean;
 }
 
 const DEFAULT_CANDIDATE_LIMIT = 20;
@@ -55,12 +59,14 @@ const DEFAULT_GLOBAL_QUOTA = 2;
 const DEFAULT_SOURCE_TIMEOUT_MS = 5_000;
 
 export class Gateway implements GatewayRunner {
+  readonly requireDsh: boolean;
   private readonly sources: readonly KbSource[];
   /** 旧 client 构造：单 source 且不做 project/scope 过滤（保持 M1.1 行为）。 */
   private readonly legacy: boolean;
   private readonly defaultProject: string | undefined;
   private readonly config: GatewayConfig;
   private readonly sections: SectionStore | undefined;
+  private readonly poolWorkspaceSources: boolean;
   private readonly localRetrieval: LocalRetrievalOptions | undefined;
 
   constructor(options: GatewayOptions) {
@@ -80,6 +86,12 @@ export class Gateway implements GatewayRunner {
     this.config = options.config;
     this.sections = options.sections;
     this.localRetrieval = options.localRetrieval;
+    this.poolWorkspaceSources = options.poolWorkspaceSources === true;
+    this.requireDsh = options.requireDsh === true;
+  }
+
+  hasWorkspaceSource(id: string): boolean {
+    return this.sources.some(source => source.id === id && source.enabled !== false && source.scope === 'project');
   }
 
   sectionsFor(context?: SearchContext): SectionStore {
@@ -129,7 +141,7 @@ export class Gateway implements GatewayRunner {
       const timeoutMs = positiveInt(this.config.sourceTimeoutMs, DEFAULT_SOURCE_TIMEOUT_MS);
       const readContent = this.sections === undefined;
       const candidateLimit = positiveInt(this.config.candidateLimit, DEFAULT_CANDIDATE_LIMIT);
-      const queryLocal = localQuery(trimmed, timeoutMs);
+      const queryLocal = localQuery(trimmed, timeoutMs, this.poolWorkspaceSources && !single ? eligible : undefined);
       const remote = await Promise.all(
         eligible.map(async (source): Promise<SourceOutcome> => {
           if (this.localRetrieval?.localOnly) return { source, docs: [] };
@@ -210,6 +222,7 @@ export class Gateway implements GatewayRunner {
         rankLimit,
         reader.getSections,
         scorers,
+        context?.workspaceSeeds === true && requestedTopK > 5 && this.poolWorkspaceSources,
       );
       for (const hit of ranked) {
         if (hit.source && reader.isOnline(hit.uri, hit.source)) hit.indexed = false;

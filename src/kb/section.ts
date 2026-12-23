@@ -180,6 +180,8 @@ function answerableByExistence(
 }
 
 interface RankedSection {
+  ordinal: number;
+  rawScore: number;
   sectionId?: string;
   uri: string;
   heading: string;
@@ -190,6 +192,44 @@ interface RankedSection {
   source?: string;
   project?: string;
   scope?: SourceScope;
+}
+
+const OVERVIEW = /^(?:0[.、]?\s*)?(?:30\s*秒)?(?:概述|概览|摘要|简介|速览)/;
+
+function hasMultipleParts(query: string): boolean {
+  return /分别|各自|区别|流转|调用链|链路/.test(query) ||
+    query.split(/[，,；;？?。]|以及|并且|同时|然后|接着|又要|又是|再由/).filter(s => s.trim().length >= 4).length > 1;
+}
+
+// 首轮只调整第 6～15 位，概述权重不修改对外分数。同分按文件和原文顺序排列。
+function selectWorkspaceSeeds(candidates: RankedSection[], picked: RankedSection[], limit: number): RankedSection[] {
+  const selected = picked.slice(0, 5);
+  const kept = new Set(selected);
+  const counts = new Map<string, number>();
+  const key = (row: RankedSection) => JSON.stringify([row.source, row.uri]);
+  for (const row of selected) counts.set(key(row), (counts.get(key(row)) ?? 0) + 1);
+
+  const append = (row: RankedSection) => {
+    const id = key(row);
+    const count = counts.get(id) ?? 0;
+    if (count >= 6 || kept.has(row)) return;
+    counts.set(id, count + 1);
+    selected.push(row);
+    kept.add(row);
+  };
+  const tail = candidates.filter(row => !kept.has(row))
+    .map(row => ({ row, score: row.rawScore * (OVERVIEW.test(row.heading) ? 0.65 : 1) }))
+    .sort((a, b) => b.score - a.score || compareText(a.row.uri, b.row.uri) || a.row.ordinal - b.row.ordinal);
+  for (const { row } of tail) {
+    if (selected.length >= Math.min(15, limit)) break;
+    append(row);
+  }
+  // 请求更多结果时沿用原候选的顺序补足，不能重复已选章节。
+  for (const row of picked) {
+    if (selected.length >= limit) break;
+    append(row);
+  }
+  return selected;
 }
 
 /**
@@ -205,6 +245,7 @@ export function rankSections(
   topK?: number,
   sectionResolver?: (uri: string, sourceId?: string) => readonly KbSection[] | null,
   sectionScores?: ReadonlyMap<string, ((uri: string, section: KbSection) => number | { fused: number } | null) | undefined>,
+  workspaceSeeds = false,
 ): SearchHit[] {
   const queryTokens = tokenize(query);
   const sections: KbSection[] = [];
@@ -237,6 +278,8 @@ export function rankSections(
         ? doc.sourceWeight
         : 1;
       candidates.push({
+        ordinal: candidates.length,
+        rawScore: score * weight,
         uri,
         heading: section.heading,
         sectionId: section.sectionId,
@@ -272,7 +315,10 @@ export function rankSections(
   const best = picked[0];
   if (config.minLexical > 0 && best && best.lexical < config.minLexical) return [];
 
-  return picked.map((candidate, index) => {
+  // 自定义每篇配额优先。基线不足五条时不补入额外片段。
+  const selected = workspaceSeeds && limit > 5 && maxPerDoc === 2 && picked.length >= 5 && hasMultipleParts(query)
+    ? selectWorkspaceSeeds(candidates, picked, limit) : picked;
+  return selected.map((candidate, index) => {
     const hit: SearchHit = {
       uri: candidate.uri,
       heading: candidate.heading,

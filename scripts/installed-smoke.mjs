@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -49,7 +49,9 @@ const model = createServer(async (req, res) => {
   const requestTool = !evidence && names.includes(tool);
   const invocation = { name: tool, arguments: JSON.stringify(code ? { pattern: 'LocalValue' } : { query }) };
   let content;
-  if (code) {
+  if (JSON.stringify(messages).includes('BatchGuide')) {
+    content = evidence.includes('BatchNew') ? 'DSH BatchNew' : evidence.includes('BatchOld') ? 'DSH BatchOld' : 'missing guide';
+  } else if (code) {
     content = evidence.includes('LocalValue = 73') ? 'LocalValue = 73 (example.txt:1)' : 'no evidence';
   } else {
     const text = evidence || JSON.stringify(messages);
@@ -191,7 +193,27 @@ try {
   assert.doesNotMatch(JSON.stringify(report.fallback.results), /Bravo/);
   await setKey(false);
   assert.equal((await api('/api/answer', { query, mode: 'fast' })).answer.points[0]?.text, 'Alpha one');
+  // 真实包的 DSH 和检索工具。模型仅依据工具回包作答，未发布的变动不能提前可见。
+  const guide = path.join(workspace, 'guides');
+  mkdirSync(guide);
+  mkdirSync(path.join(workspace, '.synaptex'));
+  writeFileSync(path.join(workspace, '.synaptex/config.json'), JSON.stringify({
+    version: 2, sources: [{ id: 'guides', name: 'Guides', root: 'guides', sync: 'publish', include: ['**/*.md'] }],
+  }));
+  const stamp = path.join(guide, '.synaptex-revision');
+  const topic = path.join(guide, 'guide.md');
+  writeFileSync(topic, '# BatchGuide\n## Shared\nBatchOld BatchGuide');
+  writeFileSync(stamp, randomUUID());
+  const askGuide = () => answer({ query: 'BatchGuide', source: 'guides' });
+  const requests = hits();
+  assert.equal(await askGuide(), 'DSH BatchOld');
+  writeFileSync(topic, '# BatchGuide\n## Shared\nBatchNew BatchGuide');
+  assert.equal(await askGuide(), 'DSH BatchOld');
+  writeFileSync(stamp, randomUUID());
+  assert.equal(await askGuide(), 'DSH BatchNew');
+  assert.equal(hits(), requests);
   await setKey(true);
+  await assert.rejects(askGuide(), /DSH/);
   report.passed = true;
 } finally {
   try {

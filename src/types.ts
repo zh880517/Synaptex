@@ -42,6 +42,8 @@ export interface WorkspaceScope {
 
 /** 检索上下文：项目与可见范围；HTTP/MCP/CLI/Answer/Gateway 共用。 */
 export interface SearchContext {
+  /** 仅用于工作区 DSH 的首轮候选。Web 查询和工具补查均保持原排序。 */
+  workspaceSeeds?: boolean;
   project?: string;
   scopes?: readonly SourceScope[];
   /** 请求级记忆联邦开关；缺省跟随 config.federation.enabled。false 时零记忆工具调用。 */
@@ -202,6 +204,8 @@ export interface AnswerRunner {
 export interface WorkspaceAnswerInput {
   /** 由项目 MCP 端点指定，禁止继承父目录映射和额外全局源。 */
   projectBound?: boolean;
+  /** 由项目 MCP 指定的工作区文档来源 ID，仅限工作区索引。 */
+  source?: string;
   query: string;
   workspace: string;
   topK?: number;
@@ -263,6 +267,8 @@ export interface SearchResponse {
 }
 
 export interface GatewayRunner {
+  readonly requireDsh?: boolean;
+  hasWorkspaceSource?(id: string): boolean;
   sectionsFor?(context?: SearchContext): SectionStore;
   search(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse>;
 }

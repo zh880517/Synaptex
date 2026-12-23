@@ -7,11 +7,21 @@
  * 不 boot DSH、不触网、不写用户目录。
  */
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { createServer as createNetServer } from 'node:net';
 import { describe, it } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { defaultConfig } from '../src/config.js';
+import { WorkspaceAnswerService } from '../src/answer/workspace.js';
+import type { WorkspaceDshRunner } from '../src/answer/types.js';
+import { registerDshTools } from '../src/answer/dsh-tools.js';
+import { ToolState } from '../src/answer/tool-state.js';
+import { WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS } from '../src/answer/defaults.js';
+import { WorkspaceKnowledge } from '../src/workspace/knowledge.js';
+import { createWorkspaceRuntime } from '../src/workspace/runtime.js';
 import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
 import { startService } from '../src/service/index.js';
 import type { ServiceHandle } from '../src/service/index.js';
@@ -61,16 +71,20 @@ function makeConfig(): AppConfig {
 }
 
 /** 起真实服务：dataDir 一律 makeTempDir、port 0、无单实例锁、内存 SecretStore。 */
-async function startForTest(options: { answer?: boolean } = {}): Promise<Started> {
+async function startForTest(options: { answer?: boolean; dsh?: WorkspaceDshRunner | null } = {}): Promise<Started> {
   const dir = makeTempDir('t6-mcp-service-');
   const gateways: FakeGateway[] = [];
   const answers: FakeAnswer[] = [];
+  const runtime = options.dsh === undefined ? undefined : createWorkspaceRuntime({
+    dataDir: dir, knowledge: new WorkspaceKnowledge({ dataDir: dir, embed: async () => { throw new Error('offline'); } }),
+  });
   const service = await startService({
     config: makeConfig(),
     dataDir: dir,
     port: 0,
     lockFile: null,
     secretStore: createMemorySecretStore('sk-initial'),
+    workspaceRuntime: runtime,
     createGateway: (): GatewayRunner => {
       const gateway: FakeGateway = {
         id: gateways.length + 1,
@@ -85,7 +99,15 @@ async function startForTest(options: { answer?: boolean } = {}): Promise<Started
       gateways.push(gateway);
       return gateway;
     },
-    createAnswer: options.answer === true
+    createAnswer: runtime && options.dsh ? ({ gateway, config }) => {
+      const runner = new WorkspaceAnswerService({
+        gateway, sections: undefined, workspaces: runtime.store, sources: () => [],
+        documents: root => runtime.knowledge.resolve(root, config.gateway),
+        codeGraph: { ...runtime.detector, async ensureFresh() { return { available: false, checkedAt: 0 }; } },
+        dsh: options.dsh ?? undefined,
+      });
+      return { async answer() { return assert.fail('不应调用全局回答'); }, answerWorkspace: input => runner.answerWorkspace(input) };
+    } : options.answer === true
       ? () => {
         const state: FakeAnswer = { calls: 0 };
         answers.push(state);
@@ -204,7 +226,152 @@ function rebindPort(port: number): Promise<void> {
 
 const TOOL_NAMES = ['synaptex_answer'];
 
+function setupDocs(root: string, publish = false) {
+  mkdirSync(path.join(root, '.synaptex'));
+  const sources = ['Main', 'Second'].map(id => {
+    mkdirSync(path.join(root, id));
+    writeFileSync(path.join(root, id, 'battle.md'), '## DamageFormula\n' + id + 'Evidence');
+    if (publish && id === 'Main') writeFileSync(path.join(root, id, '.synaptex-revision'), randomUUID());
+    return { id, name: id, root: id, include: ['**/*.md'], sync: publish && id === 'Main' ? 'publish' : 'watch' };
+  });
+  writeFileSync(path.join(root, '.synaptex', 'config.json'), JSON.stringify({ version: 2, sources }));
+}
+
+function askSource(client: Client, source?: string) {
+  return client.callTool({ name: 'synaptex_answer', arguments: { query: 'DamageFormula', source } });
+}
+
 describe('`/mcp/<id>` 真实服务端到端', () => {
+  it('指定来源时由 DSH 回答，首轮证据、补查和展开均限定到相同来源', async () => {
+    const started = await startForTest({ dsh: { async answerWorkspace(input) {
+      assert.deepEqual(input.kbContext?.workspaceScope, { sourceIds: ['Main'], includeGlobal: false });
+      assert.deepEqual(input.seeds.map(s => s.text), ['MainEvidence']);
+      const defs = new Map<string, { execute(args: unknown): Promise<string> }>();
+      await registerDshTools({ tools: {
+        register(def: any) { defs.set(def.name, def); },
+        schemas: () => [...defs.keys()].map(name => ({ name })),
+      } }, {
+        workspace: input, log() {}, toolTimeoutMs: 1000,
+        state: new ToolState(WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS),
+      });
+      const followup = await defs.get('knowledge_search')!.execute({ query: 'DamageFormula' });
+      const { results } = JSON.parse(followup);
+      assert.equal(results.length, 1);
+      assert.equal(results[0].uri, 'markdown://Main/battle.md');
+      const expand = defs.get('knowledge_expand')!;
+      assert.equal(await expand.execute(results[0]), 'MainEvidence');
+      assert.equal(await expand.execute({ uri: 'markdown://Second/battle.md', heading: 'DamageFormula' }), 'NOT_FOUND');
+      return ANSWER_MARKER;
+    } } });
+    try {
+      setupDocs(started.dir, true);
+      await withClient(await registerProjectMcp(started.url, started.dir), async client => {
+        const response = await askSource(client, 'Main');
+        assert.equal(firstText(response), ANSWER_MARKER);
+        for (const name of ['synaptex_search', 'synaptex_read']) {
+          assert.equal((await client.callTool({ name, arguments: { query: 'DamageFormula' } })).isError, true);
+        }
+      });
+      assert.equal(started.gateways[0]?.calls, 0);
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('指定外部来源以工作区授权为准，复制配置或取消授权均不能调用 DSH', async () => {
+    let calls = 0;
+    const started = await startForTest({ dsh: { async answerWorkspace(input) {
+      calls++;
+      assert.deepEqual(input.seeds.map(s => s.text), ['externalEvidence']);
+      return ANSWER_MARKER;
+    } } });
+    try {
+      const main = makeTempDir('main-', started.dir);
+      const branch = makeTempDir('branch-', started.dir);
+      const external = makeTempDir('external-', started.dir);
+      const source = { id: 'battle', name: '专题', root: external, include: ['**/*.md'], exclude: [] };
+      writeFileSync(path.join(external, 'battle.md'), '## DamageFormula\nexternalEvidence');
+      for (const checkout of [main, branch]) {
+        mkdirSync(path.join(checkout, '.synaptex'));
+        writeFileSync(path.join(checkout, '.synaptex', 'config.json'), JSON.stringify({ version: 2, sources: [source] }));
+      }
+      const grants = started.service.workspaceRuntime.knowledge.grants;
+      grants.update(main, [source], source);
+      await withClient(await registerProjectMcp(started.url, main), async client => {
+        assert.equal(firstText(await askSource(client, 'battle')), ANSWER_MARKER);
+        await withClient(await registerProjectMcp(started.url, branch), async other => {
+          assert.equal((await askSource(other, 'battle')).isError, true);
+        });
+        grants.update(main, []);
+        assert.equal((await askSource(client, 'battle')).isError, true);
+      });
+      assert.equal(calls, 1);
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('未启用、未知和非法来源均拒绝，不回退工作区组映射或调用 DSH', async () => {
+    let calls = 0;
+    const started = await startForTest({ dsh: { async answerWorkspace() { calls++; return ANSWER_MARKER; } } });
+    try {
+      mapSource(started);
+      await withClient(await registerProjectMcp(started.url, started.dir), async client => {
+        const missing = await askSource(client, 'default');
+        assert.equal(missing.isError, true);
+        assert.match(firstText(missing), /来源不存在/);
+        setupDocs(started.dir);
+        for (const source of ['unknown', 'main', '', '../Main']) {
+          assert.equal((await askSource(client, source)).isError, true);
+        }
+      });
+      assert.equal(calls, 0);
+      assert.equal(started.gateways[0]?.calls, 0);
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('DSH 不可用时指定来源不回退原文，旧工作区未指定来源仍返回命中', async () => {
+    const started = await startForTest({ dsh: null });
+    try {
+      setupDocs(started.dir);
+      await withClient(await registerProjectMcp(started.url, started.dir), async client => {
+        const missing = await askSource(client, 'Main');
+        assert.equal(missing.isError, true);
+        assert.match(firstText(missing), /DSH/);
+        assert.doesNotMatch(firstText(missing), /Evidence/);
+        const legacy = await askSource(client);
+        assert.notEqual(legacy.isError, true);
+        assert.match(firstText(legacy), /MainEvidence/);
+      });
+    } finally {
+      await stop(started);
+    }
+  });
+
+  it('含发布来源的项目即使不指定来源，DSH 失败或返回空白也不暴露命中', async () => {
+    let calls = 0;
+    const started = await startForTest({ dsh: { async answerWorkspace() {
+      if (++calls === 1) throw new Error('内部诊断');
+      return ' ';
+    } } });
+    try {
+      setupDocs(started.dir, true);
+      await withClient(await registerProjectMcp(started.url, started.dir), async client => {
+        for (const source of [undefined, 'Second']) {
+          const result = await askSource(client, source);
+          assert.equal(result.isError, true);
+          assert.match(firstText(result), /DSH/);
+          assert.doesNotMatch(firstText(result), /Evidence|内部诊断/);
+        }
+      });
+      assert.equal(calls, 2);
+    } finally {
+      await stop(started);
+    }
+  });
+
   it('旧全局端点拒绝接入，不能触发检索或模型', async () => {
     const started = await startForTest({ answer: true });
     try {
@@ -271,7 +438,7 @@ describe('`/mcp/<id>` 真实服务端到端', () => {
         assert.equal(client.getServerVersion()?.name, 'synaptex');
         const { tools } = await client.listTools();
         assert.deepEqual(tools.map((tool) => tool.name).sort(), TOOL_NAMES);
-        assert.deepEqual(Object.keys(tools[0]!.inputSchema.properties ?? {}).sort(), ['query', 'topK', 'workspace']);
+        assert.deepEqual(Object.keys(tools[0]!.inputSchema.properties ?? {}).sort(), ['query', 'source', 'topK', 'workspace']);
       });
       // R-53：`server.listening === true` 只证明 socket 绑上了，不证明能服务——改成真实请求。
       const home = await fetch(`${started.url}/`);

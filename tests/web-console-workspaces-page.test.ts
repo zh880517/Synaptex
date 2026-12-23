@@ -551,7 +551,7 @@ describe('T2 工作区页面：真实页面可服务', () => {
       assert.match(html, /id="workspaces-rows"/);
       assert.match(html, /id="workspaces-save"/);
       assert.match(html, /synaptex_answer/);
-      assert.equal(html.includes('synaptex_search'), false, '工具表不再列出 synaptex_search');
+      assert.doesNotMatch(html, /synaptex_search|synaptex_read/);
     }
     const script = await fetch(`${baseUrl}/workspaces.js`);
     assert.equal(script.status, 200);

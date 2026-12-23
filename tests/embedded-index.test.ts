@@ -174,3 +174,21 @@ test('同连接主表删除同步清理全文和向量，未提交回滚后恢�
   db.exec('ROLLBACK');
   assert.equal(index.search('a', 'a', '主题', unit(0))[0]!.similarity, 1);
 });
+
+test('工作区各目录共用语义名次，过滤同 ID 旧目录和未选来源', t => {
+  const { index, write } = fixture(t);
+  const sources = [{ id: 'first', origin: 'old' }, { id: 'second', origin: 'new' }, { id: 'third', origin: 'other' }];
+  for (const [i, { id, origin }] of sources.entries()) {
+    write('# Chapter\nContent', id, 'markdown://' + id + '/guide.md', origin);
+    index.sync(id, origin);
+    index.save(index.missing(id, origin, 8).map(part => ({ ...part, vector: unit(i) })));
+  }
+  const ranked = index.searchSources(sources.slice(0, 2), 'unknown', unit(1));
+  assert.deepEqual(ranked.map(row => row.uri), ['markdown://second/guide.md', 'markdown://first/guide.md']);
+  assert.ok(ranked[0]!.score > ranked[1]!.score);
+  const allowed = [{ id: 'first', origin: 'new' }, sources[1]!];
+  for (const vector of [undefined, unit(0)]) {
+    const hits = index.searchSources(allowed, 'Content', vector);
+    assert.deepEqual(hits.map(row => row.uri), ['markdown://second/guide.md']);
+  }
+});

@@ -334,3 +334,113 @@ test('项目 MCP 绑定工作区文档，只有该工作区 CodeGraph 可用时�
   assert.deepEqual(checked, [w.root, w.root]);
   assert.equal(globalCalls, 0);
 });
+
+test('多目录统一排序，弱相关目录的首条不能与准确命中并列满分', async t => {
+  const { checkout, knowledge } = fixture(t);
+  const w = checkout('pooled');
+  w.enable();
+  mkdirSync(path.join(w.root, 'guide'));
+  writeFileSync(w.file, '# Notes\nOnly DamageFormula appears once in this general page.');
+  writeFileSync(path.join(w.root, 'guide', 'b.md'), '# DamageFormula ShieldOrder\nDamageFormula ShieldOrder');
+  const sources = ['docs', 'guide'].map((root, i) => ({
+    id: i ? 'z-strong' : 'a-weak', name: root, root, include: ['**/*.md'],
+  }));
+  writeFileSync(w.config, JSON.stringify({ version: 2, sources }));
+  const kb = await knowledge.resolve(w.root, gateway);
+  const result = await kb!.search('DamageFormula ShieldOrder', 5);
+  assert.deepEqual(result.results.map(row => row.source), ['z-strong', 'a-weak']);
+  assert.ok(result.results[0]!.score > result.results[1]!.score);
+});
+
+test('按批发布不监听、不按时扫描，重启复用已同步批次，新标记才更新，手动可强制同步', async t => {
+  const { checkout, knowledge } = fixture(t, { reconcileMs: 50 });
+  const w = checkout('publish');
+  w.enable();
+  const source = { id: 'battle', name: '战斗', root: 'docs', sync: 'publish', include: ['**/*.md'] };
+  writeFileSync(w.config, JSON.stringify({ version: 2, sources: [source] }));
+  const marker = path.join(w.docs, '.synaptex-revision');
+  const publish = (n: number) => writeFileSync(marker, '11111111-1111-4111-a111-' + String(n).padStart(12, '0') + '\n');
+  const uri = 'markdown://battle/battle.md';
+  w.write('stable');
+  await assert.rejects(knowledge.resolve(w.root, gateway), /发布标记/);
+  publish(1);
+  assert.ok((await knowledge.resolve(w.root, gateway))?.requireDsh);
+  w.write('notYetPublished');
+  await delay(550);
+  assert.match(w.read(), /stable/);
+  assert.match((await knowledge.document(w.root, uri))!.content, /stable/);
+  knowledge.close();
+  const restarted = new WorkspaceKnowledge({ embed: offline });
+  try {
+    assert.match((await restarted.document(w.root, uri))!.content, /stable/);
+    publish(2);
+    assert.match((await restarted.document(w.root, uri))!.content, /notYetPublished/);
+    writeFileSync(marker, 'bad');
+    await assert.rejects(restarted.resolve(w.root, gateway), /发布标记/);
+    publish(3);
+    writeFileSync(w.file, Buffer.from([255, 255]));
+    await assert.rejects(restarted.resolve(w.root, gateway));
+    w.write('recovered');
+    assert.match((await restarted.document(w.root, uri))!.content, /recovered/);
+    w.write('manual');
+    await restarted.synchronize(w.root);
+    assert.match(w.read(), /manual/);
+    renameSync(w.file, path.join(w.docs, 'next.md'));
+    publish(4);
+    assert.equal(await restarted.document(w.root, uri), undefined);
+    assert.match((await restarted.document(w.root, 'markdown://battle/next.md'))!.content, /manual/);
+  } finally { restarted.close(); }
+});
+
+test('同一工作区混用监听与发布，普通目录的文件事件与定时校验不会刷新成稿', async t => {
+  const { checkout, knowledge } = fixture(t, { reconcileMs: 80 });
+  const w = checkout('mixed');
+  w.enable();
+  w.write('published');
+  const marker = path.join(w.docs, '.synaptex-revision');
+  writeFileSync(marker, '22222222-2222-4222-a222-222222222221');
+  const live = path.join(w.root, 'live');
+  mkdirSync(live);
+  const sources = [
+    { id: 'battle', name: '成稿', root: 'docs', sync: 'publish', include: ['**/*.md'] },
+    { id: 'guides', name: '指南', root: 'live', include: ['**/*.md'] },
+  ];
+  writeFileSync(w.config, JSON.stringify({ version: 2, sources }));
+  await knowledge.resolve(w.root, gateway);
+  w.write('offlineBatch');
+  writeFileSync(marker, '22222222-2222-4222-a222-222222222222');
+  writeFileSync(path.join(live, 'guide.md'), '# LiveGuide');
+  await until(() => w.read().includes('LiveGuide'), '普通目录未刷新');
+  assert.doesNotMatch(w.read(), /offlineBatch/);
+  await knowledge.resolve(w.root, gateway);
+  assert.match(w.read(), /offlineBatch/);
+});
+
+test('只有工作区 DSH 首轮扩充同篇证据，服务台和后续工具维持每篇两节', async t => {
+  const { dir, checkout, knowledge } = fixture(t);
+  const w = checkout('seeds');
+  w.enable();
+  for (const name of ['a', 'b', 'c']) {
+    writeFileSync(path.join(w.docs, name + '.md'), Array.from({ length: 6 }, (_, i) =>
+      '## DamageFormula ' + i + '\nDamageFormula').join('\n'));
+  }
+  const runtime = createWorkspaceRuntime({ dataDir: dir, knowledge });
+  const kb = await knowledge.resolve(w.root, gateway);
+  assert.ok(kb);
+  const query = 'DamageFormula 分别如何处理';
+  const web = await kb.search(query, 15);
+  assert.equal(web.results.length, 6);
+  const runner = new WorkspaceAnswerService({
+    gateway: { async search() { throw Error('global'); } }, workspaces: runtime.store,
+    sources: () => [], sections: undefined, documents: async () => kb, codeGraph: runtime.detector,
+    dsh: { async answerWorkspace(input) {
+      assert.equal(input.seeds?.length, 15);
+      assert.deepEqual(input.seeds?.slice(0, 5).map(row => row.uri), web.results.slice(0, 5).map(row => row.uri));
+      assert.equal(input.kbContext?.workspaceSeeds, undefined);
+      const extra = await input.documentGateway!.search(query, 10, input.kbContext);
+      assert.deepEqual(extra.results, web.results);
+      return 'verified';
+    } },
+  });
+  assert.equal((await runner.answerWorkspace({ workspace: w.root, query, source: 'workspace' })).text, 'verified');
+});

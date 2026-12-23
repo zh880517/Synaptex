@@ -187,7 +187,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(html, /id="agent-dialog"/);
     assert.match(html, /id="agent-dialog-copy"/);
     assert.match(html, /synaptex_answer/);
-    assert.equal(html.includes('synaptex_search'), false, 'MCP 工具表不再列出 synaptex_search');
+    assert.doesNotMatch(html, /synaptex_search|synaptex_read/);
     assert.equal(html.includes('synaptex_expand'), false, 'MCP 工具表不再列出 synaptex_expand');
     assert.match(html, /streamable-http/);
     assert.match(html, /id="app-command"/);

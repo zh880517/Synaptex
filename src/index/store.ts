@@ -480,6 +480,25 @@ export class IndexStore implements SectionStore {
     return removed;
   }
 
+  /** 每个按批发布的目录只记最后一次成功同步的标记。切回监听模式时清除旧标记。 */
+  workspacePublications(ids: string[]): Map<string, string> {
+    if (!ids.length && !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='workspace_publications'").get()) {
+      return new Map();
+    }
+    this.db.exec('CREATE TABLE IF NOT EXISTS workspace_publications (source_id TEXT PRIMARY KEY, stamp TEXT NOT NULL)');
+    const rows = this.db.prepare('SELECT source_id,stamp FROM workspace_publications').all();
+    const current = new Map<string, string>();
+    for (const { source_id, stamp } of rows) {
+      if (ids.includes(String(source_id))) current.set(String(source_id), String(stamp));
+      else this.db.prepare('DELETE FROM workspace_publications WHERE source_id=?').run(String(source_id));
+    }
+    return current;
+  }
+
+  markWorkspacePublication(id: string, stamp: string): void {
+    this.db.prepare('INSERT OR REPLACE INTO workspace_publications(source_id, stamp) VALUES(?,?)').run(id, stamp);
+  }
+
   counts(): { documents: number; sections: number } {
     const docs = this.db.prepare('SELECT count(*) AS n FROM documents').get() as { n: number };
     const sections = this.db.prepare('SELECT count(*) AS n FROM sections').get() as { n: number };

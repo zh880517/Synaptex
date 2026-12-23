@@ -14,7 +14,7 @@ import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 async function setup(t: TestContext, enabled = true, picker?: FolderPicker) {
   const data = makeTempDir('project-api-');
   const root = makeTempDir('repo-', data);
-  const documents = new WorkspaceKnowledge({ embed: async () => { throw new Error('offline'); } });
+  const documents = new WorkspaceKnowledge({ dataDir: data, embed: async () => { throw new Error('offline'); } });
   const graph = new ProjectGraph(() => undefined);
   const server = createHttpServer({
     gateway: { async search(query) { return { query, results: [], latencyMs: 0, degraded: false }; } },
@@ -251,4 +251,101 @@ test('工作区列表 HEAD 与方法保护，损坏时禁止覆盖', async t => 
 test('未装配项目管理时返回 503', async t => {
   const { url } = await setup(t, false);
   assert.equal((await fetch(url + '/api/projects')).status, 503);
+});
+
+test('外部目录必须由当前项目选择并确认，配置变动、移除与重启均受本机授权限制', async t => {
+  let dir = '';
+  const { root, data, post, documents } = await setup(t, true, async () => dir);
+  const { id } = await post('add', { path: root });
+  dir = makeTempDir('external-', data);
+  writeFileSync(path.join(dir, 'a.md'), '# External\n\n正文');
+  const config = path.join(root, '.synaptex', 'config.json');
+  const status = async () => (await post('status', { id })).docs;
+  const pick = () => post('pick-folder', { id, source: true });
+  const first = (await status()).digest;
+  await post('source', { id, operation: 'add', digest: first, folder: dir }, 400);
+  const choice = await pick();
+  assert.ok(choice.external && choice.token);
+  const other = await post('add', { path: makeTempDir('other-', data) });
+  await post('source', { id: other.id, token: choice.token, digest: first, operation: 'add' }, 400);
+  const added = (await post('source', { id, operation: 'add', token: choice.token, digest: first })).docs;
+  assert.equal(added.sources[0].authorized, true);
+  const sourceId = added.sources[0].id;
+  const uri = 'markdown://' + sourceId + '/a.md';
+  assert.equal(added.index.documents, 1);
+  const change = { id, digest: added.digest, sourceId };
+  await post('source', { ...change, token: choice.token, operation: 'authorize' }, 400);
+  const restarted = new WorkspaceKnowledge({ dataDir: data, embed: async () => { throw Error('offline'); } });
+  try {
+    assert.match((await restarted.document(root, uri))!.content, /External/);
+  } finally { restarted.close(); }
+  const revoked = await post('source', { ...change, operation: 'revoke' });
+  assert.equal(revoked.docs.sources[0].authorized, false);
+  await assert.rejects(documents.document(root, uri), /授权/);
+  await post('source', { ...change, operation: 'authorize', token: (await pick()).token });
+  const content = JSON.parse(readFileSync(config, 'utf8'));
+  content.sources[0].exclude = ['drafts/**'];
+  writeFileSync(config, JSON.stringify(content));
+  await assert.rejects(documents.synchronize(root), /授权/);
+  assert.equal((await status()).sources[0].authorized, false);
+  await post('source', { ...change, operation: 'authorize', digest: (await status()).digest, token: (await pick()).token });
+  await post('remove', { id });
+  await assert.rejects(documents.synchronize(root), /授权/);
+  assert.ok(existsSync(path.join(dir, 'a.md')));
+});
+
+test('v1 添加外部来源保留过滤规则，热更新、离线与移除只影响对应索引', async t => {
+  const { root, data, post, documents } = await setup(t, true, async () => dir);
+  const dir = makeTempDir('external-', data);
+  const { id } = await post('add', { path: root });
+  mkdirSync(path.join(root, '.synaptex'));
+  writeFileSync(path.join(root, '.synaptex/config.json'), JSON.stringify({
+    version: 1, include: ['**/*.md'], exclude: ['private.md'],
+  }));
+  writeFileSync(path.join(root, 'private.md'), '# Excluded');
+  writeFileSync(path.join(root, 'a.md'), '# Local\n\nOriginal');
+  writeFileSync(path.join(dir, 'a.md'), '# External\n\nFirst');
+  const { token } = await post('pick-folder', { id, source: true });
+  const digest = (await post('status', { id })).docs.digest;
+  const { docs } = await post('source', { id, operation: 'add', token, digest });
+  assert.equal(docs.index.documents, 2);
+  assert.equal(docs.index.bySource.length, 2);
+  assert.deepEqual(docs.sources[0].exclude, ['private.md']);
+  const sourceId = docs.sources[1].id;
+  const uri = 'markdown://' + sourceId + '/a.md';
+  const old = await documents.document(root, uri);
+  assert.match(old!.content, /First/);
+  writeFileSync(path.join(dir, 'a.md'), '# External\n\nUpdated');
+  const deadline = Date.now() + 8000;
+  while (!(await documents.document(root, uri))?.content.includes('Updated')) {
+    assert.ok(Date.now() < deadline, '外部来源未监听');
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  renameSync(dir, dir + '-offline');
+  assert.equal((await post('status', { id })).docs.sources[1].available, false);
+  await assert.rejects(documents.document(root, uri));
+  const result = await post('source', { id, sourceId, operation: 'remove', digest: docs.digest });
+  assert.equal(result.docs.index.documents, 1);
+  assert.equal(await documents.document(root, uri), undefined);
+  assert.match((await documents.document(root, 'markdown://workspace/a.md'))!.content, /Original/);
+  assert.ok(existsSync(path.join(dir + '-offline', 'a.md')));
+});
+
+test('选择带发布标记的外部目录自动使用按批更新，手动同步显式核对成稿', async t => {
+  const { root, data, post, documents } = await setup(t, true, async () => dir);
+  const dir = makeTempDir('batch-', data);
+  writeFileSync(path.join(dir, 'a.md'), '# Batch\nv1');
+  writeFileSync(path.join(dir, '.synaptex-revision'), '33333333-3333-4333-a333-333333333333');
+  const { id } = await post('add', { path: root });
+  const { token, published } = await post('pick-folder', { id, source: true });
+  assert.ok(published);
+  const digest = (await post('status', { id })).docs.digest;
+  const { docs } = await post('source', { id, operation: 'add', token, digest });
+  assert.equal(docs.sources[0].sync, 'publish');
+  assert.equal(docs.index.documents, 1);
+  const uri = 'markdown://' + docs.sources[0].id + '/a.md';
+  writeFileSync(path.join(dir, 'a.md'), '# Batch\nv2');
+  assert.match((await documents.document(root, uri))!.content, /v1/);
+  await post('sync', { id });
+  assert.match((await documents.document(root, uri))!.content, /v2/);
 });

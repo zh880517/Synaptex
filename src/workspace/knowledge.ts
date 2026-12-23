@@ -1,4 +1,4 @@
-import { lstatSync, watch, type FSWatcher } from 'node:fs';
+import { lstatSync, realpathSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { Gateway } from '../gateway.js';
 import { IndexStore } from '../index/store.js';
@@ -7,11 +7,14 @@ import { MarkdownClient, MARKDOWN_URL } from '../kb/markdown.js';
 import { documentVersion } from '../kb/pointer.js';
 import { parseSections } from '../kb/section.js';
 import type { GatewayConfig, KbFileRef } from '../types.js';
-import { matchesDocument, mayContainDocument, readKnowledgeConfig, type KnowledgeConfig } from './knowledge-config.js';
+import { SourceGrants } from './source-grants.js';
+import { publicationRevision, documentSources, type DocumentSource, matchesDocument, mayContainDocument, readKnowledgeConfig, type KnowledgeConfig } from './knowledge-config.js';
 import { workspacePathKey } from './store.js';
 
 const SOURCE = 'workspace';
+type Mount = DocumentSource & { directory: string; client: MarkdownClient };
 interface Options {
+  dataDir?: string;
   log?: (message: string) => void;
   embed?: typeof embedLocal;
   idleMs?: number;
@@ -25,7 +28,11 @@ export class WorkspaceKnowledge {
   private readonly recent = new Map<string, string>();
   private closed = false;
 
-  constructor(private readonly options: Options = {}) {}
+  readonly grants: SourceGrants;
+
+  constructor(private readonly options: Options = {}) {
+    this.grants = new SourceGrants(options.dataDir);
+  }
 
   async resolve(root: string, config: GatewayConfig): Promise<Gateway | undefined> {
     return (await this.open(root))?.gateway(config);
@@ -63,7 +70,7 @@ export class WorkspaceKnowledge {
     const entry = this.select(root);
     if (!entry) return;
     entry.touch();
-    await entry.flush(verify);
+    await entry.flush(verify, true);
     if (this.active.get(workspacePathKey(root)) !== entry) throw new Error('工作区索引已切换');
     const key = workspacePathKey(root);
     this.recent.delete(key);
@@ -83,6 +90,19 @@ export class WorkspaceKnowledge {
     let config: KnowledgeConfig | undefined;
     try {
       config = readKnowledgeConfig(root);
+      if (config?.version === 2) {
+        const seen = new Set<string>();
+        for (const source of config.sources) {
+          if (!this.grants.allowed(root, source)) throw new Error('请在工作区概览授权目录：' + source.name);
+          const dir = path.resolve(root, source.root);
+          const key = workspacePathKey(dir);
+          if (seen.has(key)) throw new Error('知识来源目录重复');
+          seen.add(key);
+          if (!lstatSync(dir).isDirectory() || path.relative(dir, realpathSync.native(dir))) {
+            throw new Error('知识目录无效或经过链接：' + source.name);
+          }
+        }
+      }
     } catch (error) {
       release();
       throw error;
@@ -106,6 +126,13 @@ export class WorkspaceKnowledge {
     return entry;
   }
 
+  release(root: string): void {
+    const key = workspacePathKey(root);
+    this.active.get(key)?.close();
+    this.active.delete(key);
+    this.recent.delete(key);
+  }
+
   close(): void {
     this.closed = true;
     this.recent.clear();
@@ -116,11 +143,13 @@ export class WorkspaceKnowledge {
 
 class WorkspaceIndex {
   private readonly store: IndexStore;
-  private readonly client: MarkdownClient;
+  private readonly mounts: Mount[];
   private readonly controller = new AbortController();
   private readonly watchers = new Map<string, FSWatcher>();
-  private readonly changed = new Set<string>();
-  private readonly reconcile: NodeJS.Timeout;
+  private readonly changed = new Map<Mount, Set<string>>();
+  private readonly reconcile?: NodeJS.Timeout;
+  private readonly publications: Map<string, string>;
+  private readonly pending = new Map<Mount, string>();
   private idle?: NodeJS.Timeout;
   private debounce?: NodeJS.Timeout;
   private retry?: NodeJS.Timeout;
@@ -136,11 +165,21 @@ class WorkspaceIndex {
     private readonly release: () => void,
     private readonly refresh: () => Promise<void>,
   ) {
-    this.client = new MarkdownClient({ id: SOURCE, baseUrl: MARKDOWN_URL, kbUri: root },
-      relative => matchesDocument(config, relative), relative => mayContainDocument(config, relative));
+    this.mounts = documentSources(config).map(source => {
+      const directory = path.resolve(root, source.root);
+      const client = new MarkdownClient({ id: source.id, baseUrl: MARKDOWN_URL, kbUri: directory },
+        relative => matchesDocument(source, relative), relative => mayContainDocument(source, relative));
+      return { ...source, directory, client };
+    });
     this.store = new IndexStore(path.join(root, '.synaptex', 'index.db'));
+    try {
+      this.publications = this.store.workspacePublications(this.mounts.filter(m => m.sync === 'publish').map(m => m.id));
+    } catch (error) {
+      this.store.close();
+      throw error;
+    }
     this.touch();
-    this.reconcile = setInterval(() => {
+    if (this.mounts.some(m => m.sync !== 'publish')) this.reconcile = setInterval(() => {
       this.scan = true;
       this.schedule();
     }, options.reconcileMs ?? 120_000).unref();
@@ -154,22 +193,23 @@ class WorkspaceIndex {
   gateway(config: GatewayConfig): Gateway {
     this.controller.signal.throwIfAborted();
     return new Gateway({
-      sources: [{ id: SOURCE, project: SOURCE, scope: 'project', client: this.client }],
-      defaultProject: SOURCE, config, sections: this.store,
+      sources: this.mounts.map(({ id, client }) => ({ id, project: SOURCE, scope: 'project', client })),
+      requireDsh: this.mounts.some(m => m.sync === 'publish'),
+      defaultProject: SOURCE, config, sections: this.store, poolWorkspaceSources: true,
     });
   }
 
   /** 仅返回索引中的当前文档，URI 从不转换为磁盘读取路径。 */
   document(uri: string, id?: string) {
     this.controller.signal.throwIfAborted();
-    const prefix = 'markdown://' + SOURCE + '/';
-    if (!uri.startsWith(prefix)) return;
-    const row = this.store.getDocument(uri, SOURCE);
-    if (!row || row.origin !== this.client.origin) return;
-    const relative = decodeURIComponent(uri.slice(prefix.length));
-    if (!matchesDocument(this.config, relative)) return;
-    if (id && !this.store.getSections(uri, SOURCE, row.origin)?.some(section => section.sectionId === id)) return;
-    return { path: relative, content: row.content };
+    const source = this.mounts.find(item => uri.startsWith('markdown://' + item.id + '/'));
+    if (!source) return;
+    const row = this.store.getDocument(uri, source.id);
+    if (!row || row.origin !== source.client.origin) return;
+    const relative = decodeURIComponent(uri.slice(('markdown://' + source.id + '/').length));
+    if (!matchesDocument(source, relative)) return;
+    if (id && !this.store.getSections(uri, source.id, row.origin)?.some(item => item.sectionId === id)) return;
+    return { path: this.config.version === 1 ? relative : source.id + '/' + relative, content: row.content };
   }
 
   close(): void {
@@ -207,24 +247,31 @@ class WorkspaceIndex {
           if (name.toLowerCase() !== 'config.json') return;
         } else {
           const file = path.join(dir, name);
-          const relative = path.relative(this.root, file).split(path.sep).join('/');
-          if (relative === '.synaptex' && event === 'rename') {
-            this.scan = true;
-          } else if (matchesDocument(this.config, relative)) {
-            this.changed.add(relative);
-          } else if (event === 'rename' && !name.startsWith('.') && mayContainDocument(this.config, relative)) {
-            // 新目录、移除或原地替换的目录需要重新枚举和绑定监听。
-            try {
-              if (!this.watchers.has(file) && !lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) return;
-            } catch { /* 读取失败交给清单校验，不在事件回调里抛错。 */ }
-            for (const [watched, previous] of this.watchers) {
-              if (watched !== file && !watched.startsWith(file + path.sep)) continue;
-              previous.close();
-              this.watchers.delete(watched);
-            }
-            this.scan = true;
-            this.verifyContents = true;
-          } else return;
+          let relevant = false;
+          for (const mount of this.mounts) {
+            if (mount.sync === 'publish') continue;
+            const relative = path.relative(mount.directory, file).split(path.sep).join('/');
+            if (relative === '.synaptex' && event === 'rename') {
+              this.scan = true;
+            } else if (matchesDocument(mount, relative)) {
+              const changes = this.changed.get(mount) ?? new Set<string>();
+              changes.add(relative);
+              this.changed.set(mount, changes);
+            } else if (event === 'rename' && mayContainDocument(mount, relative)) {
+              try {
+                if (!this.watchers.has(file) && !lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) continue;
+              } catch { /* 清单校验负责上报读取错误。 */ }
+              for (const [watched, previous] of this.watchers) {
+                if (watched !== file && !watched.startsWith(file + path.sep)) continue;
+                previous.close();
+                this.watchers.delete(watched);
+              }
+              this.scan = true;
+              this.verifyContents = true;
+            } else continue;
+            relevant = true;
+          }
+          if (!relevant) return;
         }
         this.schedule();
       });
@@ -246,11 +293,29 @@ class WorkspaceIndex {
   status() {
     this.controller.signal.throwIfAborted();
     if (this.running) return { state: 'indexing' as const };
-    if (this.scan) return { state: 'pending' as const };
-    return { state: 'ready' as const, ...this.store.counts() };
+    if (this.scan || this.mounts.some(mount => {
+      if (mount.sync !== 'publish') return false;
+      const revision = publicationRevision(mount.directory);
+      return !revision || this.publications.get(mount.id) !== this.stamp(mount, revision);
+    })) return { state: 'pending' as const };
+    return { state: 'ready' as const, ...this.store.counts(),
+      ...(this.config.version === 2 && { bySource: this.store.countsBySource() }) };
   }
 
-  flush(verify = false): Promise<void> {
+  private stamp(mount: Mount, revision: string) {
+    return JSON.stringify([mount.client.origin, mount.include, mount.exclude, revision]);
+  }
+
+  flush(verify = false, onAccess = false): Promise<void> {
+    if (onAccess) {
+      for (const mount of this.mounts) {
+        if (mount.sync !== 'publish') continue;
+        const revision = publicationRevision(mount.directory);
+        if (!revision) throw new Error('缺少 .synaptex-revision 发布标记');
+        const stamp = this.stamp(mount, revision);
+        if (verify || this.publications.get(mount.id) !== stamp) this.pending.set(mount, stamp);
+      }
+    }
     if (verify) {
       this.scan = true;
       this.verifyContents = true;
@@ -258,7 +323,8 @@ class WorkspaceIndex {
     this.running ??= this.drain().catch(error => {
       if (!this.controller.signal.aborted) {
         this.scan = true;
-        this.schedule(2000);
+        this.pending.clear();
+        if (this.reconcile) this.schedule(2000);
       }
       throw error;
     }).finally(() => { this.running = undefined; });
@@ -267,7 +333,19 @@ class WorkspaceIndex {
 
   private async drain(): Promise<void> {
     const signal = this.controller.signal;
-    while (this.scan || this.changed.size) {
+    while (this.scan || this.changed.size || this.pending.size) {
+      // 仅发布信号和手动同步能触发这类目录的读取。普通目录的事件不会扫描它们。
+      for (const [mount, stamp] of this.pending) {
+        this.publications.delete(mount.id);
+        this.store.markWorkspacePublication(mount.id, '');
+        await this.syncDirectory(mount, true);
+        signal.throwIfAborted();
+        const revision = publicationRevision(mount.directory);
+        if (!revision || this.stamp(mount, revision) !== stamp) throw new Error('同步期间成稿批次发生变化，请重试');
+        this.store.markWorkspacePublication(mount.id, stamp);
+        this.publications.set(mount.id, stamp);
+        this.pending.delete(mount);
+      }
       signal.throwIfAborted();
       const changed = [...this.changed];
       this.changed.clear();
@@ -282,19 +360,19 @@ class WorkspaceIndex {
         visit(path.join(this.root, '.synaptex'));
         const verify = this.verifyContents || changed.length > 0;
         this.verifyContents = false;
-        const files = await this.client.listFiles(signal, visit);
-        for (const file of files) await this.update(file, verify);
-        signal.throwIfAborted();
-        this.store.deleteMissing(new Set(files.map(file => file.uri)), SOURCE);
+        for (const mount of this.mounts) {
+          if (mount.sync !== 'publish') await this.syncDirectory(mount, verify, visit);
+        }
+        this.store.deleteSourcesNotIn(this.mounts.map(mount => mount.id));
         for (const [dir, watcher] of this.watchers) {
           if (dirs.has(dir)) continue;
           watcher.close();
           this.watchers.delete(dir);
         }
       } else {
-        for (const relative of changed) {
-          const file = await this.client.fileRef(relative);
-          if (file) await this.update(file, true);
+        for (const [mount, paths] of changed) for (const relative of paths) {
+          const file = await mount.client.fileRef(relative);
+          if (file) await this.update(mount, file, true);
           else this.scan = true; // 只有完整清单可以决定删除。
         }
       }
@@ -302,22 +380,30 @@ class WorkspaceIndex {
     this.fill();
   }
 
-  private async update(file: KbFileRef, force: boolean): Promise<void> {
+  private async syncDirectory(mount: Mount, verify: boolean, visit?: (directory: string) => void) {
+    const signal = this.controller.signal;
+    const files = await mount.client.listFiles(signal, visit);
+    for (const file of files) await this.update(mount, file, verify);
+    signal.throwIfAborted();
+    this.store.deleteMissing(new Set(files.map(file => file.uri)), mount.id);
+  }
+
+  private async update({ id, client }: Mount, file: KbFileRef, force: boolean): Promise<void> {
     const signal = this.controller.signal;
     signal.throwIfAborted();
-    const old = this.store.getDocumentFingerprint(file.uri, SOURCE);
-    if (!force && old?.origin === this.client.origin && old.modTime === file.modTime && old.size === file.size) return;
-    const content = await this.client.readContent(file.uri, signal);
+    const old = this.store.getDocumentFingerprint(file.uri, id);
+    if (!force && old?.origin === client.origin && old.modTime === file.modTime && old.size === file.size) return;
+    const content = await client.readContent(file.uri, signal);
     signal.throwIfAborted();
     const hash = documentVersion(content);
-    if (old?.origin === this.client.origin && old.contentHash === hash) {
+    if (old?.origin === client.origin && old.contentHash === hash) {
       if (file.modTime !== old.modTime || file.size !== old.size) {
-        this.store.touchDocumentMetadata(file, SOURCE, hash);
+        this.store.touchDocumentMetadata(file, id, hash);
       }
       return;
     }
     this.store.syncMarkdownDocument(file.uri, hash, file.modTime, file.size, content,
-      parseSections(file.uri, content), SOURCE, SOURCE, this.client.origin);
+      parseSections(file.uri, content), id, SOURCE, client.origin);
   }
 
   private fill(): void {
@@ -325,9 +411,13 @@ class WorkspaceIndex {
     if (this.embedding || this.retry || signal.aborted) return;
     this.embedding = true;
     const index = this.store.embedded;
-    void fillVectors(index, SOURCE, this.client.origin, signal, this.options.embed)
+    void (async () => {
+      for (const { id, client } of this.mounts) {
+        await fillVectors(index, id, client.origin, signal, this.options.embed);
+      }
+    })()
       .then(() => {
-        if (signal.aborted || !index.missing(SOURCE, this.client.origin, 1).length) return;
+        if (signal.aborted || !this.mounts.some(({ id, client }) => index.missing(id, client.origin, 1).length)) return;
         this.retry = setTimeout(() => {
           this.retry = undefined;
           this.fill();

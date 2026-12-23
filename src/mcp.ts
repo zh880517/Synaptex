@@ -133,11 +133,13 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description: '回答当前项目的问题。工作区由接入地址固定，无需传路径。',
       inputSchema: z.strictObject({
         query: z.string(),
+        source: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/).optional()
+          .describe('可选的工作区文档来源 ID。指定后仅检索该来源，由 DSH 返回答案。'),
         topK: z.number().int().min(1).max(50).optional(),
         workspace: z.string().optional().describe('兼容旧请求，只接受当前项目根目录'),
       }),
       annotations: { readOnlyHint: true },
-    }, async ({ query, topK, workspace }) => {
+    }, async ({ query, topK, workspace, source }) => {
       if (workspace !== undefined) {
         let same = false;
         try { same = workspacePathKey(workspace) === workspacePathKey(root); }
@@ -146,7 +148,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           return { isError: true, ...textResult('此地址仅能访问绑定的工作区。') };
         }
       }
-      return answerWorkspaceBranch(options, query, root, topK);
+      return answerWorkspaceBranch(options, query, root, topK, source);
     });
     return server;
   }
@@ -183,6 +185,7 @@ async function answerWorkspaceBranch(
   query: string,
   workspace: string,
   topK: number | undefined,
+  source?: string,
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
   const validation = validateWorkspaceInput(workspace);
   if (!validation.ok) {
@@ -192,7 +195,11 @@ async function answerWorkspaceBranch(
     };
   }
   const runner = options.workspaceAnswer;
+  const dshUnavailable = () => ({
+    isError: true, ...textResult('DSH 未能生成答案，请检查模型设置或稍后重试。'),
+  });
   if (runner === undefined) {
+    if (source !== undefined) return dshUnavailable();
     // runner 缺失：防御性回退（不进入 KB 检索/不等价旧流程）。
     return jsonResult({ query, degraded: true, results: [] });
   }
@@ -200,6 +207,7 @@ async function answerWorkspaceBranch(
     query,
     workspace: validation.path,
     ...(options.boundWorkspace ? { projectBound: true } : {}),
+    ...(source === undefined ? {} : { source }),
     ...(topK === undefined ? {} : { topK }),
   };
   let result: WorkspaceAnswerResult;
@@ -207,16 +215,19 @@ async function answerWorkspaceBranch(
     result = await runner.answerWorkspace(input);
   } catch (error) {
     if (isWorkspaceInputError(error)) {
+      if (options.boundWorkspace) return { isError: true, ...textResult(error.message) };
       return {
         isError: true,
         content: [{ type: 'text' as const, text: `workspace 参数无效：${error.message}` }],
       };
     }
+    if (source !== undefined) return dshUnavailable();
     return jsonResult({ query, degraded: true, results: [] });
   }
   if (result.answered === true && typeof result.text === 'string' && result.text.trim() !== '') {
     return textResult(result.text);
   }
+  if (source !== undefined) return dshUnavailable();
   return jsonResult(fallbackFrom(result.query || query, {
     results: result.results,
     degraded: result.degraded,
