@@ -22,7 +22,8 @@ export function attachWindowsPipe(current: () => HttpServerOptions, input: Reada
       if (!project || binding?.id !== project.id || binding.path !== project.path) {
         return { isError: true, content: [{ type: 'text', text: '启动目录未登记或登记已变化，请从项目目录重新启动客户端。' }] };
       }
-      return answerProject(snapshot, project.path, args, chat);
+      const ask = () => answerProject(snapshot, project.path, args, chat);
+      return snapshot.console?.updates ? snapshot.console.updates.track(ask) : ask();
     });
     const sink = new Writable({
       write(chunk, _encoding, done) {

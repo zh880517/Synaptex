@@ -8,6 +8,9 @@ let cachedVersion: string | undefined;
 
 /** 读仓库/安装包根 `package.json` 的 version；失败 → `'unknown'`；模块级缓存。 */
 export function packageVersion(): string {
+  if (process.env.SYNAPTEX_WINDOWS_EXE && process.env.SYNAPTEX_RELEASE_VERSION) {
+    return process.env.SYNAPTEX_RELEASE_VERSION;
+  }
   if (cachedVersion !== undefined) return cachedVersion;
   let version = 'unknown';
   try {

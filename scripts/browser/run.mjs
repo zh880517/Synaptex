@@ -7,7 +7,7 @@ import { cleanupTempDir, makeTempDir, WORKSPACE_ROOT } from '../../dist/tests/he
 
 const output = makeTempDir('console-evidence-');
 const sandbox = makeTempDir('console-runtime-');
-const packageDir = path.resolve(process.argv[2] ?? WORKSPACE_ROOT);
+const packageDir = process.argv[2] === '--installed-updates' ? 'http://127.0.0.1:4318' : path.resolve(process.argv[2] ?? WORKSPACE_ROOT);
 const executablePath = [
   process.env.SYNAPTEX_TEST_BROWSER,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -32,7 +32,8 @@ try {
     cwd: sandbox, stdio: 'inherit', windowsHide: true,
   });
   const { chromium } = await import(pathToFileURL(path.join(sandbox, 'node_modules/playwright-core/index.mjs')));
-  const { exercise } = await import('./scenarios.mjs');
+  const { exercise } = process.argv[2] === '--installed-updates'
+    ? await import('./updates.mjs') : await import('./scenarios.mjs');
   const context = await chromium.launchPersistentContext(makeTempDir('profile-', sandbox), {
     executablePath, headless: true, colorScheme: 'dark', artifactsDir: sandbox, timeout: 30_000,
   });

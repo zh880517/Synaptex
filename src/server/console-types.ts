@@ -54,6 +54,7 @@ export interface HttpLogs {
 }
 
 export interface HttpConsoleDeps {
+  readonly updates?: import('../service/updates.js').UpdateManager;
   /**
    * T2 服务（只读用途：磁盘快照摘要）。
    * P4-B：`raw`/`text` 为**可选**追加（老假 deps 只给 digest/invalid/exists 仍编译）。

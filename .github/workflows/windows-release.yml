@@ -1,0 +1,91 @@
+name: Signed Windows release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+      - run: npm ci
+      - run: npm test
+      - run: npm run release:check
+      - run: node scripts/cli-probe.mjs --self-test
+
+  release:
+    needs: verify
+    runs-on: windows-latest
+    environment: windows-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+      - name: Prepare dependencies
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid version tag' }
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --prefix .tmp/graph --no-audit --no-fund --ignore-scripts '@colbymchenry/codegraph@1.6.7' --install-strategy=nested
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build signed component manifest
+        shell: pwsh
+        env:
+          SYNAPTEX_SIGNING_KEY: ${{ secrets.SYNAPTEX_SIGNING_KEY }}
+        run: |
+          $version=$env:GITHUB_REF_NAME.Substring(1)
+          $channel=if ($version.Contains('-')) { 'preview' } else { 'stable' }
+          ./scripts/windows/build.ps1 -Version $version -Channel $channel -CodeGraph .tmp/graph/node_modules/@colbymchenry/codegraph -Feed "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+      - name: Sign installer and verify Windows publisher
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: |
+          $cert=[System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($env:PFX),$env:PASSWORD,[System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::MachineKeySet)
+          $installer=(Resolve-Path -LiteralPath .tmp/windows/Synaptex-Setup.exe).Path
+          try {
+            $signed=Set-AuthenticodeSignature -FilePath $installer -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'
+            if ($signed.Status -ne 'Valid' -or (Get-AuthenticodeSignature -FilePath $installer).Status -ne 'Valid') { throw 'Invalid installer signature' }
+          } finally { $cert.Dispose() }
+      - name: Check fresh installation and uninstallation on the isolated runner
+        shell: pwsh
+        run: |
+          $setup=(Resolve-Path -LiteralPath .tmp/windows/Synaptex-Setup.exe).Path
+          if (Get-Service -Name Synaptex -ErrorAction SilentlyContinue) {throw 'Runner already has Synaptex'}
+          $p=Start-Process -FilePath $setup -ArgumentList 'install','/quiet' -WindowStyle Hidden -Wait -PassThru
+          if ($p.ExitCode -ne 0) {throw 'Setup failed'}
+          try {
+            $status=Invoke-RestMethod -Uri 'http://127.0.0.1:4318/api/updates'
+            if (!$status.enabled -or $status.version -ne $env:GITHUB_REF_NAME.Substring(1)) {throw 'Version mismatch'}
+          } finally {
+            $p=Start-Process -FilePath $setup -ArgumentList 'uninstall','/quiet' -WindowStyle Hidden -Wait -PassThru
+            if ($p.ExitCode -ne 0 -or (Get-Service -Name Synaptex -ErrorAction SilentlyContinue)) {throw 'Uninstall failed'}
+          }
+      - name: Publish complete release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag=$env:GITHUB_REF_NAME
+          $options=if ($tag.Contains('-')) { @('--prerelease') } else { @('--latest') }
+          $assets=@('Synaptex-Setup.exe','manifest.json','manifest.sig','app.zip','runtime.zip','host.exe') | ForEach-Object { (Resolve-Path -LiteralPath ".tmp/windows/$_").Path }
+          gh release create "$tag" --verify-tag --generate-notes --draft @assets
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          gh release edit "$tag" --draft=false @options

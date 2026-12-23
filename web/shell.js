@@ -4,7 +4,7 @@ import { refreshSearchWorkspaces } from './search.js';
 import { byId, el, clear, syncModalOpenClass } from './ui.js';
 import { loadWorkspaces } from './workspaces.js';
 
-var SETTINGS_TABS = ['llm', 'embedding', 'retrieval', 'logs', 'backups'];
+var SETTINGS_TABS = ['llm', 'embedding', 'retrieval', 'logs', 'backups', 'updates'];
 const EDITORS = ['sources', 'workspaces', 'index', 'mcp'];
 /** 主区的功能视图（左侧服务导航里的页内入口）。 */
 var APP_VIEWS = ['overview', 'search', 'sessions'];
@@ -22,6 +22,7 @@ var COMMANDS = [
   { label: '索引管理', hint: '概览 · 全局索引重建 / 历史', run: () => openEditor('index') },
   { label: '运行日志', hint: '设置 · 诊断', run: () => openSettingsDialog('logs') },
   { label: '配置与备份', hint: '设置 · 导出 / 下载', run: () => openSettingsDialog('backups') },
+  { label: '关于与更新', hint: '设置 · 版本 / 回退', run: () => openSettingsDialog('updates') },
   { label: '记忆查询', hint: '兼容设置 · OpenViking', run: () => openSettingsDialog('backups', true) },
   { label: 'MCP 接入', hint: '概览 · 客户端配置', run: () => openEditor('mcp') },
   { label: '打开完整检索页', hint: '/', run: function () { window.location.href = '/'; } }

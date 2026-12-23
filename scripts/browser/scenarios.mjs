@@ -251,7 +251,7 @@ async function verifyThemes({ page, peer, url, shot, writes }) {
       assert.equal(new URL(page.url()).hash, '#search');
       await page.click('#settings-open');
       assert.equal(await page.inputValue('#llm-model'), 'theme-draft');
-      for (const tab of ['llm', 'embedding', 'retrieval', 'backups', 'logs']) {
+      for (const tab of ['llm', 'embedding', 'retrieval', 'backups', 'updates', 'logs']) {
         await page.click('#tab-' + tab);
         assert.equal(await page.isVisible('#' + tab), true);
         const fits = await page.locator('#settings-dialog').evaluate(dialog => {

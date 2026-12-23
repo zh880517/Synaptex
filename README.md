@@ -4,7 +4,7 @@ Synaptex 在本机按章节检索 Markdown 和 OpenViking 知识库。可以在�
 
 ## Windows 安装和启动
 
-已有 Synaptex 系统服务的机器可按[独立版构建与升级](docs/development/windows-exe.md)部署单文件 `Synaptex.exe`。首次启动会解包内置运行时，无需另装 Node。新机器可按下文安装当前用户托盘版。
+Windows x64 独立服务版使用 `Synaptex-Setup.exe`。从可信的发布渠道获取签名安装包，双击并批准管理员权限。安装器会注册开机自动启动的 Synaptex 服务，首次启动解包内置运行时，无需另装 Node。已经运行托盘版时，先退出托盘，避免占用同一端口。托盘版的数据和配置不会自动迁移到系统服务。
 
 独立版 MCP 客户端通过 stdio 启动 `Synaptex.exe mcp`，经本机命名管道连接后台。升级后在[服务台](http://127.0.0.1:4318/settings)的「概览 → MCP 接入」将旧 Node 代理切换到 EXE，或将旧 HTTP 配置切换到 stdio。重新打开客户端后生效。
 
@@ -34,7 +34,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 
 | 要解决的问题 | 仓库指南 |
 | --- | --- |
-| 安装、升级、托盘启动失败 | [运行环境与部署](docs/knowledge/node-runtime.md) |
+| 首次安装、自动更新、版本回退和卸载 | [运行环境与部署](docs/knowledge/node-runtime.md) |
+| 构建测试版、配置发布签名和发布通道 | [Windows 发布指南](docs/development/windows-exe.md) |
 | 工作区登记、MCP 地址与 CodeGraph | [项目接入](docs/knowledge/project-access.md) |
 | 选择文档、监听、排除规则与预览 | [工作区文档](docs/knowledge/workspace-documents.md) |
 | 全局 Markdown、OpenViking 与多源检索 | [知识源与范围](docs/knowledge/knowledge-sources.md) |
@@ -51,7 +52,11 @@ Windows 独立服务版使用 `%ProgramData%\Synaptex`。托盘版和源码运�
 
 ## 更新与恢复
 
-独立服务版使用 [Windows 服务升级脚本](docs/development/windows-exe.md#更新现有-windows-服务)。托盘版用 `deploy/status.ps1` 确认安装位置，再用 `deploy/update.ps1 -Package <新版包路径>` 更新。自定义安装位置时一并传入 `-InstallDir`。更新成功后从开始菜单重新启动。备份位置、回滚与卸载选项见[部署手册](deploy/README.md)。
+正式独立服务版在[设置 → 关于与更新](http://127.0.0.1:4318/settings#updates)管理稳定版、预览版和版本回退。默认每 6 小时检查，按组件下载并等待空闲后安装。新后台启动或健康检查失败时尝试恢复旧版。
+
+本机测试版不连接发布源，切换到正式版或更换签名公钥需安装完整签名包。仍使用旧宿主 `SynaptexService.exe` 的机器请按[旧服务迁移说明](docs/development/windows-exe.md#更新现有-windows-服务)操作。
+
+托盘版用 `deploy/status.ps1` 确认安装位置，再用 `deploy/update.ps1 -Package <新版包路径>` 更新。自定义安装位置时一并传入 `-InstallDir`。更新成功后从开始菜单重新启动。备份位置、回滚与卸载选项见[部署手册](deploy/README.md)。
 
 ## 源码开发
 

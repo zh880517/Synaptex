@@ -13,6 +13,7 @@ import { bindRebuild, refreshRebuild } from './rebuild.js';
 import { bindWorkspaces, acceptWorkspaces } from './workspaces.js';
 import { onMemoryRefresh, bindMemory } from './memory.js';
 import { acceptConfigViews } from './config.js';
+import { bindUpdates } from './updates.js';
 
 /*
  * Synaptex Web 控制台共享脚本（T5，零依赖、无构建链）。
@@ -51,6 +52,7 @@ async function refreshAll() {
 }
 
 function bindStaticControls() {
+  bindUpdates();
   bindRefresh(refreshAll);
   var refresh = byId('status-refresh');
   if (refresh) refresh.addEventListener('click', refreshStatus);

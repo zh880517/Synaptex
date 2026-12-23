@@ -83,7 +83,7 @@ describe('T2 概览工作区映射（静态锁）', () => {
 
   it('console.js：SETTINGS_TABS 顺序、函数齐全、路由/字段/CSRF 头与 409 刷新分支', () => {
     const js = readWeb('console.js');
-    assert.match(js, /var SETTINGS_TABS = \['llm', 'embedding', 'retrieval', 'logs', 'backups'\];/);
+    assert.match(js, /var SETTINGS_TABS = \['llm', 'embedding', 'retrieval', 'logs', 'backups', 'updates'\];/);
     for (const name of [
       'loadWorkspaces',
       'renderWorkspaces',

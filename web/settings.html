@@ -341,6 +341,7 @@
           <button type="button" class="syn-tab" id="tab-retrieval" role="tab" aria-selected="false" aria-controls="retrieval" data-tab="retrieval" tabindex="-1">检索策略</button>
           <button type="button" class="syn-tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">运行日志</button>
           <button type="button" class="syn-tab" id="tab-backups" role="tab" aria-selected="false" aria-controls="backups" data-tab="backups" tabindex="-1">配置与备份</button>
+          <button type="button" class="syn-tab" id="tab-updates" role="tab" aria-selected="false" aria-controls="updates" data-tab="updates" tabindex="-1">关于与更新</button>
         </nav>
         <div class="syn-panels">
           <ul id="flash-dialog" class="syn-flash" hidden></ul>
@@ -577,6 +578,32 @@
               <ul id="memory-warnings" class="syn-flash" hidden></ul>
               <p id="memory-error" class="syn-hint" hidden></p>
             </details>
+          </section>
+          <section id="updates" class="syn-panel" role="tabpanel" aria-labelledby="tab-updates" data-tabpanel="updates" hidden>
+            <h2 id="update-version">Synaptex</h2>
+            <p id="update-status" role="status" aria-live="polite">正在读取版本…</p>
+            <div id="update-controls" hidden>
+              <p class="syn-hint" id="update-last"></p>
+              <div class="syn-actions">
+                <button class="syn-btn" id="update-check">立即检查</button>
+                <button class="syn-btn syn-btn-ghost" id="update-download" hidden>下载更新</button>
+                <button class="syn-btn" id="update-install" hidden>安装更新</button>
+              </div>
+              <h3>自动更新</h3>
+              <form id="update-form">
+                <div class="form-grid">
+                  <label class="syn-field">发布通道<select id="update-channel"><option value="stable">稳定版</option><option value="preview">预览版</option></select></label>
+                  <label class="syn-field">检查间隔（小时）<input type="number" id="update-hours" min="1" max="168" required/></label>
+                </div>
+                <p><label><input type="checkbox" id="auto-check"/> 自动检查</label></p>
+                <p><label><input type="checkbox" id="auto-download"/> 检查到新版本后下载</label></p>
+                <p><label><input type="checkbox" id="auto-install"/> 下载后在空闲时安装</label></p>
+                <p class="syn-hint">安装会等待当前问答完成，短暂重启后台并清空对话缓存。工作区、模型配置和索引保留。</p>
+                <button class="syn-btn syn-btn-ghost" type="submit">保存更新设置</button>
+              </form>
+              <h3>版本历史</h3>
+              <div id="update-history"></div>
+            </div>
           </section>
         </div>
       </div>

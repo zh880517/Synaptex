@@ -64,6 +64,7 @@ import type { IndexStoreHandle } from './index-store.js';
 import type { IndexStore } from '../index/store.js';
 import { acquireInstanceLock } from './instance-lock.js';
 import { attachWindowsPipe } from '../server/windows-pipe.js';
+import { UpdateManager } from './updates.js';
 import type { InstanceLock } from './instance-lock.js';
 
 export type { AssembleInput, DisposableAnswer };
@@ -355,6 +356,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
 
   let closing: Promise<void> | undefined;
   let detachPipe: (() => void) | undefined;
+  let updates: UpdateManager | undefined;
   // close() 契约是「不抛」：注入的 error logger 本身抛错不得中断释放链（尤其锁）。
   const safeError = (message: string): void => {
     try {
@@ -364,6 +366,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     }
   };
   const doClose = async (): Promise<void> => {
+    updates?.close();
     detachPipe?.();
     // 0) HTTP：停止接收新请求 + 关空闲 keep-alive，等在途请求结束
     //    （在途热应用在请求处理器里被 await，因此这里结束时不会再刷新句柄）。
@@ -581,7 +584,14 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
 
     // 控制台依赖（T5）：只构造一次；门面内部读 `settings.config()`，热应用后天然看到新配置。
     // `close` 定义在下方（:316），此处闭包引用安全（调用发生在服务启动完成之后）。
+    if (process.platform === 'win32' && process.env.SYNAPTEX_WINDOWS_EXE && process.env.SYNAPTEX_RELEASE) {
+      updates = new UpdateManager({ dir: path.join(dir,'releases'), active:process.env.SYNAPTEX_RELEASE,
+        modulus:process.env.SYNAPTEX_MODULUS!, feed:process.env.SYNAPTEX_FEED ?? '',
+        isIndexing: () => rebuildMonitor?.status().state === 'running',
+        send: command => process.stdout.write(command) });
+    }
     const consoleDeps: HttpConsoleDeps = {
+      updates,
       settings,
       llm: llmSettings,
       embedding: embeddingSettings,
@@ -629,6 +639,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     await lock.update({ host: bound.host, port: bound.port, url: bound.url });
     if (process.platform === 'win32' && process.env.SYNAPTEX_WINDOWS_EXE) {
       detachPipe = attachWindowsPipe(snapshot, process.stdin, process.stdout);
+      updates?.start();
     }
 
     const counts = readIndexCounts();

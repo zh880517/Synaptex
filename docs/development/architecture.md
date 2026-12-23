@@ -4,6 +4,12 @@
 
 Windows 独立服务版由系统服务管理内置 Node 进程，托盘版由当前用户的托盘程序管理 Node 进程。HTTP、Web 和项目 MCP 共用检索与回答组件。源码开发用 `npm run serve` 启动 `dist/src/server/main.js`。HTTP 服务只监听本机回环地址，系统没有独立的用户认证层。
 
+### Windows 服务在线更新
+
+`src/service/updates.ts` 仅在独立版宿主启动的 Windows 后台中启用。完整安装包提供固定启动器、内置基线和清单验签公钥。更新管理器按通道读取签名清单，检查发布序号，流式校验并缓存发生变化的组件。设置入口和状态字段见[接口参考](reference.md)。
+
+安装请求先进入等待状态。HTTP 非只读请求、管道问答及全局索引重建结束后，宿主调用独立的 `host.exe` 准备文件，随后重启后台。`Activation.cs` 检查进程锁、PID 和健康响应，通过后切换版本指针并恢复管道绑定。失败恢复与手动回退都不会降低已处理的最高发布序号。更新和数据恢复的边界见[Windows 发布指南](windows-exe.md)。
+
 ### 旧命令迁移
 
 安装包不声明 `bin`。用户通过 `/settings` 管理项目、设置模型及重建全局索引，通过 `/` 检索全局库。旧全局 MCP 入口返回 410，需按[项目接入说明](../knowledge/project-access.md)迁移。`dist/src/cli.js` 仅供内部维护。

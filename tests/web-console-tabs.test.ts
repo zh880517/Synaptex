@@ -4,7 +4,7 @@
  * 口径：
  * - 主区左侧是服务入口（概览 / 检索 / 会话），可收起；
  * - 服务状态与设置由顶部栏两个按钮分别打开独立的 `<dialog>`；
- * - 设置弹框有 5 个设置分区，服务状态独立。
+ * - 设置弹框有 6 个设置分区，服务状态独立。
  * 断言直接读 `web/` 源文件，不启动服务、不写临时目录。
  */
 import assert from 'node:assert/strict';
@@ -15,7 +15,7 @@ import vm from 'node:vm';
 import { WORKSPACE_ROOT } from './helpers/tmp.js';
 import { readWeb } from './helpers/web.js';
 
-const TABS = ['llm', 'embedding', 'retrieval', 'logs', 'backups'] as const;
+const TABS = ['llm', 'embedding', 'retrieval', 'logs', 'backups', 'updates'] as const;
 const APP_VIEWS = ['overview', 'search', 'sessions'] as const;
 
 /** 从 console.js 抽出单个函数源码（与 rebuild-monitor-page 的纯函数抽取同款）。 */
@@ -69,7 +69,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(html, /id="flash-dialog"/);
 
     const tabs = [...html.matchAll(/<button[^>]*data-tab="([a-z]+)"[^>]*>/g)].map((match) => match[1]);
-    assert.deepEqual(tabs, [...TABS], '弹框内部是 5 个设置分区');
+    assert.deepEqual(tabs, [...TABS], '弹框内部是 6 个设置分区');
     const panels = [...html.matchAll(/<section id="([a-z]+)" class="syn-panel"[^>]*data-tabpanel="([a-z]+)"/g)];
     assert.deepEqual(panels.map((match) => match[1]), [...TABS], '设置 panel 数量/顺序不变');
     for (const match of panels) assert.equal(match[2], match[1], 'data-tabpanel 必须与 section id 一致');
@@ -83,7 +83,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(status, /id="status-kv"/);
     assert.doesNotMatch(html, /id="tab-status"/);
     const hidden = [...html.matchAll(/<section id="([a-z]+)" class="syn-panel"[^>]*\bhidden\b[^>]*>/g)].map((match) => match[1]);
-    assert.deepEqual(hidden, ['embedding', 'retrieval', 'logs', 'backups']);
+    assert.deepEqual(hidden, ['embedding', 'retrieval', 'logs', 'backups', 'updates']);
   });
 
   it('T3 弹框 ARIA、panel 顺序与 #status 的 #logs 入口保持', () => {
@@ -93,11 +93,11 @@ describe('管理页应用壳与设置弹框', () => {
       assert.match(html, new RegExp(`<section id="${id}" class="syn-panel"[^>]*aria-labelledby="tab-${id}"`), `缺少 ${id} panel → tab 关联`);
     }
     assert.match(html, /<a href="#logs">/, '#status 的日志入口必须保留');
-    assert.equal((html.match(/role="tabpanel"/g) ?? []).length, 5);
+    assert.equal((html.match(/role="tabpanel"/g) ?? []).length, 6);
     assert.equal((html.match(/class="overview-editor"/g) ?? []).length, 4);
     const positions = TABS.map((id) => html.indexOf(`<section id="${id}"`));
     for (let index = 1; index < positions.length; index += 1) {
-      assert.ok(positions[index - 1]! < positions[index]!, '5 个 panel 的源码顺序不能变');
+      assert.ok(positions[index - 1]! < positions[index]!, '6 个 panel 的源码顺序不能变');
     }
   });
 

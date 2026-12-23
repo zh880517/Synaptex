@@ -130,6 +130,23 @@ export async function handleConsoleRequest(
   const method = methodOf(req);
 
   try {
+    if (pathname === '/api/updates') {
+      const updates = options.console?.updates;
+      if (isReadMethod(method)) {
+        sendJson(res, 200, updates?.view() ?? { enabled: false });
+      } else if (method !== 'POST') sendApiMethodNotAllowed(res, 'GET, POST');
+      else if (!guardWriteRequest(req,res)) {
+        if (!updates) sendApiError(res,503,'EUNAVAILABLE','此安装不支持在线更新');
+        else {
+          const body = await readJsonObject(req);
+          try {
+            if (typeof body.action !== 'string' || body.action === 'automatic') throw Error('不支持的操作');
+            sendJson(res,200,await updates.action(body.action,body.value));
+          } catch (e) { sendApiError(res,400,'EINVALID',e instanceof Error ? e.message.slice(0,180) : '更新失败'); }
+        }
+      }
+      return true;
+    }
     if (pathname === '/api/workspace-docs' || pathname === '/api/workspace-docs/search'
       || pathname === '/api/workspace-docs/preview') {
       const list = pathname === '/api/workspace-docs';

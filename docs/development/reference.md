@@ -152,6 +152,8 @@ HTTP：
 | `GET /api/section?uri=&heading=&sectionId=` | 传搜索结果中的原始标题和精确指针，可带 `project` 和重复的 `scopes`。旧请求仅在唯一命中时兼容，歧义返回 409，指针失效返回 404，未建库返回 503 |
 | `POST /api/answer` | `{query, topK?, mode?, project?, scopes?}` → 1~5 条关键点 + citations |
 | `POST /api/feedback` | `{queryId?, usedIds?, negative?}` |
+| `GET/HEAD /api/updates` | 检查安装类型、更新策略、候选版本和历史。`enabled: false` 表示没有在线更新管理器。`enabled: true, configured: false` 表示管理器可用但没有发布源。 |
+| `POST /api/updates` | 需要控制台写请求头。传 `{"action":"check"}` 检查更新，`download` 下载已发现的版本，`install` 按需下载并排队安装。`rollback` 需要在 `value` 中传 `history` 返回的版本 ID。`settings` 需要在 `value` 中同时传入 `channel`（stable 或 preview）、`hours`（1–168）及布尔值 `check`、`download`、`install`。 |
 | `GET /api/stats?since=` | 只读汇总检索量 / p50 / p95 / degraded / 反馈计数；`since` 可选（Unix ms 或 ISO 8601，含边界），无索引返回稳定零值 |
 | `GET/HEAD /api/logs?source=buffer\|file&name=` | 运行日志尾部（缓冲 8 键；文件模式固定 3 个托盘日志名、≤64KB/≤200 行；只读、无需 CSRF） |
 | `GET/HEAD /api/settings/export?what=config` | 脱敏 `config.json` 导出（`attachment`；不含 `secrets/llm.bin` 与 `ovcli.conf`；不落盘） |
