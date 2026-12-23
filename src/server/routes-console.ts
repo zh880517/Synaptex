@@ -23,6 +23,7 @@ import {
 } from './api-errors.js';
 import { guardWriteRequest, requestOrigin } from './csrf.js';
 import { readJsonObject, parseSearchRequest } from './request.js';
+import { browseFolders } from '../integration/folders.js';
 import { validateWorkspaceInput } from '../workspace/store.js';
 import { markdownPreview } from '../workspace/markdown-preview.js';
 import { buildSettingsOverview, SESSIONS_REASON } from './overview.js';
@@ -205,13 +206,18 @@ export async function handleConsoleRequest(
         return true;
       }
       const body = await readJsonObject(req);
-      if (pathname === '/api/projects/prepare-folder') {
+      if (pathname === '/api/projects/prepare-folder' || pathname === '/api/projects/folders') {
         // 仅开放给本机控制台。guardWriteRequest 已校验 Origin 的协议、回环主机和端口。
         if (!req.headers.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
           sendApiError(res, 403, 'EFORBIDDEN', '请在本机服务台中选择目录。');
           return true;
         }
-        sendJson(res, 200, projects.prepareFolder(body));
+        if (pathname === '/api/projects/folders') {
+          const workspace = body.id === undefined ? undefined : projects.find(body.id).path;
+          sendJson(res, 200, await browseFolders(body, workspace, options.console?.dataDir));
+        } else {
+          sendJson(res, 200, projects.prepareFolder(body));
+        }
       } else if (pathname === '/api/projects/pick-folder') {
         const controller = new AbortController();
         const close = () => controller.abort();

@@ -530,23 +530,26 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   writeFileSync(path.join(main, 'docs', 'hello.md'), '# Sample\n\nIndexed on selection');
   for (const dir of ['.codex', '.claude', '.agents']) mkdirSync(path.join(main, dir));
   writeFileSync(path.join(main, 'sample.ts'), 'export const double = (n: number) => n * 2;');
-  async function pick(button, selected, folder = false) {
-    await page.route('**/api/projects/pick-folder', async route => {
-      const request = route.request();
-      assert.equal(request.method(), 'POST');
-      assert.equal(request.headers()['x-synaptex-request'], '1');
-      assert.equal(!!request.postDataJSON().id, folder);
-      await route.fulfill({ json: { path: selected } });
-    }, { times: 1 });
-    await page.click(button);
-    await page.locator(button + ':enabled').waitFor();
-  }
+  const folderEntry = name => page.locator('#folder-entries').getByRole('button', { name, exact: true });
+  const accept = async expected => {
+    await page.locator('#folder-accept:enabled').waitFor();
+    assert.equal(await page.inputValue('#folder-location'), expected);
+    await page.click('#folder-accept');
+    await page.locator('#folder-browser').waitFor({ state: 'hidden' });
+  };
+  // 任何退回宿主弹窗的请求都不应真的启动系统对话框。
+  await page.route('**/api/projects/pick-folder', route => route.abort());
   const add = async (root, name) => {
     await page.click('#project-add');
-    await pick('#project-browse', root);
+    await page.click('#project-browse');
+    await page.fill('#folder-location', sandbox);
+    await page.press('#folder-location', 'Enter');
+    await folderEntry(path.basename(root)).click();
+    await accept(root);
     assert.equal(await page.inputValue('#project-path'), root);
     assert.equal(await page.getAttribute('#project-name', 'placeholder'), path.basename(root));
-    await pick('#project-browse', null);
+    await page.click('#project-browse');
+    await page.click('#folder-cancel');
     assert.equal(await page.inputValue('#project-path'), root);
     await shot(page, 'project-browse');
     await page.fill('#project-name', name);
@@ -565,9 +568,18 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
     await page.locator('#graph-state').filter({ hasText: '已启用' }).waitFor();
   }
   const configFile = path.join(main, '.synaptex/config.json');
-  await pick('#folder-edit', null, true);
+  await page.click('#folder-edit');
+  await page.click('#folder-browse');
+  await folderEntry('docs').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#project-folder'), '');
   assert.equal(existsSync(configFile), false);
-  await pick('#folder-edit', 'docs', true);
+  await page.click('#folder-browse');
+  await folderEntry('docs').click();
+  await accept(path.join(main, 'docs'));
+  assert.equal(await page.inputValue('#project-folder'), path.join(main, 'docs'));
+  assert.equal(existsSync(configFile), false);
+  await page.click('#project-save');
   await page.locator('#project-docs').filter({ hasText: 'docs · 1 篇文档' }).waitFor();
   assert.ok(existsSync(path.join(main, '.synaptex/index.db')));
   assert.deepEqual(JSON.parse(readFileSync(configFile, 'utf8')).include, ['docs/**/*.md']);
@@ -582,10 +594,6 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   const outside = makeTempDir('published-', sandbox);
   writeFileSync(path.join(outside, 'hello.md'), '# External\n\nPublished');
   writeFileSync(path.join(outside, '.synaptex-revision'), '12345678-1234-4123-8123-123456789abc');
-  // 仅模拟无桌面选择器，手动路径校验、授权和索引走真实服务。
-  await page.route('**/api/projects/pick-folder', route => route.fulfill({
-    status: 503, json: { error: { code: 'EUNAVAILABLE', message: '选择器不可用' } },
-  }), { times: 1 });
   const initial = readFileSync(configFile, 'utf8');
   await page.click('#source-add');
   await page.locator('#project-folder').waitFor();
@@ -597,8 +605,33 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   await page.click('#project-close');
   assert.equal(readFileSync(configFile, 'utf8'), initial);
   await page.click('#source-add');
-  await page.fill('#project-folder', '"' + outside + '"');
   await shot(page, 'project-manual-source');
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.click('#folder-browse');
+  await folderEntry('docs').waitFor();
+  assert.ok(await page.locator('#folder-browser').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await shot(page, 'project-folder-mobile');
+  await page.click('#folder-cancel');
+  await page.setViewportSize(originalViewport);
+  await page.click('#folder-browse');
+  await folderEntry('docs').waitFor();
+  await page.click('#folder-parent');
+  await folderEntry(path.basename(outside)).waitFor();
+  await page.fill('#folder-filter', 'published-');
+  await folderEntry(path.basename(outside)).waitFor();
+  assert.equal(await page.locator('#folder-entries button').count(), 1);
+  await shot(page, 'project-folder-browser');
+  await folderEntry(path.basename(outside)).click();
+  await accept(outside);
+  assert.equal(await page.inputValue('#project-folder'), outside);
+  assert.equal(readFileSync(configFile, 'utf8'), initial);
+  await page.click('#folder-browse');
+  await page.click('#folder-workspace');
+  await folderEntry('docs').waitFor();
+  await page.click('#folder-cancel');
+  assert.equal(await page.inputValue('#project-folder'), outside);
+  await page.fill('#project-folder', '"' + outside + '"');
   await page.click('#project-save');
   const sources = page.locator('#document-sources');
   await sources.getByText(path.basename(outside), { exact: true }).waitFor();
@@ -740,6 +773,8 @@ export async function exercise({ context, output, packageDir, sandbox }) {
       passed.push(scenario.name);
       console.log('PASS', scenario.name);
     }
+    assert.equal(writes.includes('POST /api/projects/pick-folder'), false);
+    assert.ok(writes.includes('POST /api/projects/folders'));
     assert.equal(writes.filter(r => r === 'POST /api/index/rebuild').length, 1);
     assert.equal(writes.filter(r => r === 'PUT /api/settings/workspaces').length, 2);
     return { passed, writes };

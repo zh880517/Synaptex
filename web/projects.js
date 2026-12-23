@@ -1,3 +1,4 @@
+import { bindFolderBrowser } from './folders.js';
 import { api, describeError } from './api.js';
 import { byId, el, formValue, syncModalOpenClass, confirmAction } from './ui.js';
 import { selectProjectSearch, resetSearch } from './search.js';
@@ -278,7 +279,6 @@ export async function loadIntegration(action = 'status', body = {}) {
 }
 
 let folderDraft;
-let manualFolders = false;
 
 function editProject(mode, draft) {
   folderDraft = draft;
@@ -304,7 +304,7 @@ function editProject(mode, draft) {
   byId('project-remove').hidden = mode !== 'rename';
   byId('project-help').textContent = folder
     ? draft.operation === 'authorize' ? '请核对待授权的目录。确认后，仅允许当前工作区索引该来源。'
-      : '工作区内可填相对路径，外部目录请粘贴本机绝对路径。确认后自动同步 Markdown 文档。'
+      : '点击文件夹图标选择目录，或输入工作区相对路径、本机绝对路径。保存后自动同步 Markdown 文档。'
     : add ? '请添加可信项目。添加时只登记目录，接入工具需在概览中单独启用。' : '清空名称可恢复文件夹名。';
   byId('project-error').textContent = '';
   dialog.showModal();
@@ -313,13 +313,11 @@ function editProject(mode, draft) {
   if (folder) byId('project-folder').select();
 }
 
-let choosing;
-
 async function applyKnowledgeFolder(draft, result, dialog) {
   if (current !== draft.project || !result.path) return;
   const { operation, sourceId, digest } = draft;
   if (result.external && !confirmAction('允许「' + draft.project.name + '」索引外部目录中的 Markdown？\n' + result.path)) return;
-  dialog?.close();
+  dialog.close();
   if (operation === 'folder' && !result.external && !result.published) {
     await loadIntegration('folder', { folder: result.path, digest });
   } else {
@@ -328,61 +326,14 @@ async function applyKnowledgeFolder(draft, result, dialog) {
   }
 }
 
-async function chooseKnowledgeFolder(operation = 'folder', sourceId) {
-  const project = current;
+function chooseKnowledgeFolder(operation = 'folder', sourceId) {
   if (operation === 'folder' && documents.include?.length) sourceId = 'workspace';
-  const draft = { project, operation, sourceId, digest: documents.digest };
-  if (manualFolders) return editProject('folder', draft);
-  const button = byId(operation === 'folder' ? 'folder-edit' : 'source-add');
-  button.disabled = true;
-  try {
-    const result = await post('pick-folder', { id: project.id, source: true });
-    await applyKnowledgeFolder(draft, result);
-  } catch (err) {
-    if (current !== project) return;
-    if (err.code === 'EUNAVAILABLE') {
-      manualFolders = true;
-      feedback('');
-      editProject('folder', draft);
-    } else feedback(describeError(err), true);
-  } finally {
-    if (current === project && documents.index?.state !== 'indexing') button.disabled = false;
-  }
-}
-
-async function browseDirectory() {
-  if (choosing) return;
-  const controller = new AbortController();
-  choosing = controller;
-  const button = byId('project-browse');
-  const input = byId('project-path');
-  const error = byId('project-error');
-  error.textContent = '';
-  input.readOnly = true;
-  button.disabled = true;
-  byId('project-save').disabled = true;
-  const label = button.lastChild;
-  label.textContent = '选择中…';
-  try {
-    const result = await api('POST', '/api/projects/pick-folder', {}, { signal: controller.signal });
-    if (controller.signal.aborted || !result.path) return;
-    input.value = result.path;
-    input.scrollLeft = input.scrollWidth;
-    byId('project-name').placeholder = result.path.split(/[\\/]/).pop();
-    byId('project-name').focus();
-  } catch (err) {
-    if (!controller.signal.aborted) error.textContent = describeError(err);
-  } finally {
-    choosing = undefined;
-    input.readOnly = false;
-    button.disabled = false;
-    label.textContent = '选择文件夹';
-    byId('project-save').disabled = false;
-  }
+  feedback('');
+  editProject('folder', { project: current, operation, sourceId, digest: documents.digest });
 }
 
 async function saveProject(mode) {
-  if (choosing) return;
+  if (byId('project-save').disabled) return;
   const dialog = byId('project-dialog');
   const folder = mode === 'folder';
   if (mode === 'remove' && !confirmAction('移出后原 MCP 地址立即失效。项目文件、索引和接入配置将保留，再次添加需手动更新旧地址。')) return;
@@ -463,17 +414,16 @@ export function bindProjects(render, snippet) {
     void loadIntegration('sync');
   });
   byId('graph-enable').addEventListener('click', () => loadGraph(true));
-  byId('project-browse').addEventListener('click', browseDirectory);
+  bindFolderBrowser(() => folderDraft?.project);
   byId('project-path').addEventListener('input', () => { byId('project-name').placeholder = '默认使用文件夹名'; });
   byId('project-remove').addEventListener('click', () => saveProject('remove'));
   byId('project-close').addEventListener('click', () => byId('project-dialog').close());
   byId('project-dialog').addEventListener('close', () => {
     folderDraft = undefined;
-    choosing?.abort();
     syncModalOpenClass();
   });
   byId('project-dialog').addEventListener('cancel', event => {
-    if (!choosing && byId('project-save').disabled) event.preventDefault();
+    if (byId('project-save').disabled) event.preventDefault();
   });
   byId('project-form').addEventListener('submit', event => {
     event.preventDefault();

@@ -584,7 +584,7 @@
             <label for="project-path">工作区根目录</label>
             <div>
               <input type="text" id="project-path" required placeholder="选择项目根目录或粘贴路径" autocomplete="off" spellcheck="false"/>
-              <button type="button" id="project-browse" class="syn-btn syn-btn-ghost"><svg aria-hidden="true"><use href="/icons.svg#folder"/></svg>选择文件夹</button>
+              <button type="button" id="project-browse" class="syn-btn syn-btn-ghost" aria-haspopup="dialog" aria-controls="folder-browser"><svg aria-hidden="true"><use href="/icons.svg#folder"/></svg>选择文件夹</button>
             </div>
           </div>
           <label class="syn-field" id="project-label">显示名称（选填）<input type="text" id="project-name" maxlength="80" placeholder="默认使用文件夹名" autocomplete="off"/></label>
@@ -592,6 +592,7 @@
             <label for="project-folder">文档文件夹</label>
             <div>
               <input type="text" id="project-folder" placeholder="例如 docs/knowledge 或本机绝对路径" autocomplete="off" spellcheck="false" aria-describedby="project-help project-error"/>
+              <button type="button" id="folder-browse" class="syn-btn syn-btn-ghost" aria-haspopup="dialog" aria-controls="folder-browser" aria-label="选择文档文件夹" title="选择文档文件夹"><svg aria-hidden="true"><use href="/icons.svg#folder"/></svg></button>
             </div>
           </div>
           <p id="project-help" class="syn-hint"></p>
@@ -602,6 +603,32 @@
           </div>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="folder-browser" class="syn-settings-dialog" aria-labelledby="folder-browser-title">
+      <div class="syn-settings-dialog-head">
+        <h2 id="folder-browser-title">选择文件夹</h2>
+        <button type="button" id="folder-cancel" class="syn-btn syn-btn-ghost">取消</button>
+      </div>
+      <div class="folder-tools">
+        <div class="folder-links">
+          <button type="button" id="folder-roots" class="syn-btn syn-btn-small syn-btn-ghost">此电脑</button>
+          <button type="button" id="folder-workspace" class="syn-btn syn-btn-small syn-btn-ghost">工作区根目录</button>
+          <button type="button" id="folder-parent" class="syn-btn syn-btn-small syn-btn-ghost">上一级</button>
+        </div>
+        <form id="folder-navigation" class="syn-field">
+          <input id="folder-location" aria-label="文件夹路径" autocomplete="off" placeholder="输入路径后按回车" spellcheck="false"/>
+          <button type="submit" class="syn-btn syn-btn-ghost">前往</button>
+        </form>
+        <div class="syn-field" id="folder-filter-field">
+          <input id="folder-filter" type="search" aria-label="筛选当前目录" placeholder="筛选当前目录下的文件夹" autocomplete="off"/>
+        </div>
+      </div>
+      <div id="folder-entries" aria-label="子文件夹" role="group"></div>
+      <div class="folder-footer">
+        <span id="folder-hint" class="syn-hint" role="status"></span>
+        <button type="button" id="folder-accept" class="syn-btn" disabled>选择此文件夹</button>
+      </div>
     </dialog>
 
     <dialog id="agent-dialog" class="syn-settings-dialog syn-agent-dialog" aria-labelledby="agent-dialog-title">

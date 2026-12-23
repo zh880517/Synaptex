@@ -1256,6 +1256,66 @@ body[data-page] .project-directory svg { width: 16px; height: 16px; }
   .project-directory > div { flex-direction: column; }
   #project-dialog .project-directory input { flex: auto; }
 }
+#folder-label > div { flex-direction: row; position: relative; }
+#folder-label #project-folder { padding-right: 46px; }
+#folder-browse {
+  position: absolute;
+  inset: 3px 3px 3px auto;
+  width: 34px;
+  padding: 0;
+  border: 0;
+  min-height: 0;
+  background: transparent;
+  color: var(--muted);
+}
+body[data-page] #folder-browse svg { width: 19px; height: 19px; }
+#folder-browse:hover { background: var(--surface-2); color: var(--text); }
+#folder-browser { width: min(610px, calc(100vw - 30px)); height: min(590px, 88dvh); overflow-y: auto; }
+#folder-browser .syn-settings-dialog-head { padding: 14px 18px; }
+.folder-tools { display: grid; gap: 10px; padding: 14px 18px; }
+.folder-tools .syn-field { margin: 0; min-width: 0; }
+.folder-links, .folder-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#folder-navigation { grid-template-columns: minmax(0, 1fr) auto; }
+#folder-entries {
+  flex: 1 1 auto;
+  min-height: 90px;
+  padding: 6px 10px;
+  background: var(--bg);
+  border-block: 1px solid var(--border);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#folder-entries button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  padding: 10px;
+  border: 0;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#folder-entries button:hover, #folder-entries button:focus-visible { background: var(--surface-2); }
+#folder-entries button::before { content: ''; width: 19px; height: 16px; flex: none; background: var(--muted); border-radius: 2px; clip-path: polygon(0 0, 42% 0, 54% 18%, 100% 18%, 100% 100%, 0 100%); }
+#folder-entries button::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin-left: auto;
+  border: solid var(--muted);
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+#folder-entries p { margin: 24px auto; text-align: center; }
+.folder-footer { padding: 14px 18px; justify-content: space-between; }
+#folder-hint { flex: 1 1 130px; overflow-wrap: anywhere; }
+#folder-hint.project-error { color: var(--danger); }
 #project-error, .project-error, #project-feedback.project-error { color: var(--danger); }
 @media (min-width: 861px) {
   .syn-app-sidebar--collapsed :is(#project-current, #project-add) { display: none; }

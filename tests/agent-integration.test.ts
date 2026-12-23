@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -432,4 +432,36 @@ test('手动添加与更换内部来源支持相对路径，保留原收录排�
   assert.equal(replaced.docs.sources[1].root, '替换');
   assert.equal(replaced.docs.sources[1].id, sourceId);
   assert.equal(replaced.docs.index.documents, 2);
+});
+
+test('网页浏览只列本层普通目录，按名称筛选，禁止链接与外部请求，不启动系统选择器或保存配置', async t => {
+  let picks = 0;
+  const { root, data, url, post } = await setup(t, true, async () => { picks++; return null; });
+  const { id } = await post('add', { path: root });
+  const outside = makeTempDir('outside-', data);
+  for (const name of ['项目 2', '项目 10', '.hidden', 'node_modules']) mkdirSync(path.join(root, name));
+  mkdirSync(path.join(root, '项目 2', '子目录'));
+  writeFileSync(path.join(root, 'note.md'), 'private');
+  symlinkSync(outside, path.join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  const result = await post('folders', { id, path: '.' });
+  assert.equal(result.path, root);
+  assert.equal(result.parent, data);
+  assert.deepEqual(result.folders, ['项目 2', '项目 10']);
+  assert.deepEqual((await post('folders', { id, path: root, filter: '10' })).folders, ['项目 10']);
+  assert.deepEqual((await post('folders', { id, path: '项目 2' })).folders, ['子目录']);
+  assert.equal((await post('folders', { id, path: data })).selectable, false);
+  assert.equal((await post('folders', { path: outside })).selectable, true);
+  for (const value of ['link', 'note.md', 'missing', '..', '//server/share', '']) {
+    await post('folders', { id, path: value }, 400);
+  }
+  await post('folders', { path: 'relative' }, 400);
+  await post('folders', { id: 'unknown', path: root }, 400);
+  for (const headers of [{ 'x-synaptex-request': '1' }, { origin: url }, { origin: 'https://example.org', 'x-synaptex-request': '1' }]) {
+    const denied = await fetch(url + '/api/projects/folders', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ path: root }),
+    });
+    assert.equal(denied.status, 403);
+  }
+  assert.equal(picks, 0);
+  assert.equal(existsSync(path.join(root, '.synaptex')), false);
 });

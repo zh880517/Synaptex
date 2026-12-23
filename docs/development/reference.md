@@ -161,6 +161,7 @@ HTTP：
 | `POST /api/workspace-docs/search` | `{workspace,query,topK?}`，只检索指定工作区，返回章节指针 |
 | `POST /api/workspace-docs/preview` | `{workspace,uri,sectionId?}`，返回相对路径和渲染节点 |
 | `GET/HEAD /api/projects` | 列出本机已登记的工作区（独立存储在数据目录的 `projects.json`） |
+| `POST /api/projects/folders` | 本机网页选择框使用。需回环连接、同源 Origin 和控制台写请求头。`path: null` 列出磁盘，指定路径只列一层子目录，传入项目 `id` 可使用工作区相对路径。可用 `filter` 筛选名称，超过 500 项时返回 `truncated`。浏览不保存配置或授权。 |
 | `POST /api/projects/prepare-folder` | 本机控制台手动选择文档目录。需同源 Origin、写请求头、项目 `id`、`digest`、`operation`、`path` 和相应的 `sourceId`。只校验并返回目录信息和一次性凭据。外部目录确认后向 `/api/projects/source` 提交相同操作、`token` 和 `confirmedPath`。 |
 | `POST /api/projects/{pick-folder,add,rename,remove,status,graph,folder,sync,connect}` | 选择目录、添加、改名、移出、状态、初始化代码索引、设置文档目录并建库、同步本地索引和写入项目配置。需要控制台写请求头。选择目录时可传工作区 `id` 限定文档范围，取消返回 `path: null`。添加使用 `path` 和可选 `name`，其余操作使用已登记的 `id`。 |
 
