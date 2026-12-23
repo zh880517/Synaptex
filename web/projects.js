@@ -209,25 +209,28 @@ function renderOverview(result) {
   for (const agent of agents) {
     const row = el('div', 'project-row');
     const text = el('div');
-    text.append(el('strong', null, agent.label), el('p', 'syn-hint', agent.path));
+    text.append(el('strong', null, agent.label), el('p', 'syn-hint',
+      agent.path + (agent.transport ? ' · ' + agent.transport : '')));
     if (agent.error) text.append(el('p', 'project-error', agent.error));
     row.append(text, el('span', 'project-badge' + (agent.connected ? ' is-ok' : ''),
       agent.error ? '需检查' : agent.connected ? '已配置' : '未接入'));
     const snippet = el('button', 'syn-btn syn-btn-ghost syn-btn-small', '查看配置');
     snippet.type = 'button';
     snippet.setAttribute('aria-label', '查看 ' + agent.label + ' 配置');
-    snippet.addEventListener('click', () => showSnippet(agent, current, result.integration.server.url));
+    snippet.addEventListener('click', () => showSnippet(agent, current, result.integration.server));
     row.append(snippet);
-    if (!agent.connected && !agent.error) {
-      const button = el('button', 'syn-btn syn-btn-small', '一键接入');
+    const migrate = agent.transport === 'streamable-http';
+    if ((!agent.connected || migrate) && !agent.error) {
+      const label = migrate ? '切换到 stdio' : '一键接入';
+      const button = el('button', 'syn-btn syn-btn-small', label);
       button.type = 'button';
       button.dataset.agent = agent.id;
       button.addEventListener('click', async () => {
         button.disabled = true;
         button.textContent = '接入中…';
-        await loadIntegration('connect', { agent: agent.id });
+        await loadIntegration('connect', { agent: agent.id, migrate });
         button.disabled = false;
-        button.textContent = '一键接入';
+        button.textContent = label;
       });
       row.append(button);
     }

@@ -127,13 +127,16 @@ test('项目配置仅写选中的客户端，检测使用当前实际端口与�
   assert.equal(graph.enabled, false);
   assert.equal(integration.server.url, url + '/mcp/' + id);
   assert.deepEqual(integration.server.tools, ['synaptex_answer']);
-  assert.ok(integration.manual.prompt.includes(integration.server.url));
+  assert.equal(integration.server.transport, 'stdio');
+  assert.ok(integration.manual.prompt.includes(JSON.stringify(integration.server.stdio)));
   assert.deepEqual(integration.agents.map((a: any) => a.connected), [false, false, false]);
   for (const agent of integration.agents) {
     assert.equal(existsSync(path.join(root, agent.path)), false);
     const result = await post('connect', { id, agent: agent.id });
     assert.equal(result.integration.agents.find((a: any) => a.id === agent.id).connected, true);
-    assert.ok(readFileSync(path.join(root, agent.path), 'utf8').includes(integration.server.url));
+    const text = readFileSync(path.join(root, agent.path), 'utf8');
+    assert.match(text, /mcp-stdio\.js/);
+    assert.ok(!text.includes(integration.server.url));
   }
 });
 

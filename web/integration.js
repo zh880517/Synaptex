@@ -6,11 +6,19 @@ function renderAppDetails() {
   bindProjects(renderIntegration, showAgentSnippet);
 }
 
+function configSnippet(server, codex, http = false) {
+  const entry = http ? { url: server.url } : server.stdio;
+  if (codex) return '[mcp_servers.synaptex]\n' + Object.entries(entry)
+    .map(([key, value]) => key + ' = ' + JSON.stringify(value)).join('\n');
+  return JSON.stringify({ mcpServers: { synaptex: { type: http ? 'http' : 'stdio', ...entry } } }, null, 2);
+}
+
 function renderIntegration(view, project) {
   const url = view?.server.url;
   byId('integration-project').textContent = project ? project.name + ' · ' + project.path : '请先在概览选择工作区。';
   byId('mcp-endpoint').textContent = url || '暂无可用地址';
-  byId('mcp-snippet').textContent = url ? 'transport: streamable-http\nurl: ' + url + '\nserverName: synaptex' : '暂无配置';
+  byId('mcp-snippet').textContent = url ? configSnippet(view.server, true) : '';
+  byId('mcp-json').textContent = url ? configSnippet(view.server, false) : '';
   byId('integration-manual-prompt').textContent = view?.manual.prompt || '请选择可用的工作区';
   byId('integration-manual-copy').hidden = !url;
   byId('project-mcp').hidden = !url;
@@ -19,13 +27,12 @@ function renderIntegration(view, project) {
   }
 }
 
-function showAgentSnippet(agent, project, url) {
+function showAgentSnippet(agent, project, server) {
   openAgentDialog({
     label: agent.label, path: project.name, configPath: agent.path,
     connected: agent.connected,
     instructions: agent.error || '仅合并到当前项目中，保留其他配置。',
-    snippet: agent.id === 'codex' ? '[mcp_servers.synaptex]\nurl = "' + url + '"'
-      : JSON.stringify({ mcpServers: { synaptex: { type: 'http', url } } }, null, 2),
+    snippet: configSnippet(server, agent.id === 'codex', agent.transport === 'streamable-http'),
   });
 }
 
@@ -65,6 +72,9 @@ function closeAgentDialog() {
 }
 
 function bindIntegration() {
+  for (const id of ['mcp-snippet', 'mcp-json']) {
+    byId(id + '-copy').addEventListener('click', () => copyText(byId(id).textContent));
+  }
   byId('endpoint-copy').addEventListener('click', () => copyText(byId('mcp-endpoint').textContent));
   var manualCopy = byId('integration-manual-copy');
   if (manualCopy) {

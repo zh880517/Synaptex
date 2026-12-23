@@ -48,6 +48,7 @@ export interface InstanceLockOptions {
 interface LockPayload extends InstanceLockEndpoint {
   pid: number;
   startedAt: string;
+  ready?: boolean;
 }
 
 interface LockSnapshot {
@@ -97,11 +98,24 @@ function readLock(file: string): LockSnapshot {
         port: typeof parsed.port === 'number' ? parsed.port : 0,
         url: typeof parsed.url === 'string' ? parsed.url : '',
         startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+        ready: parsed.ready === true,
       },
     };
   } catch {
     return { exists: true, pid: undefined, payload: undefined };
   }
+}
+
+/** 仅信任 listen 成功后写入的实际回环地址。抢锁时的预定端口可能被其他程序占用。 */
+export function localService(dir: string): { url?: string } | undefined {
+  const { payload } = readLock(path.join(dir, LOCK_FILE_NAME));
+  if (!payload || !isProcessAlive(payload.pid)) return undefined;
+  if (!payload.ready) return {};
+  const { host, port } = payload;
+  if ((host !== '127.0.0.1' && host !== '::1') || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('本机服务地址无效。');
+  }
+  return { url: formatServiceUrl(host, port) };
 }
 
 function lockWriteError(file: string, cause: unknown): ServiceStartError {
@@ -163,7 +177,7 @@ function createLock(file: string, options: InstanceLockOptions): InstanceLock {
     file,
     async update(endpoint: InstanceLockEndpoint): Promise<void> {
       if (released) return;
-      const payload: LockPayload = { pid: process.pid, ...endpoint, startedAt: new Date().toISOString() };
+      const payload: LockPayload = { pid: process.pid, ...endpoint, ready: true, startedAt: new Date().toISOString() };
       try {
         writeFileSync(file, `${JSON.stringify(payload)}\n`, 'utf8');
       } catch (err) {

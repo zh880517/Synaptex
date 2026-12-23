@@ -10,7 +10,7 @@ import { publicationRevision, readKnowledgeConfig, schema, documentSources, type
 import { ProjectGraph } from '../workspace/project-graph.js';
 import { validateWorkspaceInput, workspacePathKey } from '../workspace/store.js';
 import { pickFolder, type FolderPicker } from './folder-picker.js';
-import { connectProjectAgent, projectAgents } from './project-files.js';
+import { connectProjectAgent, mcpConnection, projectAgents } from './project-files.js';
 
 const name = z.string().trim().max(80).refine(value => !/[\u0000-\u001f]/.test(value));
 const project = z.object({
@@ -20,6 +20,17 @@ const project = z.object({
 }).strict();
 const registry = z.object({ version: z.literal(1), projects: z.array(project) }).strict();
 type Project = z.infer<typeof project>;
+
+/** 服务账户的私有数据目录可能不可读，系统服务模式由 /api/projects 提供同一份列表。 */
+export function projectForDirectory(items: unknown, cwd: string): Project | undefined {
+  const dir = realpathSync.native(cwd);
+  if (path.relative(cwd, dir) || !lstatSync(dir).isDirectory()) return undefined;
+  const item = registry.shape.projects.parse(items)
+    .filter(p => !path.relative(p.path, dir) || isStrictlyInside(p.path, dir))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  if (item) rootDirectory(item.path);
+  return item;
+}
 
 function invalid(message: string): never {
   throw new SettingsError(message, { code: 'EINVALID' });
@@ -148,13 +159,14 @@ function updateSources(root: string, body: Record<string, unknown>, documents: W
   documents.grants.update(root, sources, approved);
 }
 
-export function buildMcpIntegrationView(url: string, root: string) {
+export function buildMcpIntegrationView(url: string, root: string, dir: string) {
+  const connection = mcpConnection(url, dir);
   return {
-    server: { name: 'synaptex', transport: 'streamable-http', url, tools: ['synaptex_answer'] },
-    manual: { prompt: '只在当前项目配置 synaptex（streamable-http），地址 ' + url
-      + '。保留其他服务器，不修改用户级配置。workspace 已由地址绑定。用 synaptex_answer 提问。'
+    server: { name: 'synaptex', transport: 'stdio', ...connection, tools: ['synaptex_answer'] },
+    manual: { prompt: '只在当前项目配置 synaptex（stdio），使用 ' + JSON.stringify(connection.stdio)
+      + '。保留其他服务器，不修改用户级配置。从项目目录启动，自动识别 workspace。用 synaptex_answer 提问。'
       + '传入 query，可选用 source 指定工作区文档来源 ID，由 DSH 返回答案。' },
-    agents: projectAgents(root, url),
+    agents: projectAgents(root, connection),
   };
 }
 
@@ -280,7 +292,7 @@ export class Projects {
     if (action === 'graph') return this.graph.enable(root);
     if (action === 'connect') {
       if (typeof body.agent !== 'string') invalid('请选择接入工具。');
-      try { connectProjectAgent(root, url, body.agent); }
+      try { connectProjectAgent(root, mcpConnection(url, path.dirname(this.file)), body.agent, body.migrate === true); }
       catch (error) { invalid(error instanceof Error ? error.message : '写入失败，请检查项目配置。'); }
     } else if (action === 'folder' || action === 'source' || action === 'sync') {
       if (!documents) throw new SettingsError('工作区索引服务不可用。', { code: 'EUNAVAILABLE' });
@@ -311,7 +323,7 @@ export class Projects {
     try { docs = knowledge(root, documents); }
     catch { docs = { error: '无法读取 .synaptex/config.json，请检查格式和目录权限。' }; }
     // 大项目的 CLI 检查较慢。页面独立请求，已有 API 调用方仍可一次获取完整概览。
-    return { project: item, docs, integration: buildMcpIntegrationView(url, root),
+    return { project: item, docs, integration: buildMcpIntegrationView(url, root, path.dirname(this.file)),
       graph: body.deferGraph === true ? undefined : await this.graph.status(root) };
   }
 }

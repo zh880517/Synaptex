@@ -12,6 +12,8 @@ Windows 托盘管理 Node 服务，服务进程中的 HTTP、Web 和项目 MCP �
 
 ### 项目 MCP 请求边界
 
+客户端默认按 `command` 和 `args` 启动包内的 `dist/src/server/mcp-stdio.js`。代理按启动目录选最近的已登记项目，首次调用后固定 ID 与路径，逐次复核。用户安装按数据目录读取服务锁，只用监听成功后发布的本机地址，必要时拉起共享服务。包根含 `SynaptexService.exe` 的 Windows 系统服务使用本机 `GET /api/projects` 读取列表，连接被拒时请求系统启动服务。两种模式都通过项目 HTTP 接口提问，共享索引、模型和工具契约。
+
 `src/integration/agents.ts` 管理 `projects.json` 中的 ID、名称和根路径。`POST /mcp/<工作区ID>` 为每次请求创建无状态传输和工具实例。项目 MCP 只提供 `synaptex_answer`，接受 `query`、可选的 `source`、`topK` 和兼容字段 `workspace`，后者必须匹配绑定目录。移出登记后旧地址失效。
 
 `src/answer/workspace.ts` 先解析工作区文档配置。有效时只使用独立库，配置错误时停止，缺失时才尝试同根映射。项目检索不追加共享源和联邦结果。指定来源时，首轮检索和 DSH 后续工具共用同一来源范围。指定来源或包含发布型目录的工作区要求 DSH 生成答案，失败时返回错误。其他项目保留失败时返回选定范围知识命中的行为。

@@ -79,6 +79,7 @@ const REQUIRED_PACKAGE_FILES = Object.freeze([
 /** `npm pack` 清单必须包含的内容（匹配函数对目录用前缀，对文件用精确路径）。 */
 const REQUIRED_PACK_INCLUDES = Object.freeze([
   { label: 'dist/src/server/main.js', match: (p) => p === 'dist/src/server/main.js' },
+  { label: 'dist/src/server/mcp-stdio.js', match: (p) => p === 'dist/src/server/mcp-stdio.js' },
   { label: 'dist/src/cli.js', match: (p) => p === 'dist/src/cli.js' },
   { label: 'profiles/', match: (p) => p.startsWith('profiles/') },
   // 原生模块没有 bundler 兜底，缺失任意静态依赖都会导致控制台启动失败。

@@ -3,6 +3,8 @@ import {
   realpathSync, statSync, writeSync, type BigIntStats,
 } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { applyEdits, modify, visit } from 'jsonc-parser';
 import { parse as parseToml } from 'smol-toml';
 import { validateMarkdownRoot } from '../kb/markdown.js';
@@ -14,7 +16,16 @@ const targets = [
   { id: 'agents', label: '.agents', path: '.agents/mcp.json' },
 ] as const;
 type Target = typeof targets[number];
-export type ProjectAgent = Target & { connected: boolean; error?: string };
+type Transport = 'stdio' | 'streamable-http';
+export type ProjectAgent = Target & { connected: boolean; transport?: Transport; error?: string };
+export function mcpConnection(url: string, dir: string) {
+  // 直接启动随包发布的入口，不要求全局安装命令，也不依赖 Agent 的 PATH 或启动目录。
+  const entry = fileURLToPath(new URL('../server/mcp-stdio.js', import.meta.url));
+  const managed = process.platform === 'win32'
+    && lstatSync(new URL('../../../SynaptexService.exe', import.meta.url), { throwIfNoEntry: false })?.isFile();
+  return { url, stdio: { command: process.execPath, args: [entry, managed ? new URL(url).origin : path.resolve(dir)] } };
+}
+type Connection = ReturnType<typeof mcpConnection>;
 const maxBytes = 1024 * 1024;
 
 // 只向页面返回预先编写的消息，避免解析器异常带出其它 server 的令牌、环境变量等。
@@ -118,43 +129,74 @@ function parseJson(text: string): unknown {
   return value;
 }
 
-function connected(text: string | undefined, codex: boolean, url: string): boolean {
-  if (text === undefined) return false;
+function connected(text: string | undefined, codex: boolean, { url, stdio }: Connection): Transport | undefined {
+  if (text === undefined) return;
   const doc = codex ? parseToml(text) : parseJson(text);
   if (!object(doc)) throw new ProjectFileError('配置的顶层必须是对象。');
   const servers = doc[codex ? 'mcp_servers' : 'mcpServers'];
-  if (servers === undefined) return false;
+  if (servers === undefined) return;
   if (!object(servers)) throw new ProjectFileError('MCP 服务列表格式错误，请先修复。');
-  if (!Object.hasOwn(servers, 'synaptex')) return false;
+  if (!Object.hasOwn(servers, 'synaptex')) return;
   const entry = servers.synaptex;
-  if (!object(entry) || entry.url !== url || entry.command !== undefined
-    || (entry.enabled !== undefined && entry.enabled !== true) || entry.disabled === true
-    || (!codex && entry.type !== 'http' && entry.type !== 'streamable-http')) {
-    throw new ProjectFileError('已有同名 synaptex 配置，地址、传输方式或启用状态不符，请手动核对。');
+  if (object(entry) && (entry.enabled === undefined || entry.enabled === true) && entry.disabled !== true) {
+    if (entry.url === url && entry.command === undefined &&
+      (entry.type === 'http' || entry.type === 'streamable-http' || (codex && entry.type === undefined))) {
+      return 'streamable-http';
+    }
+    if (entry.url === undefined && entry.command === stdio.command && entry.cwd === undefined
+      && (entry.type === undefined || entry.type === 'stdio')
+      && Array.isArray(entry.args) && entry.args.length === stdio.args.length
+      && entry.args.every((arg, i) => arg === stdio.args[i])) return 'stdio';
   }
-  return true;
+  throw new ProjectFileError('已有同名 synaptex 配置，启动命令、地址或启用状态不符，请手动核对。');
 }
 
-function append(text: string | undefined, codex: boolean, url: string): string {
+function append(text: string | undefined, codex: boolean, { stdio }: Connection): string {
   if (codex) {
     const eol = text?.includes('\r\n') ? '\r\n' : '\n';
     const prefix = text ? text + (text.endsWith('\n') ? eol : eol + eol) : '';
-    return prefix + '[mcp_servers.synaptex]' + eol + 'url = ' + JSON.stringify(url) + eol;
+    return prefix + '[mcp_servers.synaptex]' + eol + 'command = ' + JSON.stringify(stdio.command)
+      + eol + 'args = ' + JSON.stringify(stdio.args) + eol;
   }
-  const synaptex = { type: 'http', url };
+  const synaptex = { type: 'stdio', ...stdio };
   if (text === undefined) return serializeConfig({ mcpServers: { synaptex } });
   // 只插入新字段，保留其它服务器的精度、空白和转义。
   return applyEdits(text, modify(text, ['mcpServers', 'synaptex'], synaptex, {}));
 }
 
-function inspect(root: string, url: string, target: Target, connect: boolean): ProjectAgent {
+/** 只迁移旧版生成的简单 HTTP 条目。保留其它配置的原始字节，拒绝猜测复杂 TOML 的边界。 */
+function migrateHttp(text: string, codex: boolean, { url, stdio }: Connection): string {
+  const conflict = new ProjectFileError('HTTP 配置含自定义字段或格式，请手动切换到 stdio。');
+  if (!codex) {
+    const entry = JSON.parse(text).mcpServers.synaptex;
+    if (Object.keys(entry).some(key => key !== 'type' && key !== 'url')) throw conflict;
+    return applyEdits(text, modify(text, ['mcpServers', 'synaptex'], { type: 'stdio', ...stdio }, {}));
+  }
+  const before = parseToml(text);
+  const servers = before.mcp_servers;
+  if (!object(servers) || !isDeepStrictEqual(structuredClone(servers.synaptex), { url })) throw conflict;
+  const line = 'url = ' + JSON.stringify(url);
+  const lines = text.split('\n');
+  const index = lines.findIndex((value, i) => value.trim() === line && lines[i - 1]?.trim() === '[mcp_servers.synaptex]');
+  if (index < 0) throw conflict;
+  const cr = lines[index]!.endsWith('\r') ? '\r' : '';
+  lines[index] = 'command = ' + JSON.stringify(stdio.command) + cr + '\nargs = ' + JSON.stringify(stdio.args) + cr;
+  const next = lines.join('\n');
+  servers.synaptex = stdio;
+  if (!isDeepStrictEqual(structuredClone(parseToml(next)), structuredClone(before))) throw conflict;
+  return next;
+}
+
+function inspect(root: string, connection: Connection, target: Target, connect: boolean, migrate = false): ProjectAgent {
   try {
     const file = projectFile(root, target);
     const codex = target.id === 'codex';
     const { text: original, info } = readProjectFile(root, file);
-    if (connected(original, codex, url)) return { ...target, connected: true };
-    const next = append(original, codex, url);
-    if (Buffer.byteLength(next) > maxBytes || !connected(next, codex, url)) {
+    const transport = connected(original, codex, connection);
+    if (transport && (!migrate || transport === 'stdio')) return { ...target, connected: true, transport };
+    if (migrate && !transport) throw new ProjectFileError('未找到原 HTTP 配置，请刷新状态。');
+    const next = migrate ? migrateHttp(original!, codex, connection) : append(original, codex, connection);
+    if (Buffer.byteLength(next) > maxBytes || connected(next, codex, connection) !== 'stdio') {
       throw new ProjectFileError('无法安全合并配置，请手动检查。');
     }
     if (connect && info?.nlink === 2n && original !== undefined) {
@@ -172,7 +214,7 @@ function inspect(root: string, url: string, target: Target, connect: boolean): P
         },
       });
     }
-    return { ...target, connected: connect };
+    return { ...target, connected: connect, transport: 'stdio' };
   } catch (error) {
     return {
       ...target, connected: false,
@@ -194,17 +236,17 @@ function hasAgentDirectory(root: string, target: Target): boolean {
   }
 }
 
-export function projectAgents(root: string, url: string): ProjectAgent[] {
+export function projectAgents(root: string, connection: Connection): ProjectAgent[] {
   return targets.filter(target => hasAgentDirectory(root, target))
-    .map(target => inspect(root, url, target, false));
+    .map(target => inspect(root, connection, target, false));
 }
 
-export function connectProjectAgent(root: string, url: string, id: string): void {
+export function connectProjectAgent(root: string, connection: Connection, id: string, migrate = false): void {
   const target = targets.find(item => item.id === id);
   if (!target) throw new ProjectFileError('不支持该项目接入方式。');
   if (!hasAgentDirectory(root, target)) {
     throw new ProjectFileError('项目目录 .' + target.id + ' 不存在或是链接，请刷新状态。');
   }
-  const result = inspect(root, url, target, true);
+  const result = inspect(root, connection, target, true, migrate);
   if (result.error) throw new ProjectFileError(result.error);
 }

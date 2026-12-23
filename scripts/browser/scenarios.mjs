@@ -685,6 +685,7 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   assert.equal(await page.isVisible('#project-agents-hint'), false);
   await page.getByRole('button', { name: '查看 Codex 配置' }).click();
   assert.match(await page.textContent('#agent-dialog-snippet'), /mcp_servers.synaptex/);
+  assert.match(await page.textContent('#agent-dialog-snippet'), /mcp-stdio\.js/);
   await page.click('#agent-dialog-close');
   await openOverviewPanel(page, 'workspaces');
   await page.click('#workspaces-current');
@@ -718,6 +719,8 @@ async function verifyProjectOverview({ page, url, sandbox, shot }) {
   await page.locator('#agent-count').filter({ hasText: '3 / 3' }).waitFor();
   await openOverviewPanel(page, 'mcp');
   assert.match(await page.textContent('#mcp-endpoint'), /\/mcp\/[a-f0-9-]{36}$/);
+  assert.match(await page.textContent('#mcp-snippet'), /command = .*node/);
+  assert.equal(JSON.parse(await page.textContent('#mcp-json')).mcpServers.synaptex.type, 'stdio');
   const endpoint = await page.textContent('#mcp-endpoint');
   await page.reload();
   await page.locator('#mcp').waitFor();

@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type {
   AnswerRunner,
@@ -116,6 +117,27 @@ function isWorkspaceInputError(error: unknown): error is Error {
     || (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'WorkspaceInputError');
 }
 
+const projectInput = z.strictObject({
+  query: z.string(),
+  source: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/).optional()
+    .describe('可选的工作区文档来源 ID。指定后仅检索该来源，由 DSH 返回答案。'),
+  topK: z.number().int().min(1).max(50).optional(),
+  workspace: z.string().optional().describe('兼容旧请求，只接受当前项目根目录'),
+});
+
+/** 本地代理与绑定项目的 HTTP 接口共用工具描述和严格参数校验。 */
+export function createProjectMcpServer(
+  answer: (input: z.infer<typeof projectInput>, signal: AbortSignal) => Promise<CallToolResult>,
+): McpServer {
+  const server = new McpServer({ name: 'synaptex', version: packageVersion() });
+  server.registerTool('synaptex_answer', {
+    description: '回答当前项目的问题。工作区已自动绑定，无需传路径。',
+    inputSchema: projectInput,
+    annotations: { readOnlyHint: true },
+  }, (input, extra) => answer(input, extra.signal));
+  return server;
+}
+
 /**
  * 最小 MCP 工具面（plan §4.1）：只保留 `synaptex_answer`。
  * - 正常成功：一个 text block 最终答案正文（纯文本，可 Markdown）；
@@ -125,21 +147,9 @@ function isWorkspaceInputError(error: unknown): error is Error {
  * 所有日志必须走 stderr；stdout 只承载 MCP JSON-RPC。
  */
 export function createMcpServer(options: McpServerOptions): McpServer {
-  const server = new McpServer({ name: 'synaptex', version: packageVersion() });
-
   const root = options.boundWorkspace;
   if (root !== undefined) {
-    server.registerTool('synaptex_answer', {
-      description: '回答当前项目的问题。工作区由接入地址固定，无需传路径。',
-      inputSchema: z.strictObject({
-        query: z.string(),
-        source: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/).optional()
-          .describe('可选的工作区文档来源 ID。指定后仅检索该来源，由 DSH 返回答案。'),
-        topK: z.number().int().min(1).max(50).optional(),
-        workspace: z.string().optional().describe('兼容旧请求，只接受当前项目根目录'),
-      }),
-      annotations: { readOnlyHint: true },
-    }, async ({ query, topK, workspace, source }) => {
+    return createProjectMcpServer(async ({ query, topK, workspace, source }) => {
       if (workspace !== undefined) {
         let same = false;
         try { same = workspacePathKey(workspace) === workspacePathKey(root); }
@@ -150,9 +160,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       }
       return answerWorkspaceBranch(options, query, root, topK, source);
     });
-    return server;
   }
 
+  const server = new McpServer({ name: 'synaptex', version: packageVersion() });
   server.registerTool(
     'synaptex_answer',
     {

@@ -221,22 +221,29 @@
           <button type="button" id="open-mcp" class="syn-btn syn-btn-ghost syn-btn-small" aria-controls="mcp" aria-expanded="false">手动接入</button>
         </div>
         <div id="project-agents"></div>
-        <p class="syn-hint" id="client-hint">接入后请重新打开客户端，按提示信任项目或批准连接。<span id="project-agents-hint" hidden><code>.agents</code> 需要客户端支持。</span></p>
+        <p class="syn-hint" id="client-hint">默认使用 stdio。接入后请从项目目录重新打开客户端，按提示信任项目或批准连接。<span id="project-agents-hint" hidden><code>.agents</code> 需要客户端支持。</span></p>
         <section id="mcp" class="overview-editor" aria-labelledby="open-mcp" hidden>
           <ul id="flash-mcp" class="syn-flash" role="status" hidden></ul>
-          <h3>当前工作区的接入地址</h3>
+          <h3>stdio 自动识别工作区</h3>
           <p id="integration-project" class="syn-hint"></p>
-          <div class="endpoint-line"><code id="mcp-endpoint" class="syn-code"></code>
-            <button type="button" id="endpoint-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制地址</button>
-          </div>
-          <p class="syn-hint">仅限本机使用。地址已绑定工作区，调用 <code>synaptex_answer</code> 时只需传入问题 <code>query</code>。</p>
+          <p class="syn-hint">代理根据启动目录自动绑定工作区。支持全局配置的客户端可在本机配置一次，从各项目根目录或子目录启动。调用 <code>synaptex_answer</code> 时只需传入问题 <code>query</code>。</p>
           <h3>客户端配置</h3>
+          <div class="project-head"><strong>Codex · TOML</strong>
+            <button type="button" id="mcp-snippet-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制 TOML</button></div>
           <pre id="mcp-snippet" class="syn-code-block"></pre>
+          <div class="project-head"><strong>Claude Code / .agents · JSON</strong>
+            <button type="button" id="mcp-json-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制 JSON</button></div>
+          <pre id="mcp-json" class="syn-code-block"></pre>
           <div class="project-head">
             <h3>接入提示词</h3>
             <button type="button" id="integration-manual-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制提示词</button>
           </div>
           <pre id="integration-manual-prompt" class="syn-code-block"></pre>
+          <h3>HTTP · 固定工作区</h3>
+          <p class="syn-hint">客户端无法从项目目录启动时，使用此 Streamable HTTP 地址。仅限本机，需保持服务运行。</p>
+          <div class="endpoint-line"><code id="mcp-endpoint" class="syn-code"></code>
+            <button type="button" id="endpoint-copy" class="syn-btn syn-btn-ghost syn-btn-small">复制地址</button>
+          </div>
         </section>
       </section>
     </div>

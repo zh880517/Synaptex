@@ -5,10 +5,12 @@ import {
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse as parseToml } from 'smol-toml';
-import { connectProjectAgent, projectAgents } from '../src/integration/project-files.js';
+import { connectProjectAgent, projectAgents, mcpConnection } from '../src/integration/project-files.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 
 const url = 'http://127.0.0.1:4318/mcp/project-a';
+const connection = mcpConnection(url, path.resolve('数据 目录'));
+const { stdio } = connection;
 
 function workspace(t: TestContext): string {
   const dir = makeTempDir('project-files-');
@@ -16,30 +18,66 @@ function workspace(t: TestContext): string {
   return dir;
 }
 
+test('现有 HTTP 接入保持有效，仅显式切换时迁移，保留 TOML 注释、JSON 整数和双硬链接', t => {
+  const root = workspace(t);
+  for (const name of ['.codex', '.claude', '.agents/claude']) mkdirSync(path.join(root, name), { recursive: true });
+  const codex = path.join(root, '.codex/config.toml');
+  const json = path.join(root, '.mcp.json');
+  const peer = path.join(root, '.agents/claude/mcp.json');
+  writeFileSync(codex, '# 保留\r\n[mcp_servers.synaptex]\r\nurl = "' + url + '"\r\n\r\n[mcp_servers.other]\r\nx = 1');
+  writeFileSync(json, '{"n":9223372036854775807,"mcpServers":{"synaptex":{"type":"http","url":"' + url + '"}}}');
+  linkSync(json, peer);
+  for (const agent of projectAgents(root, connection).filter(x => x.id !== 'agents')) {
+    const file = path.join(root, agent.path);
+    const original = readFileSync(file, 'utf8');
+    assert.equal(agent.transport, 'streamable-http');
+    connectProjectAgent(root, connection, agent.id);
+    assert.equal(readFileSync(file, 'utf8'), original);
+    connectProjectAgent(root, connection, agent.id, true);
+    assert.equal(projectAgents(root, connection).find(x => x.id === agent.id)?.transport, 'stdio');
+  }
+  assert.match(readFileSync(codex, 'utf8'), /^# 保留\r\n.*\r\ncommand = .*\r\nargs = .*\r\n\r\n\[mcp_servers.other\]/);
+  assert.equal(lstatSync(peer).ino, lstatSync(json).ino);
+  assert.match(readFileSync(peer, 'utf8'), /9223372036854775807/);
+  assert.deepEqual(JSON.parse(readFileSync(peer, 'utf8')).mcpServers.synaptex, { type: 'stdio', ...stdio });
+});
+
+test('迁移拒绝覆盖含额外字段的 HTTP 配置和其他 stdio 命令', t => {
+  const root = workspace(t);
+  mkdirSync(path.join(root, '.agents'));
+  const file = path.join(root, '.agents/mcp.json');
+  for (const synaptex of [{ type: 'http', url, headers: {} }, { ...stdio, args: ['custom'] }, { ...stdio, cwd: root }]) {
+    const text = JSON.stringify({ mcpServers: { synaptex } });
+    writeFileSync(file, text);
+    assert.throws(() => connectProjectAgent(root, connection, 'agents', true));
+    assert.equal(readFileSync(file, 'utf8'), text);
+  }
+});
+
 test('检测项目 MCP 不创建配置。逐个接入只修改所选项目，重复操作保持原文', t => {
   const a = workspace(t);
   const b = workspace(t);
   const folders = ['.agents', '.claude', '.codex'];
   for (const folder of folders) mkdirSync(path.join(a, folder));
-  const view = projectAgents(a, url);
+  const view = projectAgents(a, connection);
   assert.deepEqual(view.map(entry => entry.path), ['.codex/config.toml', '.mcp.json', '.agents/mcp.json']);
   assert.ok(view.every(entry => !entry.connected && !entry.error));
-  assert.throws(() => connectProjectAgent(a, url, '../other'), /不支持/);
+  assert.throws(() => connectProjectAgent(a, connection, '../other'), /不支持/);
   assert.deepEqual(readdirSync(a).sort(), folders);
   for (const [index, entry] of view.entries()) {
-    connectProjectAgent(a, url, entry.id);
-    assert.deepEqual(projectAgents(a, url).map(x => x.connected), view.map((_, i) => i <= index));
+    connectProjectAgent(a, connection, entry.id);
+    assert.deepEqual(projectAgents(a, connection).map(x => x.connected), view.map((_, i) => i <= index));
     const file = path.join(a, entry.path);
     const text = readFileSync(file, 'utf8');
     if (entry.id === 'codex') {
-      assert.deepEqual(structuredClone(parseToml(text).mcp_servers), { synaptex: { url } });
+      assert.deepEqual(structuredClone(parseToml(text).mcp_servers), { synaptex: stdio });
     } else {
-      assert.deepEqual(JSON.parse(text), { mcpServers: { synaptex: { type: 'http', url } } });
+      assert.deepEqual(JSON.parse(text), { mcpServers: { synaptex: { type: 'stdio', ...stdio } } });
     }
-    connectProjectAgent(a, url, entry.id);
+    connectProjectAgent(a, connection, entry.id);
     assert.equal(readFileSync(file, 'utf8'), text);
   }
-  assert.deepEqual(projectAgents(b, url), []);
+  assert.deepEqual(projectAgents(b, connection), []);
   assert.deepEqual(readdirSync(b), []);
 });
 
@@ -49,10 +87,10 @@ test('Codex 保留注释、其它服务器、换行和字符串内的伪表头',
   const file = path.join(root, '.codex/config.toml');
   const old = '# 注释\r\nexample = "[mcp_servers.synaptex]"\r\n[mcp_servers.other]\r\ncommand = "tool"';
   writeFileSync(file, old);
-  connectProjectAgent(root, url, 'codex');
+  connectProjectAgent(root, connection, 'codex');
   const text = readFileSync(file, 'utf8');
   assert.ok(text.startsWith(old + '\r\n\r\n[mcp_servers.synaptex]\r\n'));
-  assert.deepEqual(structuredClone(parseToml(text).mcp_servers), { other: { command: 'tool' }, synaptex: { url } });
+  assert.deepEqual(structuredClone(parseToml(text).mcp_servers), { other: { command: 'tool' }, synaptex: stdio });
 });
 
 test('Claude 与 .agents 合并 JSON 不损失已有整数精度、不回传其它服务字段', t => {
@@ -63,12 +101,12 @@ test('Claude 与 .agents 合并 JSON 不损失已有整数精度、不回传其�
     const file = path.join(root, name);
     const other = '"other": { "command": "example-private-value", "serial": 9223372036854775807 }';
     writeFileSync(file, '{"field":1,"mcpServers":{' + other + '}}');
-    connectProjectAgent(root, url, id);
+    connectProjectAgent(root, connection, id);
     const result = readFileSync(file, 'utf8');
     assert.ok(result.includes(other));
     assert.equal(JSON.parse(result).field, 1);
-    assert.deepEqual(JSON.parse(result).mcpServers.synaptex, { type: 'http', url });
-    assert.doesNotMatch(JSON.stringify(projectAgents(root, url)), /example-private-value/);
+    assert.deepEqual(JSON.parse(result).mcpServers.synaptex, { type: 'stdio', ...stdio });
+    assert.doesNotMatch(JSON.stringify(projectAgents(root, connection)), /example-private-value/);
   }
 });
 
@@ -94,11 +132,11 @@ test('损坏、重复键、禁用和同名冲突均不覆盖文件或暴露原�
     const file = path.join(root, name);
     for (const value of values) {
       writeFileSync(file, value);
-      const status = projectAgents(root, url).find(entry => entry.id === id)!;
+      const status = projectAgents(root, connection).find(entry => entry.id === id)!;
       assert.equal(status.connected, false);
       assert.ok(status.error, '预期拒绝配置 ' + name + ' ' + value);
       assert.doesNotMatch(status.error, /example-private-value/);
-      assert.throws(() => connectProjectAgent(root, url, id), { message: status.error });
+      assert.throws(() => connectProjectAgent(root, connection, id), { message: status.error });
       assert.deepEqual(readFileSync(file), Buffer.from(value));
     }
   }
@@ -112,9 +150,9 @@ test('Codex 识别项目内的目录联接，接入写到真实目录并保留�
   symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
   const file = path.join(real, 'config.toml');
   writeFileSync(file, '# keep\n');
-  assert.equal(projectAgents(root, url).find(x => x.id === 'codex')?.connected, false);
-  connectProjectAgent(root, url, 'codex');
-  assert.equal(projectAgents(root, url).find(x => x.id === 'codex')?.connected, true);
+  assert.equal(projectAgents(root, connection).find(x => x.id === 'codex')?.connected, false);
+  connectProjectAgent(root, connection, 'codex');
+  assert.equal(projectAgents(root, connection).find(x => x.id === 'codex')?.connected, true);
   assert.ok(lstatSync(alias).isSymbolicLink());
   assert.ok(readFileSync(file, 'utf8').startsWith('# keep\n'));
   assert.equal(readFileSync(path.join(alias, 'config.toml'), 'utf8'), readFileSync(file, 'utf8'));
@@ -130,15 +168,15 @@ test('Claude 的项目内双硬链接保留同一文件、原有配置和重复�
   writeFileSync(peer, original);
   linkSync(peer, first);
   const identity = lstatSync(peer, { bigint: true }).ino;
-  const view = () => projectAgents(root, url).find(x => x.id === 'claude')!;
+  const view = () => projectAgents(root, connection).find(x => x.id === 'claude')!;
   assert.equal(view().error, undefined);
   assert.equal(readFileSync(peer, 'utf8'), original);
-  connectProjectAgent(root, url, 'claude');
+  connectProjectAgent(root, connection, 'claude');
   const saved = readFileSync(peer, 'utf8');
-  assert.equal(JSON.parse(saved).mcpServers.synaptex.url, url);
+  assert.deepEqual(JSON.parse(saved).mcpServers.synaptex, { type: 'stdio', ...stdio });
   assert.ok(saved.includes('保留我') && saved.includes('9223372036854775807'));
   assert.ok(view().connected);
-  connectProjectAgent(root, url, 'claude');
+  connectProjectAgent(root, connection, 'claude');
   for (const file of [first, peer]) {
     assert.equal(lstatSync(file, { bigint: true }).ino, identity);
     assert.equal(lstatSync(file).nlink, 2);
@@ -146,7 +184,7 @@ test('Claude 的项目内双硬链接保留同一文件、原有配置和重复�
   }
   linkSync(peer, path.join(workspace(t), 'third.json'));
   assert.match(view().error!, /链接/);
-  assert.throws(() => connectProjectAgent(root, url, 'claude'), /链接/);
+  assert.throws(() => connectProjectAgent(root, connection, 'claude'), /链接/);
 });
 
 test('即使文件名匹配，Claude 硬链接的另一端也不能经联接指向外部', t => {
@@ -158,7 +196,7 @@ test('即使文件名匹配，Claude 硬链接的另一端也不能经联接指�
   const external = path.join(other, 'mcp.json');
   writeFileSync(external, '{}');
   linkSync(external, path.join(root, '.mcp.json'));
-  assert.throws(() => connectProjectAgent(root, url, 'claude'), /链接/);
+  assert.throws(() => connectProjectAgent(root, connection, 'claude'), /链接/);
   assert.equal(readFileSync(external, 'utf8'), '{}');
 });
 
@@ -167,15 +205,15 @@ test('拒绝外部目录链接、未知文件硬链接和经目录链接进入�
   const other = workspace(t);
   const alias = path.join(root, '.codex');
   symlinkSync(other, alias, process.platform === 'win32' ? 'junction' : 'dir');
-  assert.throws(() => connectProjectAgent(root, url, 'codex'), /链接/);
-  assert.throws(() => connectProjectAgent(alias, url, 'agents'), /链接/);
+  assert.throws(() => connectProjectAgent(root, connection, 'codex'), /链接/);
+  assert.throws(() => connectProjectAgent(alias, connection, 'agents'), /链接/);
   assert.equal(existsSync(path.join(other, 'config.toml')), false);
   assert.equal(existsSync(path.join(other, '.agents')), false);
-  assert.deepEqual(projectAgents(root, url), []);
+  assert.deepEqual(projectAgents(root, connection), []);
   mkdirSync(path.join(root, '.claude'));
   const file = path.join(other, 'other.json');
   writeFileSync(file, '{}');
   linkSync(file, path.join(root, '.mcp.json'));
-  assert.throws(() => connectProjectAgent(root, url, 'claude'), /链接/);
+  assert.throws(() => connectProjectAgent(root, connection, 'claude'), /链接/);
   assert.equal(readFileSync(file, 'utf8'), '{}');
 });

@@ -1,8 +1,5 @@
 {
   "mcpServers": {
-    "synaptex": {
-      "type": "http",
-      "url": "http://127.0.0.1:4318/mcp/5c34a49f-931d-418a-9f8e-d12bf85420ee"
-    }
+    "synaptex": {"type":"stdio","command":"C:\\Program Files\\nodejs\\node.exe","args":["C:\\Program Files\\Synaptex\\dist\\src\\server\\mcp-stdio.js","http://127.0.0.1:4318"]}
   }
 }
