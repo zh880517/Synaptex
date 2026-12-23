@@ -160,6 +160,7 @@ describe('T7 MCP 工具面与不带 workspace 回退', () => {
     await withMcp({}, async ({ client }) => {
       const { tools } = await client.listTools();
       assert.deepEqual(tools.map((tool) => tool.name), ['synaptex_answer']);
+      assert.match(tools[0]!.description!, /优先复用.*无需调用/);
       const props = tools[0]!.inputSchema.properties as Record<string, any>;
       assert.equal(props.workspace?.type, 'string');
       assert.deepEqual(tools[0]!.inputSchema.required, ['query'], 'workspace 非必填');

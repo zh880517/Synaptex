@@ -162,9 +162,10 @@ function updateSources(root: string, body: Record<string, unknown>, documents: W
 export function buildMcpIntegrationView(url: string, root: string, dir: string) {
   const connection = mcpConnection(url, dir);
   return {
-    server: { name: 'synaptex', transport: 'stdio', ...connection, tools: ['synaptex_answer'] },
+    server: { name: 'synaptex', transport: 'stdio', ...connection,
+      ...(connection.stdio.args[0] === 'mcp' && { url: '' }), tools: ['synaptex_answer'] },
     manual: { prompt: '只在当前项目配置 synaptex（stdio），使用 ' + JSON.stringify(connection.stdio)
-      + '。保留其他服务器，不修改用户级配置。从项目目录启动，自动识别 workspace。用 synaptex_answer 提问。'
+      + '。保留其他服务器，不修改用户级配置。从项目目录启动，自动识别 workspace。优先复用已有上下文，用户要求查库或缺少项目知识时再用 synaptex_answer 提问。'
       + '传入 query，可选用 source 指定工作区文档来源 ID，由 DSH 返回答案。' },
     agents: projectAgents(root, connection),
   };

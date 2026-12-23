@@ -44,6 +44,7 @@ export interface GatewayOptions {
   localRetrieval?: LocalRetrievalOptions;
   /** 同一工作区的多个 Markdown 目录在单个索引中统一排名。 */
   poolWorkspaceSources?: boolean;
+  documentRevision?: AbortSignal;
   /** 发布型知识库只返回回答模型生成的结果，禁用章节回退。 */
   requireDsh?: boolean;
 }
@@ -59,6 +60,7 @@ const DEFAULT_GLOBAL_QUOTA = 2;
 const DEFAULT_SOURCE_TIMEOUT_MS = 5_000;
 
 export class Gateway implements GatewayRunner {
+  readonly documentRevision?: AbortSignal;
   readonly requireDsh: boolean;
   private readonly sources: readonly KbSource[];
   /** 旧 client 构造：单 source 且不做 project/scope 过滤（保持 M1.1 行为）。 */
@@ -87,6 +89,7 @@ export class Gateway implements GatewayRunner {
     this.sections = options.sections;
     this.localRetrieval = options.localRetrieval;
     this.poolWorkspaceSources = options.poolWorkspaceSources === true;
+    this.documentRevision = options.documentRevision;
     this.requireDsh = options.requireDsh === true;
   }
 

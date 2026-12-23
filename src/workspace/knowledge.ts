@@ -182,6 +182,13 @@ class WorkspaceIndex {
   private embedding = false;
   private scan = true;
   private verifyContents = true;
+  // 每次 resolve 都创建 Gateway。无变更的定时核对沿用同一快照。
+  private documentRevision?: AbortController;
+
+  private invalidateAnswers() {
+    this.documentRevision?.abort();
+    this.documentRevision = undefined;
+  }
 
   constructor(
     private readonly root: string,
@@ -222,6 +229,7 @@ class WorkspaceIndex {
     return new Gateway({
       sources: this.mounts.map(({ id, client }) => ({ id, project: SOURCE, scope: 'project', client })),
       requireDsh: this.mounts.some(m => m.sync === 'publish'),
+      documentRevision: (this.documentRevision ??= new AbortController()).signal,
       defaultProject: SOURCE, config, sections: this.store, poolWorkspaceSources: true,
     });
   }
@@ -241,6 +249,7 @@ class WorkspaceIndex {
 
   close(): void {
     this.controller.abort();
+    this.invalidateAnswers();
     clearInterval(this.reconcile);
     clearTimeout(this.debounce);
     clearTimeout(this.idle);
@@ -344,6 +353,7 @@ class WorkspaceIndex {
       }
     }
     if (verify) {
+      this.invalidateAnswers();
       this.scan = true;
       this.verifyContents = true;
     }
@@ -364,6 +374,7 @@ class WorkspaceIndex {
     while (this.scan || this.changed.size || this.pending.size) {
       // 仅发布信号和手动同步能触发这类目录的读取。普通目录的事件不会扫描它们。
       for (const [mount, stamp] of this.pending) {
+        this.invalidateAnswers();
         this.publications.delete(mount.id);
         this.store.markWorkspacePublication(mount.id, '');
         await this.syncDirectory(mount, true);
@@ -391,7 +402,7 @@ class WorkspaceIndex {
         for (const mount of this.mounts) {
           if (mount.sync !== 'publish') await this.syncDirectory(mount, verify, visit);
         }
-        this.store.deleteSourcesNotIn(this.mounts.map(mount => mount.id));
+        if (this.store.deleteSourcesNotIn(this.mounts.map(mount => mount.id))) this.invalidateAnswers();
         for (const [dir, watcher] of this.watchers) {
           if (dirs.has(dir)) continue;
           watcher.close();
@@ -414,7 +425,7 @@ class WorkspaceIndex {
     const files = await mount.client.listFiles(signal, visit);
     for (const file of files) await this.update(mount, file, verify);
     signal.throwIfAborted();
-    this.store.deleteMissing(new Set(files.map(file => file.uri)), mount.id);
+    if (this.store.deleteMissing(new Set(files.map(file => file.uri)), mount.id)) this.invalidateAnswers();
   }
 
   private async update({ id, client }: Mount, file: KbFileRef, force: boolean): Promise<void> {
@@ -433,6 +444,7 @@ class WorkspaceIndex {
     }
     this.store.syncMarkdownDocument(file.uri, hash, file.modTime, file.size, content,
       parseSections(file.uri, content), id, SOURCE, client.origin);
+    this.invalidateAnswers();
   }
 
   get lastRequest() { return this.store.embedded.lastRequest; }
@@ -444,6 +456,7 @@ class WorkspaceIndex {
   }
 
   configureEmbedding(config: EmbeddingConfig) {
+    this.invalidateAnswers();
     this.store.embedded.configure(config);
     clearTimeout(this.retry);
     this.retry = undefined;

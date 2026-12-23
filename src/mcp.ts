@@ -117,6 +117,9 @@ function isWorkspaceInputError(error: unknown): error is Error {
     || (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'WorkspaceInputError');
 }
 
+const answerGuidance = '仅在用户要求查库，或已有上下文和源码不足以确认项目规则、设计依据或跨模块关系时查询。'
+  + '优先复用已核实的结论；简单追问、解释刚改的代码、参数调整或整理文档，信息足够时无需调用。只问尚未解决的问题。';
+
 const projectInput = z.strictObject({
   query: z.string(),
   source: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/).optional()
@@ -125,16 +128,26 @@ const projectInput = z.strictObject({
   workspace: z.string().optional().describe('兼容旧请求，只接受当前项目根目录'),
 });
 
+type Conversation = WorkspaceAnswerInput['conversation'];
+
+/** 只转发宿主的聊天标识。请求号、连接、项目路径都不能代替聊天。 */
+function conversation(meta?: Record<string, unknown>): Conversation {
+  const valid = (value: unknown): value is string =>
+    typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value);
+  if (!valid(meta?.threadId) || (meta.sessionId !== undefined && !valid(meta.sessionId))) return;
+  return { threadId: meta.threadId, ...(meta.sessionId !== undefined && { sessionId: meta.sessionId }) };
+}
+
 /** 本地代理与绑定项目的 HTTP 接口共用工具描述和严格参数校验。 */
 export function createProjectMcpServer(
-  answer: (input: z.infer<typeof projectInput>, signal: AbortSignal) => Promise<CallToolResult>,
+  answer: (input: z.infer<typeof projectInput>, signal: AbortSignal, chat: Conversation) => Promise<CallToolResult>,
 ): McpServer {
   const server = new McpServer({ name: 'synaptex', version: packageVersion() });
   server.registerTool('synaptex_answer', {
-    description: '回答当前项目的问题。工作区已自动绑定，无需传路径。',
+    description: answerGuidance + '工作区已自动绑定，无需传路径。',
     inputSchema: projectInput,
     annotations: { readOnlyHint: true },
-  }, (input, extra) => answer(input, extra.signal));
+  }, (input, extra) => answer(input, extra.signal, conversation(extra._meta)));
   return server;
 }
 
@@ -148,25 +161,14 @@ export function createProjectMcpServer(
  */
 export function createMcpServer(options: McpServerOptions): McpServer {
   const root = options.boundWorkspace;
-  if (root !== undefined) {
-    return createProjectMcpServer(async ({ query, topK, workspace, source }) => {
-      if (workspace !== undefined) {
-        let same = false;
-        try { same = workspacePathKey(workspace) === workspacePathKey(root); }
-        catch { /* 非绝对路径与其他目录一并拒绝，不访问调用者指定的文件系统。 */ }
-        if (!same) {
-          return { isError: true, ...textResult('此地址仅能访问绑定的工作区。') };
-        }
-      }
-      return answerWorkspaceBranch(options, query, root, topK, source);
-    });
-  }
+  if (root !== undefined) return createProjectMcpServer((input, _signal, chat) =>
+    answerProject(options, root, input, chat));
 
   const server = new McpServer({ name: 'synaptex', version: packageVersion() });
   server.registerTool(
     'synaptex_answer',
     {
-      description: '一站式解答，返回最终答案正文。传入 workspace 时，有 .synaptex/config.json 的工作区只查该目录配置的文档，其他工作区走知识库和代码查证流程。',
+      description: answerGuidance + '传入 workspace 时，有 .synaptex/config.json 的工作区只查该目录配置的文档，其他工作区走知识库和代码查证流程。',
       inputSchema: {
         query: z.string().describe('要回答的问题'),
         workspace: z.string().optional()
@@ -179,9 +181,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ query, workspace, topK, mode, project, scopes }) => {
+    async ({ query, workspace, topK, mode, project, scopes }, extra) => {
       if (workspace !== undefined) {
-        return await answerWorkspaceBranch(options, query, workspace, topK);
+        return await answerWorkspaceBranch(options, query, workspace, topK, undefined, conversation(extra._meta));
       }
       return await answerNormalBranch(options, query, topK, mode, project, scopes);
     },
@@ -190,12 +192,24 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   return server;
 }
 
+export function answerProject(options: McpServerOptions, root: string,
+  { query, topK, workspace, source }: z.infer<typeof projectInput>, chat: Conversation) {
+  if (workspace !== undefined) {
+    let same = false;
+    try { same = workspacePathKey(workspace) === workspacePathKey(root); }
+    catch { /* 非绝对路径与其他目录一并拒绝。 */ }
+    if (!same) return Promise.resolve({ isError: true, ...textResult('此地址仅能访问绑定的工作区。') });
+  }
+  return answerWorkspaceBranch({ ...options, boundWorkspace: root }, query, root, topK, source, chat);
+}
+
 async function answerWorkspaceBranch(
   options: McpServerOptions,
   query: string,
   workspace: string,
   topK: number | undefined,
   source?: string,
+  chat?: Conversation,
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
   const validation = validateWorkspaceInput(workspace);
   if (!validation.ok) {
@@ -216,6 +230,7 @@ async function answerWorkspaceBranch(
   const input: WorkspaceAnswerInput = {
     query,
     workspace: validation.path,
+    ...(chat && { conversation: chat }),
     ...(options.boundWorkspace ? { projectBound: true } : {}),
     ...(source === undefined ? {} : { source }),
     ...(topK === undefined ? {} : { topK }),

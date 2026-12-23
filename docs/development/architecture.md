@@ -2,7 +2,7 @@
 
 ## 用户入口与内部维护
 
-Windows 托盘管理 Node 服务，服务进程中的 HTTP、Web 和项目 MCP 共用检索与回答组件。源码开发用 `npm run serve` 启动 `dist/src/server/main.js`。服务只监听本机回环地址，系统没有独立的用户认证层。
+Windows 独立服务版由系统服务管理内置 Node 进程，托盘版由当前用户的托盘程序管理 Node 进程。HTTP、Web 和项目 MCP 共用检索与回答组件。源码开发用 `npm run serve` 启动 `dist/src/server/main.js`。HTTP 服务只监听本机回环地址，系统没有独立的用户认证层。
 
 ### 旧命令迁移
 
@@ -12,9 +12,11 @@ Windows 托盘管理 Node 服务，服务进程中的 HTTP、Web 和项目 MCP �
 
 ### 项目 MCP 请求边界
 
-客户端默认按 `command` 和 `args` 启动包内的 `dist/src/server/mcp-stdio.js`。代理按启动目录选最近的已登记项目，首次调用后固定 ID 与路径，逐次复核。用户安装按数据目录读取服务锁，只用监听成功后发布的本机地址，必要时拉起共享服务。包根含 `SynaptexService.exe` 的 Windows 系统服务使用本机 `GET /api/projects` 读取列表，连接被拒时请求系统启动服务。两种模式都通过项目 HTTP 接口提问，共享索引、模型和工具契约。
+Windows 独立服务版的客户端启动 `Synaptex.exe mcp`。宿主验证命名管道的服务进程身份，把每条连接的工作目录和消息通过私有标准流传给共享后台。`src/server/windows-pipe.ts` 按连接创建 SDK 传输，逐次复核项目 ID 和路径并取最新服务快照。HTTP MCP 返回 410，控制台保留 HTTP。详见[独立版构建与升级](windows-exe.md)。
 
-`src/integration/agents.ts` 管理 `projects.json` 中的 ID、名称和根路径。`POST /mcp/<工作区ID>` 为每次请求创建无状态传输和工具实例。项目 MCP 只提供 `synaptex_answer`，接受 `query`、可选的 `source`、`topK` 和兼容字段 `workspace`，后者必须匹配绑定目录。移出登记后旧地址失效。
+托盘版和开发环境默认按 `command` 和 `args` 启动包内的 `dist/src/server/mcp-stdio.js`。代理按启动目录选最近的已登记项目，首次调用后固定 ID 与路径，逐次复核。用户安装按数据目录读取服务锁，只用监听成功后发布的本机地址，必要时拉起共享服务。旧 Windows 服务宿主仍可通过本机 HTTP 提问。
+
+`src/integration/agents.ts` 管理 `projects.json` 中的 ID、名称和根路径。启用 HTTP MCP 时，`POST /mcp/<工作区ID>` 为每次请求创建无状态传输和工具实例。项目 MCP 只提供 `synaptex_answer`，接受 `query`、可选的 `source`、`topK` 和兼容字段 `workspace`，后者必须匹配绑定目录。移出登记后旧地址失效。
 
 `src/answer/workspace.ts` 先解析工作区文档配置。有效时只使用独立库，配置错误时停止，缺失时才尝试同根映射。项目检索不追加共享源和联邦结果。指定来源时，首轮检索和 DSH 后续工具共用同一来源范围。指定来源或包含发布型目录的工作区要求 DSH 生成答案，失败时返回错误。其他项目保留失败时返回选定范围知识命中的行为。
 
@@ -68,9 +70,11 @@ Windows 托盘管理 Node 服务，服务进程中的 HTTP、Web 和项目 MCP �
 
 ### DSH 生命周期和证据
 
-`dsh-runtime.ts` 合并并发启动。单个等待者超时不影响其他等待者。全部超时后允许重试，迟到的旧实例会被释放。`dsh-session.ts` 为每次请求创建独立会话，按会话 ID 过滤消息并注销监听器。
+`dsh-runtime.ts` 合并并发启动。单个等待者超时不影响其他等待者。全部超时后允许重试，迟到的旧实例会被释放。`dsh-session.ts` 按会话 ID 过滤消息，每轮结束时注销监听器。
 
-`dsh-tools.ts` 为每个请求保留独立的工具状态、检索范围和缓存。检索与展开共用范围，章节指针约束来源和版本。代码引用的二次核对仅用于离线评测。
+`workspace.ts` 先核对授权、同步文档、检索并检查 CodeGraph。文档工作区有有效聊天标识时，`workspace-cache.ts` 按聊天、工作区、来源、候选数和查证模式查找短期答案。命中前重跑历史只读代码查询并比较结果摘要。文档快照通过 `AbortSignal` 失效，复核期间失效时在原截止时间内重取一次证据。
+
+`dsh-continuity.ts` 只复用同范围的空闲会话。识别为追问或前五条候选与历史有共同文档时，先检查上下文占用，再复核历史代码结果。工具声明保持一致，每轮替换执行函数、检索范围、预算与截止时间。并发请求独立执行。普通问答、缺少线程标识、证据变化、超限或生成失败时不续用该轮会话。
 
 ## Windows 托盘宿主
 

@@ -16,9 +16,11 @@ const targets = [
   { id: 'agents', label: '.agents', path: '.agents/mcp.json' },
 ] as const;
 type Target = typeof targets[number];
-type Transport = 'stdio' | 'streamable-http';
+type Transport = 'stdio' | 'streamable-http' | 'node-stdio';
 export type ProjectAgent = Target & { connected: boolean; transport?: Transport; error?: string };
 export function mcpConnection(url: string, dir: string) {
+  const exe = process.platform === 'win32' && process.env.SYNAPTEX_WINDOWS_EXE;
+  if (exe) return { url, stdio: { command: exe, args: ['mcp'] } };
   // 直接启动随包发布的入口，不要求全局安装命令，也不依赖 Agent 的 PATH 或启动目录。
   const entry = fileURLToPath(new URL('../server/mcp-stdio.js', import.meta.url));
   const managed = process.platform === 'win32'
@@ -147,6 +149,13 @@ function connected(text: string | undefined, codex: boolean, { url, stdio }: Con
       && (entry.type === undefined || entry.type === 'stdio')
       && Array.isArray(entry.args) && entry.args.length === stdio.args.length
       && entry.args.every((arg, i) => arg === stdio.args[i])) return 'stdio';
+    if (stdio.args.length === 1 && stdio.args[0] === 'mcp' && typeof entry.command === 'string'
+      && path.win32.basename(entry.command).toLowerCase() === 'node.exe'
+      && (entry.type === undefined || entry.type === 'stdio')
+      && isDeepStrictEqual(entry.args, [
+        path.win32.join(path.win32.dirname(stdio.command), 'dist', 'src', 'server', 'mcp-stdio.js'),
+        new URL(url).origin,
+      ])) return 'node-stdio';
   }
   throw new ProjectFileError('已有同名 synaptex 配置，启动命令、地址或启用状态不符，请手动核对。');
 }
@@ -164,21 +173,29 @@ function append(text: string | undefined, codex: boolean, { stdio }: Connection)
   return applyEdits(text, modify(text, ['mcpServers', 'synaptex'], synaptex, {}));
 }
 
-/** 只迁移旧版生成的简单 HTTP 条目。保留其它配置的原始字节，拒绝猜测复杂 TOML 的边界。 */
-function migrateHttp(text: string, codex: boolean, { url, stdio }: Connection): string {
-  const conflict = new ProjectFileError('HTTP 配置含自定义字段或格式，请手动切换到 stdio。');
+/** 只迁移旧版生成的简单条目。保留其它配置的原始字节，拒绝猜测复杂 TOML 的边界。 */
+function migrateConnection(text: string, codex: boolean, { url, stdio }: Connection, legacy: boolean): string {
+  const conflict = new ProjectFileError('旧配置含自定义字段或格式，请手动切换到 stdio。');
   if (!codex) {
     const entry = JSON.parse(text).mcpServers.synaptex;
-    if (Object.keys(entry).some(key => key !== 'type' && key !== 'url')) throw conflict;
+    const keys = legacy ? ['type', 'command', 'args'] : ['type', 'url'];
+    if (Object.keys(entry).some(key => !keys.includes(key))) throw conflict;
     return applyEdits(text, modify(text, ['mcpServers', 'synaptex'], { type: 'stdio', ...stdio }, {}));
   }
   const before = parseToml(text);
   const servers = before.mcp_servers;
-  if (!object(servers) || !isDeepStrictEqual(structuredClone(servers.synaptex), { url })) throw conflict;
-  const line = 'url = ' + JSON.stringify(url);
+  if (!object(servers) || !object(servers.synaptex)) throw conflict;
+  const old = servers.synaptex;
+  const expected = legacy ? { command: old.command, args: old.args } : { url };
+  if (!isDeepStrictEqual(structuredClone(old), expected)) throw conflict;
+  const line = legacy ? 'command = ' + JSON.stringify(old.command) : 'url = ' + JSON.stringify(url);
   const lines = text.split('\n');
   const index = lines.findIndex((value, i) => value.trim() === line && lines[i - 1]?.trim() === '[mcp_servers.synaptex]');
   if (index < 0) throw conflict;
+  if (legacy) {
+    if (lines[index + 1]?.trim() !== 'args = ' + JSON.stringify(old.args)) throw conflict;
+    lines.splice(index + 1, 1);
+  }
   const cr = lines[index]!.endsWith('\r') ? '\r' : '';
   lines[index] = 'command = ' + JSON.stringify(stdio.command) + cr + '\nargs = ' + JSON.stringify(stdio.args) + cr;
   const next = lines.join('\n');
@@ -194,8 +211,8 @@ function inspect(root: string, connection: Connection, target: Target, connect: 
     const { text: original, info } = readProjectFile(root, file);
     const transport = connected(original, codex, connection);
     if (transport && (!migrate || transport === 'stdio')) return { ...target, connected: true, transport };
-    if (migrate && !transport) throw new ProjectFileError('未找到原 HTTP 配置，请刷新状态。');
-    const next = migrate ? migrateHttp(original!, codex, connection) : append(original, codex, connection);
+    if (migrate && !transport) throw new ProjectFileError('未找到原配置，请刷新状态。');
+    const next = migrate ? migrateConnection(original!, codex, connection, transport === 'node-stdio') : append(original, codex, connection);
     if (Buffer.byteLength(next) > maxBytes || connected(next, codex, connection) !== 'stdio') {
       throw new ProjectFileError('无法安全合并配置，请手动检查。');
     }

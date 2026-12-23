@@ -63,6 +63,7 @@ import { createIndexHandle } from './index-store.js';
 import type { IndexStoreHandle } from './index-store.js';
 import type { IndexStore } from '../index/store.js';
 import { acquireInstanceLock } from './instance-lock.js';
+import { attachWindowsPipe } from '../server/windows-pipe.js';
 import type { InstanceLock } from './instance-lock.js';
 
 export type { AssembleInput, DisposableAnswer };
@@ -353,6 +354,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   let clearInjectedKey: (() => void) | undefined;
 
   let closing: Promise<void> | undefined;
+  let detachPipe: (() => void) | undefined;
   // close() 契约是「不抛」：注入的 error logger 本身抛错不得中断释放链（尤其锁）。
   const safeError = (message: string): void => {
     try {
@@ -362,6 +364,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     }
   };
   const doClose = async (): Promise<void> => {
+    detachPipe?.();
     // 0) HTTP：停止接收新请求 + 关空闲 keep-alive，等在途请求结束
     //    （在途热应用在请求处理器里被 await，因此这里结束时不会再刷新句柄）。
     const current = server;
@@ -624,6 +627,9 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
 
     const bound = await listen(server, host, port);
     await lock.update({ host: bound.host, port: bound.port, url: bound.url });
+    if (process.platform === 'win32' && process.env.SYNAPTEX_WINDOWS_EXE) {
+      detachPipe = attachWindowsPipe(snapshot, process.stdin, process.stdout);
+    }
 
     const counts = readIndexCounts();
     info(`Synaptex 已启动: ${bound.url}`);

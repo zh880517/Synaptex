@@ -10,7 +10,7 @@
 
 ## 工作区和服务的数据分别存在哪里
 
-服务数据目录优先使用 `SYNAPTEX_HOME`，Windows 默认使用 `%APPDATA%\Synaptex`。工作区文档和独立索引保存在各自的项目根目录。
+Windows 独立服务版使用 `%ProgramData%\Synaptex`。托盘版和源码运行优先使用 `SYNAPTEX_HOME`，Windows 默认使用 `%APPDATA%\Synaptex`。工作区索引保存在各自的项目根目录，外部文档保留在已授权的来源目录。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -39,4 +39,4 @@
 
 ## 会话页面能否查看历史记录
 
-当前服务尚未提供会话数据源。`GET /api/sessions` 返回 `supported: false`。需要排查近期请求时可以查看运行日志，全局检索量、延迟和反馈摘要可从 `/api/stats` 获取。
+会话页面不提供历史对话回放，`GET /api/sessions` 返回 `supported: false`。DSH 为连续追问短期保留的空闲会话不会在此列出。排查近期请求可查看运行日志，全局检索量、延迟和反馈摘要可从 `/api/stats` 获取。

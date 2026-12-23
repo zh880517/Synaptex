@@ -24,6 +24,8 @@ test('文档工作区只注册当前文档库的检索与展开，保持原有�
   };
   const tools = new Map<string, { execute(input: unknown): Promise<string> }>();
   let prompt = '';
+  let inputTokens = 100_000;
+  let overLimit = 0;
   let denied: string[] = [];
   let emit: (session: { id: string }, event: unknown) => void;
   const answerer = new DshAnswerer({
@@ -44,6 +46,11 @@ test('文档工作区只注册当前文档库的检索与展开，保持原有�
               async whenIdle() {},
               followup(message: any) {
                 prompt = message.content[0].text;
+                for (const n of [inputTokens, 50_000]) emit({ id: options.sessionId }, {
+                  type: 'assistant/message',
+                  data: { usage: { inputTokens: n, cacheReadTokens: 200_000, cacheWriteTokens: 100_000,
+                    outputTokens: 5000 }, message: { content: [] } },
+                });
                 emit({ id: options.sessionId }, {
                   type: 'assistant/message',
                   data: { message: { content: [{ type: 'text', text: '回答' }] } },
@@ -59,10 +66,15 @@ test('文档工作区只注册当前文档库的检索与展开，保持原有�
     const input = {
       query: '存储策略', workspace: '/ws', kbEnabled: true, kbContext, documentGateway,
       detector: createCodeGraphDetector(), codeGraphAvailable: true,
+      onIncomplete: () => { overLimit++; },
       seeds: [{ uri, heading: '存储', text: '示例正文' }],
     };
     await assert.rejects(answerer.answerWorkspace({ ...input, kbContext: undefined }), /检索上下文/);
     await answerer.answerWorkspace(input);
+    assert.equal(overLimit, 0, '单步恰好 400K，不累计各步用量');
+    inputTokens++;
+    await answerer.answerWorkspace(input);
+    assert.equal(overLimit, 1, '任一步超过 400K，禁止复用');
     assert.deepEqual([...tools.keys()], ['knowledge_search', 'knowledge_expand']);
     assert.deepEqual(denied, ['code_grep', 'global_tool']);
     assert.doesNotMatch(prompt, /codegraph|code_grep|代码工具/i);

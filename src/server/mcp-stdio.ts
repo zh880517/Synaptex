@@ -89,7 +89,7 @@ async function serviceUrl(): Promise<string> {
 
 let starting: Promise<string> | undefined;
 let binding: Awaited<ReturnType<typeof resolveProject>>;
-const server = createProjectMcpServer(async (input, signal) => {
+const server = createProjectMcpServer(async (input, signal, chat) => {
   const current = await resolveProject();
   binding ??= current;
   if (!binding) throw new Error('启动目录不在已登记的工作区内。请在服务台添加工作区，从项目目录重新启动客户端。');
@@ -110,6 +110,7 @@ const server = createProjectMcpServer(async (input, signal) => {
     await client.connect(transport, { signal: abort });
     const result = await client.callTool({
       name: 'synaptex_answer', arguments: { ...input, workspace: input.workspace ?? binding.path },
+      ...(chat && { _meta: chat }),
     }, CallToolResultSchema, { signal: abort, timeout: 300_000 });
     return CallToolResultSchema.parse(result);
   } catch {

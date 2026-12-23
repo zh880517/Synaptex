@@ -14,15 +14,17 @@ function configSnippet(server, codex, http = false) {
 }
 
 function renderIntegration(view, project) {
+  const available = !!view?.server.stdio;
   const url = view?.server.url;
+  byId('mcp-http-section').hidden = !url;
   byId('integration-project').textContent = project ? project.name + ' · ' + project.path : '请先在概览选择工作区。';
   byId('mcp-endpoint').textContent = url || '暂无可用地址';
-  byId('mcp-snippet').textContent = url ? configSnippet(view.server, true) : '';
-  byId('mcp-json').textContent = url ? configSnippet(view.server, false) : '';
+  byId('mcp-snippet').textContent = available ? configSnippet(view.server, true) : '';
+  byId('mcp-json').textContent = available ? configSnippet(view.server, false) : '';
   byId('integration-manual-prompt').textContent = view?.manual.prompt || '请选择可用的工作区';
-  byId('integration-manual-copy').hidden = !url;
-  byId('project-mcp').hidden = !url;
-  if (url && !byId('mcp').hidden && window.location.hash === '#mcp') {
+  byId('integration-manual-copy').hidden = !available;
+  byId('project-mcp').hidden = !available;
+  if (available && !byId('mcp').hidden && window.location.hash === '#mcp') {
     byId('project-mcp').scrollIntoView({ block: 'nearest' });
   }
 }
@@ -32,7 +34,7 @@ function showAgentSnippet(agent, project, server) {
     label: agent.label, path: project.name, configPath: agent.path,
     connected: agent.connected,
     instructions: agent.error || '仅合并到当前项目中，保留其他配置。',
-    snippet: configSnippet(server, agent.id === 'codex', agent.transport === 'streamable-http'),
+    snippet: configSnippet(server, agent.id === 'codex', !!server.url && agent.transport === 'streamable-http'),
   });
 }
 

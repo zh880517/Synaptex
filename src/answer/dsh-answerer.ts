@@ -11,6 +11,7 @@ import {
 } from './defaults.js';
 import { DshRuntimeManager } from './dsh-runtime.js';
 import { runDshSession } from './dsh-session.js';
+import { WorkspaceConversations } from './dsh-continuity.js';
 import { buildPrompt, buildWorkspacePrompt, normalizeLimit } from './dsh-prompt.js';
 import { registerDshTools } from './dsh-tools.js';
 
@@ -69,7 +70,7 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 
 /**
  * 用内嵌 DSH Agent 生成最小答案：DSH 负责调用模型/编排，输入仍是 top sections。
- * DSH runtime 懒启动、进程内复用；每个请求独立 session/agent，结束后 dispose。
+ * DSH runtime 懒启动。文档工作区可按聊天续用 agent，普通问答仍逐次释放。
  */
 export class DshAnswerer implements Answerer, WorkspaceDshRunner {
   private readonly provider: string;
@@ -91,6 +92,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
   private readonly workspaceTimeoutMs: number;
   private readonly workspaceToolTimeoutMs: number;
   private readonly runtime: DshRuntimeManager;
+  private readonly conversations = new WorkspaceConversations();
   private disposed = false;
 
   constructor(options: DshAnswererOptions = {}) {
@@ -161,33 +163,38 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
       : Math.min(this.workspaceTimeoutMs, externalTimeoutMs);
     const deadlineMs = Date.now() + totalTimeoutMs;
     const runtime = await this.acquireRuntime(deadlineMs);
-    const lastText = await runDshSession(runtime, {
+    const turn = {
       ...this.sessionOptions(),
       deadlineMs,
-      setup: agentCtx => registerDshTools(agentCtx, {
+      setup: (agentCtx: unknown) => registerDshTools(agentCtx, {
         gateway: this.gateway, sections: this.sections, log: this.log, state,
         toolTimeoutMs: this.workspaceToolTimeoutMs,
         workspace: {
           workspace: input.workspace, kbEnabled, kbContext, detector: input.detector,
           documentGateway: input.documentGateway, useProjectCode: input.useProjectCode,
+          onIncomplete: input.onIncomplete,
           codeGraphAvailable: input.codeGraphAvailable === true, codeGraphBackend: input.codeGraphBackend,
           grepBackend: input.grepBackend, deadlineMs,
         },
       }),
+      onContextLimit: input.onIncomplete,
       prompt: buildWorkspacePrompt({
         query: input.query, seeds, kbEnabled, kbContext,
         documentsOnly: !!input.documentGateway && !input.useProjectCode,
         codegraphAvailable: input.codeGraphAvailable === true, maxAnswerChars,
         sectionTextLimit: this.sectionTextLimit, promptCharLimit: this.promptCharLimit,
       }),
-    });
+    };
+    const lastText = await this.conversations.run(input, turn.setup, turn.prompt, deadlineMs, this.log,
+      chat => runDshSession(runtime, turn, chat));
     this.log(`workspace tool usage ${JSON.stringify(state.snapshot())}`);
     const text = lastText.trim();
     return text.length > maxAnswerChars ? text.slice(0, maxAnswerChars) : text;
   }
 
-  dispose(): Promise<void> {
+  async dispose(): Promise<void> {
     this.disposed = true;
+    await this.conversations.dispose();
     return this.runtime.dispose();
   }
 

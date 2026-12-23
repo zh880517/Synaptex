@@ -1,4 +1,5 @@
 import { DEFAULT_ANSWER } from './defaults.js';
+import { AnswerEvidence, equivalentQuestion, WorkspaceAnswerCache } from './workspace-cache.js';
 import { lookup, pointer, requestContext } from '../kb/pointer.js';
 /**
  * workspace 分支编排（plan §7.1 / §9 / plan.md §3.6）：独立于 `AnswerService` 的可用性。
@@ -59,11 +60,13 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
   private readonly log: (line: string) => void;
   private readonly now: () => number;
   private readonly timeoutMs: number;
+  private readonly cache: WorkspaceAnswerCache;
 
   constructor(deps: WorkspaceAnswerServiceDeps) {
     this.deps = deps;
     this.log = deps.log ?? (() => undefined);
     this.now = deps.now ?? (() => Date.now());
+    this.cache = new WorkspaceAnswerCache(this.now);
     const requested = deps.timeoutMs;
     this.timeoutMs = typeof requested === 'number' && Number.isFinite(requested) && requested > 0
       ? Math.floor(requested)
@@ -71,7 +74,10 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
   }
 
   async answerWorkspace(input: WorkspaceAnswerInput): Promise<WorkspaceAnswerResult> {
-    const started = this.now();
+    return this.runWorkspace(input, this.now(), true);
+  }
+
+  private async runWorkspace(input: WorkspaceAnswerInput, started: number, allowReuse: boolean): Promise<WorkspaceAnswerResult> {
     // 单一 deadline：从 workspace 请求入口起算，覆盖 KB 检索 + CodeGraph 检测/status/sync + DSH 全流程。
     const deadline = started + this.timeoutMs;
     const remaining = (): number => Math.max(0, deadline - this.now());
@@ -121,11 +127,11 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     let kbError: string | undefined;
     let seeds: AnswerSection[] = [];
     let deadlineExceeded = false;
+    const topK = typeof input.topK === 'number' && Number.isFinite(input.topK) && input.topK >= 1
+      ? Math.min(50, Math.floor(input.topK))
+      : (this.deps.topKDefault ?? DEFAULT_ANSWER.candidateTopK);
     if (kbEnabled) {
       try {
-        const topK = typeof input.topK === 'number' && Number.isFinite(input.topK) && input.topK >= 1
-          ? Math.min(50, Math.floor(input.topK))
-          : (this.deps.topKDefault ?? DEFAULT_ANSWER.candidateTopK);
         const response = await withWorkspaceTimeout(
           gateway.search(query, topK, documentGateway && this.deps.dsh && topK > 5
             ? { ...kbContext, workspaceSeeds: true } : kbContext),
@@ -198,6 +204,35 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       return fallback();
     }
 
+    // 只有完成本轮授权、同步、检索及 CodeGraph 检查，才可以复用同范围的 DSH 答案。
+    const useProjectCode = !!input.projectBound && available;
+    const revision = allowReuse && input.conversation && !degraded && !partial && !kbError && query.trim()
+      ? documentGateway?.documentRevision : undefined;
+    const scope = JSON.stringify([input.conversation, workspacePathKey(workspace), source, topK,
+      !!input.projectBound, available]);
+    // 指代型追问依赖历史，不能仅凭相同文字复用另一轮的答案。
+    const followup = /上[一个轮次文]|前面|刚才|接着|继续|上述|它|这个|那个|该[项条处]|那么|呢[？?]?$|\b(it|that|those|previous|above)\b/i.test(query);
+    const key = revision && !followup && seeds.length && query.length <= 2000
+      ? JSON.stringify([scope, equivalentQuestion(query)]) : '';
+    const success = (text: string): WorkspaceAnswerResult => ({
+      query, text, answered: true, results: [], degraded: false, latencyMs: elapsed(),
+    });
+    if (revision && key) {
+      const budget = Math.min(5000, Math.floor(remaining() / 4));
+      if (budget > 0) {
+        const cached = await withWorkspaceTimeout(
+          this.cache.get(revision, key, Date.now() + budget), budget, 'workspace cache check timeout',
+        ).catch(() => undefined);
+        if (cached && !revision.aborted) {
+          this.log('[workspace] answer cache hit');
+          return success(cached);
+        }
+      }
+    }
+    // 复核代码期间同步了新文档。沿用原截止时间，至多重新取一次证据。
+    if (revision?.aborted) return this.runWorkspace(input, started, false);
+    const evidence = revision ? new AnswerEvidence() : undefined;
+    const { codeGraphBackend, grepBackend } = this.deps;
     // 5) 统一内嵌 DSH 带工具流程；失败/超时/空答案 → KB 回退信号（不带 DSH 错误）。
     try {
       const budget = Math.max(1, remaining());
@@ -211,9 +246,11 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
           ...(kbContext === undefined ? {} : { kbContext }),
           detector: this.deps.codeGraph,
           codeGraphAvailable: available,
-          useProjectCode: input.projectBound && available,
-          ...(this.deps.codeGraphBackend === undefined ? {} : { codeGraphBackend: this.deps.codeGraphBackend }),
-          ...(this.deps.grepBackend === undefined ? {} : { grepBackend: this.deps.grepBackend }),
+          useProjectCode,
+          ...(revision && evidence && { continuity: { key: scope, revision, evidence, followup } }),
+          ...(evidence && { onIncomplete: () => { evidence.incomplete = true; } }),
+          ...(codeGraphBackend && { codeGraphBackend: evidence?.graph(codeGraphBackend) ?? codeGraphBackend }),
+          ...(grepBackend && { grepBackend: evidence?.grep(grepBackend) ?? grepBackend }),
           ...(this.deps.maxAnswerChars === undefined ? {} : { maxAnswerChars: this.deps.maxAnswerChars }),
           timeoutMs: budget,
         }),
@@ -223,14 +260,11 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       const trimmed = typeof text === 'string' ? text.trim() : '';
       if (trimmed !== '') {
         const max = this.deps.maxAnswerChars ?? DEFAULT_ANSWER.maxAnswerChars;
-        return {
-          query,
-          text: trimmed.length > max ? trimmed.slice(0, max) : trimmed,
-          answered: true,
-          results: [],
-          degraded: false,
-          latencyMs: elapsed(),
-        };
+        if (revision && key && evidence?.complete(useProjectCode) && trimmed.length < max
+          && (useProjectCode || /\.md#[^\s）)]+/i.test(trimmed))) {
+          this.cache.put(revision, key, trimmed, evidence);
+        }
+        return success(trimmed.slice(0, max));
       }
       this.log(`[workspace] DSH returned empty answer for ${workspace}; fallback KB results=${results.length}`);
     } catch (error) {

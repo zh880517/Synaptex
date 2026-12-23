@@ -5,6 +5,7 @@
 ## 工程参考
 
 - [运行架构](architecture.md) · [配置和 HTTP 接口](reference.md)
+- [Windows 独立 EXE 构建、服务升级与命名管道验证](windows-exe.md)
 - [构建、回归和回滚](maintenance.md) · [测试与探针安全](testing-safety.md)
 - [待评估事项](plans/backlog.md)
 

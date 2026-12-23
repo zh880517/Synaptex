@@ -202,6 +202,8 @@ export interface AnswerRunner {
 
 /** `synaptex_answer` 带 workspace 的请求（工作区绝对路径；topK 作为 KB 候选上限）。 */
 export interface WorkspaceAnswerInput {
+  /** 仅用于隔离短期复用。由客户端请求元数据提供，不作为授权依据。 */
+  conversation?: { threadId: string; sessionId?: string };
   /** 由项目 MCP 端点指定，禁止继承父目录映射和额外全局源。 */
   projectBound?: boolean;
   /** 由项目 MCP 指定的工作区文档来源 ID，仅限工作区索引。 */
@@ -267,6 +269,8 @@ export interface SearchResponse {
 }
 
 export interface GatewayRunner {
+  /** 同一工作区文档快照共用的内存标识。未提供时不能跨请求复用答案。 */
+  readonly documentRevision?: AbortSignal;
   readonly requireDsh?: boolean;
   hasWorkspaceSource?(id: string): boolean;
   sectionsFor?(context?: SearchContext): SectionStore;

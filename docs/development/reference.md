@@ -171,7 +171,9 @@ HTTP：
 
 `/api/answer` 与 MCP `synaptex_answer` **不接联邦**（答案/citation 仍以 KB 为准；MCP 工具面已收窄为仅 `synaptex_answer`）。
 
-默认 stdio 代理根据启动目录绑定项目，转发到 `POST /mcp/<工作区ID>`，该 HTTP 接口也可直接接入。调用 `synaptex_answer`只需传 `query`，可选 `topK` 和 `source`。兼容同一根目录的 `workspace`，拒绝其他路径和 `project`、`scopes`、`mode`。旧全局地址返回 410。
+默认 stdio 代理根据启动目录绑定项目。Windows 独立服务版使用本机命名管道，项目 HTTP MCP 地址和旧全局地址均返回 410。托盘版和源码运行仍支持 `POST /mcp/<工作区ID>`，旧全局地址返回 410。
+
+调用 `synaptex_answer` 只需传 `query`，可选 `topK` 和 `source`。兼容同一根目录的 `workspace`，拒绝其他路径和 `project`、`scopes`、`mode`。宿主可在请求的 `_meta` 中提供 `threadId` 和 `sessionId`，用来隔离缓存和对话。项目访问权限仍由工作区登记和来源授权决定。
 
 已配置文档目录时使用工作区独立索引。否则仅使用与项目根目录完全匹配的知识源映射，不继承父目录或附加全局源。成功时返回答案正文，模型不可用或未产出答案时返回本项目命中 JSON。没有可用知识库时，回退结果为空。
 

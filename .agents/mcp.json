@@ -1,5 +1,5 @@
 {
   "mcpServers": {
-    "synaptex": {"type":"stdio","command":"C:\\Program Files\\nodejs\\node.exe","args":["C:\\Program Files\\Synaptex\\dist\\src\\server\\mcp-stdio.js","http://127.0.0.1:4318"]}
+    "synaptex": {"type":"stdio","command":"C:\\Program Files\\Synaptex\\Synaptex.exe","args":["mcp"]}
   }
 }

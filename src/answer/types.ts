@@ -3,6 +3,7 @@ import type { AnswerSection } from './distill.js';
 import type { CodeGraphBackend } from '../workspace/codegraph.js';
 import type { CodeGraphDetector } from '../workspace/detect.js';
 import type { GrepBackend } from '../workspace/grep.js';
+import type { AnswerEvidence } from './workspace-cache.js';
 
 export {
   WORKSPACE_ANSWER_TIMEOUT_MS, WORKSPACE_TOOL_TIMEOUT_MS, WORKSPACE_STATUS_TIMEOUT_MS, WORKSPACE_SYNC_TIMEOUT_MS,
@@ -17,6 +18,9 @@ export interface WorkspaceDshInput {
   kbContext?: SearchContext;
   /** 纯文档工作区的独立检索入口。只在当前请求使用。 */
   documentGateway?: GatewayRunner;
+  continuity?: { key: string; revision: AbortSignal; evidence: AnswerEvidence; followup: boolean };
+  /** 工具失败或证据不全时，禁止跨请求缓存。 */
+  onIncomplete?: () => void;
   useProjectCode?: boolean;
   detector: CodeGraphDetector;
   codeGraphAvailable: boolean;

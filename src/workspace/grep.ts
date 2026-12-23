@@ -198,7 +198,9 @@ function buildMatches(entries: readonly RawEntry[], limit: number, contextLines:
     else byFile.set(entry.file, [entry]);
   }
   const matches: GrepMatch[] = [];
-  for (const [file, list] of byFile) {
+  // rg 并行读取时到达顺序不稳定。先固定文件顺序再截断，避免同一查询两次取到不同代码。
+  for (const file of [...byFile.keys()].sort()) {
+    const list = byFile.get(file)!;
     const sorted = [...list].sort((a, b) => a.line - b.line);
     for (const entry of sorted) {
       if (!entry.isMatch) continue;

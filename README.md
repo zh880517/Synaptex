@@ -4,6 +4,12 @@ Synaptex 在本机按章节检索 Markdown 和 OpenViking 知识库。可以在�
 
 ## Windows 安装和启动
 
+已有 Synaptex 系统服务的机器可按[独立版构建与升级](docs/development/windows-exe.md)部署单文件 `Synaptex.exe`。首次启动会解包内置运行时，无需另装 Node。新机器可按下文安装当前用户托盘版。
+
+独立版 MCP 客户端通过 stdio 启动 `Synaptex.exe mcp`，经本机命名管道连接后台。升级后在[服务台](http://127.0.0.1:4318/settings)的「概览 → MCP 接入」将旧 Node 代理切换到 EXE，或将旧 HTTP 配置切换到 stdio。重新打开客户端后生效。
+
+### 当前用户托盘版
+
 使用一套系统 Node.js 26.x 即可，也支持 24.9.0 及以上的 24.x。确认 `node.exe` 和 `npm.cmd` 在 PATH 中，从包含部署脚本的目录运行下列命令，将包名换成实际文件名。
 
 ```powershell
@@ -18,7 +24,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 1. 从服务台侧栏点「+」，选择可信的工作区根目录。不同分支分别登记各自的检出目录。
 2. 在概览的「本地工作区知识库」选择文档文件夹并启用。可用「添加来源」同时收录外部成稿目录。已有配置时确认外部授权即可，工作区会自动同步。
 3. 打开「检索」，确认工作区名称，搜索后点击章节标题查看整篇文档。仅查文档可到此为止。
-4. 需要 Agent 提问时，在概览中为相应客户端「一键接入」。默认使用 stdio，从项目根目录或子目录重新启动客户端，调用 `synaptex_answer` 时自动匹配最近的已登记工作区。「手动接入」可复制本机通用配置或固定工作区的 HTTP 地址，已有项目 HTTP 接入继续有效。
+4. 需要 Agent 提问时，在概览中为相应客户端「一键接入」。默认使用 stdio，从项目根目录或子目录重新启动客户端，调用 `synaptex_answer` 时自动匹配最近的已登记工作区。「手动接入」可复制本机通用配置。托盘版另支持固定工作区的 HTTP 地址。
 
 按批发布的工作区需要配置[回答模型](docs/knowledge/answers.md)，可选 OpenCode Go 或本机 Strata 等服务。[向量模型和检索策略](docs/knowledge/retrieval.md)在设置中独立配置，默认使用本机 Ollama 的 `bge-m3`。需要查证项目代码时再启用 CodeGraph。
 
@@ -41,11 +47,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 
 ## 数据目录
 
-可用 `SYNAPTEX_HOME` 指定服务数据目录。默认在 Windows 使用 `%APPDATA%\Synaptex`，其他系统使用 `~/.synaptex`。升级前备份整个服务数据目录，另行保留工作区的文档和配置。托盘日志在数据目录下的 `logs\tray.log`。
+Windows 独立服务版使用 `%ProgramData%\Synaptex`。托盘版和源码运行可用 `SYNAPTEX_HOME` 指定服务数据目录，Windows 默认使用 `%APPDATA%\Synaptex`，其他系统使用 `~/.synaptex`。升级前备份整个服务数据目录，另行保留工作区的文档和配置。托盘日志在数据目录下的 `logs\tray.log`。
 
 ## 更新与恢复
 
-用 `deploy/status.ps1` 确认安装位置，再用 `deploy/update.ps1 -Package <新版包路径>` 更新。自定义安装位置时一并传入 `-InstallDir`。更新成功后从开始菜单重新启动。备份位置、回滚与卸载选项见[部署手册](deploy/README.md)。
+独立服务版使用 [Windows 服务升级脚本](docs/development/windows-exe.md#更新现有-windows-服务)。托盘版用 `deploy/status.ps1` 确认安装位置，再用 `deploy/update.ps1 -Package <新版包路径>` 更新。自定义安装位置时一并传入 `-InstallDir`。更新成功后从开始菜单重新启动。备份位置、回滚与卸载选项见[部署手册](deploy/README.md)。
 
 ## 源码开发
 

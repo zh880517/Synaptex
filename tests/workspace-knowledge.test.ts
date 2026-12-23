@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { defaultConfig } from '../src/config.js';
 import { embedLocal } from '../src/kb/embedded-retrieval.js';
@@ -12,6 +13,8 @@ import { startService } from '../src/service/index.js';
 import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
 import { WorkspaceKnowledge } from '../src/workspace/knowledge.js';
 import { WorkspaceAnswerService } from '../src/answer/workspace.js';
+import { equivalentQuestion } from '../src/answer/workspace-cache.js';
+import { mcpConnection } from '../src/integration/project-files.js';
 import { WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS } from '../src/answer/defaults.js';
 import { registerDshTools } from '../src/answer/dsh-tools.js';
 import { ToolState } from '../src/answer/tool-state.js';
@@ -333,6 +336,133 @@ test('项目 MCP 绑定工作区文档，只有该工作区 CodeGraph 可用时�
     'code_grep,codegraph_read,codegraph_search,knowledge_expand,knowledge_search');
   assert.deepEqual(checked, [w.root, w.root]);
   assert.equal(globalCalls, 0);
+});
+
+test('相似问法只归一化问句措辞，不混用否定、参数、标识符、字面量或格式要求', () => {
+  const key = equivalentQuestion('如何配置技能 182 的偏移');
+  assert.equal(equivalentQuestion('请问，怎么配置技能 182 的偏移？'), key);
+  for (const other of ['如何不配置技能 182 的偏移', '如何配置技能 183 的偏移', '如何配置技能 182 的偏移，输出 Markdown']) {
+    assert.notEqual(equivalentQuestion(other), key);
+  }
+  for (const literal of ['Foo', '0.5', '>=', '“怎样配置”']) {
+    assert.notEqual(equivalentQuestion('怎么配置' + literal), equivalentQuestion('怎么配置' +
+      literal.replace('Foo', 'foo').replace('0.5', '0').replace('>=', '>').replace('怎样', '如何')));
+  }
+});
+
+test('真实 stdio → HTTP 保留聊天元数据，只有同一聊天、范围和文档版本复用 DSH 结果', async t => {
+  const { dir, checkout, knowledge } = fixture(t);
+  const w = checkout('cache');
+  w.enable(); w.write('DamageFormula 如何配置伤害');
+  const runtime = createWorkspaceRuntime({ dataDir: dir, knowledge });
+  let now = 0, generated = 0;
+  const service = await startService({
+    dataDir: path.join(dir, 'service'), config: defaultConfig(), port: 0, lockFile: null,
+    secretStore: createMemorySecretStore(), workspaceRuntime: { knowledge }, info() {}, error() {},
+    createAnswer: ({ gateway: global }) => {
+      const runner = new WorkspaceAnswerService({
+        gateway: global, sources: () => [], workspaces: runtime.store, sections: undefined,
+        documents: root => knowledge.resolve(root, gateway), now: () => now,
+        codeGraph: { ...runtime.detector, async ensureFresh() { return { available: false, checkedAt: 0 }; } },
+        dsh: { async answerWorkspace() { return '答案' + (++generated) + '（docs/battle.md#DamageFormula）'; } },
+      });
+      return { async answer() { return assert.fail('global'); }, answerWorkspace: runner.answerWorkspace.bind(runner) };
+    },
+  });
+  const client = new Client({ name: 'cache-stdio', version: '1' });
+  try {
+    await registerProjectMcp(service.url, w.root);
+    const { stdio } = mcpConnection(service.url, dir);
+    await client.connect(new StdioClientTransport({ ...stdio, args: [stdio.args[0]!, service.url], cwd: w.root }));
+    const tool = (await client.listTools()).tools[0]!;
+    assert.match(tool.description!, /优先复用.*无需调用/);
+    assert.equal(tool.inputSchema.properties?.threadId, undefined);
+    const meta = { threadId: 't1', sessionId: 's1' };
+    const ask = async (_meta: Record<string, unknown>, args = {}) => {
+      const result = await client.callTool({ name: tool.name, _meta, arguments: { query: '如何配置 DamageFormula 伤害', ...args } });
+      assert.ok(!result.isError, JSON.stringify(result));
+      return JSON.stringify(result.content);
+    };
+    const first = await ask(meta);
+    assert.match(first, /答案1/);
+    assert.equal(await ask(meta, { query: '请问，怎样配置 DamageFormula 伤害？' }), first);
+    assert.notEqual(await ask({ ...meta, threadId: 't2' }), first);
+    assert.notEqual(await ask({ ...meta, sessionId: 's2' }), first);
+    assert.notEqual(await ask({}), await ask({}));
+    assert.notEqual(await ask({ threadId: 1 }), await ask({ threadId: 1 }));
+    assert.notEqual(await ask(meta, { topK: 2 }), first);
+    assert.notEqual(await ask(meta, { source: 'workspace' }), first);
+    assert.equal(await ask(meta), first);
+    now = 300_000;
+    const expired = await ask(meta);
+    assert.notEqual(expired, first);
+    w.write('DamageFormula 如何配置伤害 changed');
+    await until(() => w.read().includes('changed'), '文档变更未收录');
+    const changed = await ask(meta);
+    assert.notEqual(changed, expired);
+    assert.equal(await ask(meta), changed);
+    await knowledge.synchronize(w.root);
+    assert.notEqual(await ask(meta), changed);
+  } finally {
+    await client.close();
+    await service.close();
+  }
+});
+
+test('代码答案须复核原工具结果；变更、失败、证据不全及发布批次切换均重新生成', async t => {
+  const { dir, checkout, knowledge } = fixture(t);
+  const w = checkout('code');
+  w.enable(); w.write('DamageFormula');
+  const marker = path.join(w.docs, '.synaptex-revision');
+  writeFileSync(marker, '22222222-2222-4222-a222-222222222221');
+  writeFileSync(w.config, JSON.stringify({ version: 2, sources: [
+    { id: 'battle', name: '成稿', root: 'docs', sync: 'publish', include: ['**/*.md'] },
+  ] }));
+  const runtime = createWorkspaceRuntime({ dataDir: dir, knowledge });
+  let code = 'a', calls = 0, reads = 0, incomplete = false, resync = false;
+  const runner = new WorkspaceAnswerService({
+    gateway: { search: async () => assert.fail('global') }, workspaces: runtime.store, sections: undefined,
+    documents: root => knowledge.resolve(root, gateway), sources: () => [],
+    codeGraph: { ...runtime.detector, async ensureFresh() { return { available: true, checkedAt: 0 }; } },
+    codeGraphBackend: {
+      async search() { return { ok: true, text: 'symbol' }; },
+      async read() {
+        reads++;
+        if (resync) {
+          resync = false;
+          await knowledge.synchronize(w.root);
+        }
+        return code ? { ok: true, text: code } : { ok: false, message: 'offline' };
+      },
+    },
+    grepBackend: { async grep() { return { ok: true, text: 'grep' }; } },
+    dsh: { async answerWorkspace(input) {
+      await input.codeGraphBackend!.search(input.workspace, { query: 'DamageFormula' });
+      await input.codeGraphBackend!.read(input.workspace, { symbol: 'DamageFormula' });
+      await input.grepBackend!.grep(input.workspace, { pattern: 'DamageFormula' });
+      if (incomplete) input.onIncomplete?.();
+      return 'code ' + (++calls);
+    } },
+  });
+  const ask = async () => (await runner.answerWorkspace({ workspace: w.root, projectBound: true,
+    conversation: { threadId: 't' }, query: 'DamageFormula' })).text;
+  assert.equal(await ask(), 'code 1');
+  assert.equal(await ask(), 'code 1');
+  assert.equal(reads, 2);
+  code = 'b';
+  assert.equal(await ask(), 'code 2');
+  writeFileSync(marker, '22222222-2222-4222-a222-222222222222');
+  assert.equal(await ask(), 'code 3');
+  code = '';
+  assert.equal(await ask(), 'code 4');
+  assert.equal(await ask(), 'code 5');
+  code = 'c'; incomplete = true;
+  assert.equal(await ask(), 'code 6');
+  assert.equal(await ask(), 'code 7');
+  incomplete = false;
+  assert.equal(await ask(), 'code 8');
+  resync = true;
+  assert.equal(await ask(), 'code 9');
 });
 
 test('多目录统一排序，弱相关目录的首条不能与准确命中并列满分', async t => {

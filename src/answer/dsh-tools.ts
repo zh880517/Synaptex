@@ -12,6 +12,7 @@ export interface WorkspaceRegistration {
   kbEnabled: boolean;
   kbContext?: SearchContext;
   documentGateway?: GatewayRunner;
+  onIncomplete?: () => void;
   useProjectCode?: boolean;
   detector: Pick<CodeGraphDetector, 'invalidate'>;
   codeGraphAvailable: boolean;
@@ -72,6 +73,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
           }
           const gate = state.allowSearch();
           if (!gate.ok) {
+            workspace?.onIncomplete?.();
             log(`knowledge_search blocked: ${gate.reason}`);
             return budgetResult(gate.reason);
           }
@@ -81,6 +83,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
             toolTimeoutMs,
             'knowledge_search',
           ).catch((error) => {
+            workspace?.onIncomplete?.();
             if (error instanceof ToolTimeoutError) return undefined;
             throw error;
           });
@@ -98,6 +101,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
               score: result.score,
             })),
           });
+          if (response.degraded || response.partial || response.error) workspace?.onIncomplete?.();
           if (shouldCacheSearch(response)) state.cacheSearch(args.query, payload);
           return payload;
         },
@@ -127,6 +131,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
           }
           const gate = state.allowExpand();
           if (!gate.ok) {
+            workspace?.onIncomplete?.();
             log(`knowledge_expand blocked: ${gate.reason}`);
             return budgetResult(gate.reason);
           }
@@ -136,6 +141,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
             toolTimeoutMs,
             'knowledge_expand',
           ).catch((error) => {
+            workspace?.onIncomplete?.();
             if (error instanceof ToolTimeoutError) {
               timedOut = true;
               return undefined;
@@ -147,7 +153,10 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
             return toolTimeoutResult(!!workspace);
           }
           log(`knowledge_expand(${args.uri}#${args.heading}) -> ${section ? 'ok' : 'NOT_FOUND'}`);
-          if (!section) return 'NOT_FOUND';
+          if (!section) {
+            workspace?.onIncomplete?.();
+            return 'NOT_FOUND';
+          }
           const text = section.text.slice(0, 6000);
           state.cacheSection(args.uri, args.heading, text);
           return text;
