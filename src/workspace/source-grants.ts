@@ -39,7 +39,7 @@ export class SourceGrants {
     return !path.isAbsolute(source.root) || this.read(root).includes(this.key(root, source));
   }
 
-  // 只能新授予在本机选择器中确认的那个目录，不能顺带批准配置里的其他来源。
+  // 只能新授予在本机服务台确认的那个目录，不能顺带批准配置里的其他来源。
   update(root: string, sources: DocumentSource[], selected?: DocumentSource) {
     const granted = this.read(root);
     const next = sources.filter(item => path.isAbsolute(item.root)

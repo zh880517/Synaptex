@@ -277,14 +277,20 @@ export async function loadIntegration(action = 'status', body = {}) {
   }
 }
 
-function editProject(mode) {
+let folderDraft;
+let manualFolders = false;
+
+function editProject(mode, draft) {
+  folderDraft = draft;
   menu(false);
   const add = mode === 'add';
   const folder = mode === 'folder';
   const dialog = byId('project-dialog');
   dialog.dataset.mode = mode;
-  dialog.dataset.digest = folder ? documents.digest : '';
-  byId('project-title').textContent = add ? '新增工作区' : folder ? '本地工作区知识库' : '管理工作区';
+  const titles = { folder: '本地工作区知识库', add: '添加来源', replace: '更换文件夹', authorize: '授权文档目录' };
+  byId('project-title').textContent = add ? '新增工作区' : folder ? titles[draft.operation] : '管理工作区';
+  byId('project-save').textContent = folder && draft.operation === 'add' ? '添加来源'
+    : folder && draft.operation === 'authorize' ? '确认授权' : '保存';
   byId('project-path').value = add ? '' : current.path;
   byId('project-path').readOnly = !add;
   byId('project-browse').hidden = !add;
@@ -293,40 +299,54 @@ function editProject(mode) {
   byId('project-name').value = add ? '' : current.name;
   byId('folder-label').hidden = !folder;
   byId('project-folder').required = folder;
-  byId('project-folder').value = folder ? documents.folder : '';
+  const selected = folder && documents.sources?.find(source => source.id === draft.sourceId);
+  byId('project-folder').value = folder ? selected?.root || (draft.operation === 'folder' ? documents.folder : '') : '';
   byId('project-remove').hidden = mode !== 'rename';
   byId('project-help').textContent = folder
-    ? '系统选择器不可用。可粘贴工作区内的目录路径，保存后立即生成本地配置并同步索引。'
+    ? draft.operation === 'authorize' ? '请核对待授权的目录。确认后，仅允许当前工作区索引该来源。'
+      : '工作区内可填相对路径，外部目录请粘贴本机绝对路径。确认后自动同步 Markdown 文档。'
     : add ? '请添加可信项目。添加时只登记目录，接入工具需在概览中单独启用。' : '清空名称可恢复文件夹名。';
   byId('project-error').textContent = '';
   dialog.showModal();
   syncModalOpenClass();
   byId(add ? 'project-browse' : folder ? 'project-folder' : 'project-name').focus();
+  if (folder) byId('project-folder').select();
 }
 
 let choosing;
 
+async function applyKnowledgeFolder(draft, result, dialog) {
+  if (current !== draft.project || !result.path) return;
+  const { operation, sourceId, digest } = draft;
+  if (result.external && !confirmAction('允许「' + draft.project.name + '」索引外部目录中的 Markdown？\n' + result.path)) return;
+  dialog?.close();
+  if (operation === 'folder' && !result.external && !result.published) {
+    await loadIntegration('folder', { folder: result.path, digest });
+  } else {
+    await loadIntegration('source', { token: result.token, operation, sourceId, digest,
+      confirmedPath: result.external ? result.path : undefined });
+  }
+}
+
 async function chooseKnowledgeFolder(operation = 'folder', sourceId) {
   const project = current;
-  const digest = documents.digest;
+  if (operation === 'folder' && documents.include?.length) sourceId = 'workspace';
+  const draft = { project, operation, sourceId, digest: documents.digest };
+  if (manualFolders) return editProject('folder', draft);
   const button = byId(operation === 'folder' ? 'folder-edit' : 'source-add');
   button.disabled = true;
   try {
     const result = await post('pick-folder', { id: project.id, source: true });
-    if (!result.path || current !== project) return;
-    if (operation === 'folder' && !result.external && !result.published) {
-      await loadIntegration('folder', { folder: result.path, digest });
-    } else {
-      if (result.external && !confirmAction('允许「' + project.name + '」索引外部目录中的 Markdown？\n' + result.path)) return;
-      if (operation === 'folder' && documents.include?.length) sourceId = 'workspace';
-      await loadIntegration('source', { token: result.token, operation, sourceId, digest });
-    }
+    await applyKnowledgeFolder(draft, result);
   } catch (err) {
     if (current !== project) return;
-    if (operation === 'folder' && err.code === 'EUNAVAILABLE') editProject('folder');
-    else feedback(describeError(err), true);
+    if (err.code === 'EUNAVAILABLE') {
+      manualFolders = true;
+      feedback('');
+      editProject('folder', draft);
+    } else feedback(describeError(err), true);
   } finally {
-    if (current === project) button.disabled = false;
+    if (current === project && documents.index?.state !== 'indexing') button.disabled = false;
   }
 }
 
@@ -366,23 +386,30 @@ async function saveProject(mode) {
   const dialog = byId('project-dialog');
   const folder = mode === 'folder';
   if (mode === 'remove' && !confirmAction('移出后原 MCP 地址立即失效。项目文件、索引和接入配置将保留，再次添加需手动更新旧地址。')) return;
-  const data = folder ? { folder: formValue('project-folder'), digest: dialog.dataset.digest }
-    : { name: formValue('project-name'), path: formValue('project-path') };
-  if (folder) {
-    dialog.close();
-    await loadIntegration('folder', data);
-    return;
-  }
+  const data = { name: formValue('project-name'), path: formValue('project-path') };
   const id = current?.id;
   const buttons = dialog.querySelectorAll('button');
   buttons.forEach(button => { button.disabled = true; });
   try {
+    if (folder) {
+      const draft = folderDraft;
+      if (!draft || current !== draft.project) throw new Error('工作区已切换，请重新选择目录。');
+      byId('project-error').textContent = '';
+      const input = byId('project-folder');
+      input.readOnly = true;
+      const result = await post('prepare-folder', {
+        id, operation: draft.operation, sourceId: draft.sourceId, digest: draft.digest, path: input.value.trim()
+      });
+      if (dialog.open && draft === folderDraft) await applyKnowledgeFolder(draft, result, dialog);
+      return;
+    }
     const result = await post(mode, mode === 'add' ? data : { ...data, id });
     dialog.close();
     await refreshList(mode === 'remove' ? undefined : result.id);
   } catch (err) {
     byId('project-error').textContent = describeError(err);
   } finally {
+    byId('project-folder').readOnly = false;
     buttons.forEach(button => { button.disabled = false; });
   }
 }
@@ -441,6 +468,7 @@ export function bindProjects(render, snippet) {
   byId('project-remove').addEventListener('click', () => saveProject('remove'));
   byId('project-close').addEventListener('click', () => byId('project-dialog').close());
   byId('project-dialog').addEventListener('close', () => {
+    folderDraft = undefined;
     choosing?.abort();
     syncModalOpenClass();
   });

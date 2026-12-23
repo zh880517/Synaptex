@@ -162,7 +162,10 @@ export function buildMcpIntegrationView(url: string, root: string) {
 export class Projects {
   private readonly file: string;
   private picking = false;
-  private selection?: { id: unknown; token: string; path: string; expires: number };
+  private selection?: {
+    id: unknown; token: string; path: string; expires: number;
+    manual?: { operation: string; sourceId?: string; digest: string; external: boolean };
+  };
 
   constructor(dir: string, private readonly graph = new ProjectGraph(), private readonly picker: FolderPicker = pickFolder) {
     this.file = path.join(dir, 'projects.json');
@@ -193,6 +196,48 @@ export class Projects {
     return item;
   }
 
+  private selectSource(id: unknown, root: string, dir: string, manual?: {
+    operation: string; sourceId?: string; digest: string;
+  }) {
+    if (isStrictlyInside(dir, root)) invalid('不能把工作区的上级目录设为来源。');
+    const external = !!path.relative(root, dir) && !isStrictlyInside(root, dir);
+    const folder = external ? dir : documentFolder(root, dir);
+    const published = !!lstatSync(path.join(dir, '.synaptex-revision'), { throwIfNoEntry: false });
+    const token = randomUUID();
+    this.selection = { id, path: dir, token, expires: Date.now() + 5 * 60_000,
+      manual: manual && { ...manual, external } };
+    return { path: folder, token, external, published };
+  }
+
+  // 手动输入只准备一次选择，不修改项目或授权。相对路径限工作区内，外部目录必须明确输入绝对路径。
+  prepareFolder(body: Record<string, unknown>) {
+    const { id, operation, sourceId, digest } = body;
+    const root = this.find(id).path;
+    if (typeof body.path !== 'string' || !body.path.trim()) invalid('请输入文档目录。');
+    if (typeof operation !== 'string' || !['folder', 'add', 'replace', 'authorize'].includes(operation)) {
+      invalid('请选择有效的来源操作。');
+    }
+    const raw = body.path.trim().replace(/^"([^"]+)"$/, '$1');
+    if (raw.split(/[\\/]/).includes('..')) invalid('请使用工作区内的相对路径或外部目录的完整绝对路径。');
+    const relative = raw.replace(/[\\/]+$/, '').replace(/^\.[\\/]/, '');
+    const dir = path.isAbsolute(raw) ? rootDirectory(raw) : path.resolve(root, documentFolder(root, relative));
+    let docs;
+    try { docs = knowledge(root); }
+    catch { invalid('无法读取 .synaptex/config.json，请先检查配置。'); }
+    if (typeof digest !== 'string' || docs.digest !== digest) {
+      throw new SettingsError('索引配置已变化，请刷新后重试。', { code: 'ECONFLICT' });
+    }
+    const matches = (folder: string) => !path.relative(path.resolve(root, folder), dir);
+    const previous = docs.sources?.find(s => s.id === sourceId);
+    if ((operation === 'add' && sourceId !== undefined)
+      || (operation === 'folder' && (docs.folder === null || sourceId !== (docs.folder ? 'workspace' : undefined)))
+      || (operation === 'replace' && !previous)) invalid('请选择有效的文档来源。');
+    if (operation === 'authorize' && (!previous?.external || !matches(previous.root))) invalid('所选文件夹与待授权来源不一致。');
+    if ((operation === 'add' || operation === 'replace') && ((docs.folder && matches(docs.folder))
+      || docs.sources?.some(s => s.id !== sourceId && matches(s.root)))) invalid('该目录已添加。');
+    return this.selectSource(id, root, dir, { operation, sourceId: typeof sourceId === 'string' ? sourceId : undefined, digest });
+  }
+
   async chooseFolder(id: unknown, signal: AbortSignal, source = false) {
     const root = id === undefined ? undefined : this.find(id).path;
     if (this.picking) throw new SettingsError('文件夹选择器已打开，请先完成选择。', { code: 'ECONFLICT' });
@@ -200,15 +245,7 @@ export class Projects {
     try {
       const selected = await this.picker(root, signal);
       if (!selected) return { path: null };
-      if (root && source) {
-        const dir = rootDirectory(selected);
-    if (isStrictlyInside(dir, root)) invalid('不能把工作区的上级目录设为来源。');
-        const token = randomUUID();
-        this.selection = { id, path: dir, token, expires: Date.now() + 5 * 60_000 };
-        const external = dir !== root && !isStrictlyInside(root, dir);
-        return { path: external ? dir : documentFolder(root, dir), token, external,
-          published: !!lstatSync(path.join(dir, '.synaptex-revision'), { throwIfNoEntry: false }) };
-      }
+      if (root && source) return this.selectSource(id, root, rootDirectory(selected));
       return { path: root ? documentFolder(root, selected) : rootDirectory(selected) };
     } finally {
       this.picking = false;
@@ -250,7 +287,14 @@ export class Projects {
       if (action === 'source') {
         const chosen = this.selection;
         const valid = chosen && chosen.id === item.id && chosen.token === body.token && chosen.expires > Date.now();
-        if (valid) this.selection = undefined;
+        if (valid) {
+          this.selection = undefined;
+          const scope = chosen.manual;
+          if (scope && (scope.operation !== body.operation || scope.sourceId !== body.sourceId
+            || scope.digest !== body.digest || (scope.external && body.confirmedPath !== chosen.path))) {
+            invalid('目录或操作未确认，请重新选择。');
+          }
+        }
         updateSources(root, body, documents, valid ? chosen.path : undefined);
       }
       if (action === 'folder') setFolder(root, body.folder, body.digest);

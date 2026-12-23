@@ -205,7 +205,14 @@ export async function handleConsoleRequest(
         return true;
       }
       const body = await readJsonObject(req);
-      if (pathname === '/api/projects/pick-folder') {
+      if (pathname === '/api/projects/prepare-folder') {
+        // 仅开放给本机控制台。guardWriteRequest 已校验 Origin 的协议、回环主机和端口。
+        if (!req.headers.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
+          sendApiError(res, 403, 'EFORBIDDEN', '请在本机服务台中选择目录。');
+          return true;
+        }
+        sendJson(res, 200, projects.prepareFolder(body));
+      } else if (pathname === '/api/projects/pick-folder') {
         const controller = new AbortController();
         const close = () => controller.abort();
         res.once('close', close);

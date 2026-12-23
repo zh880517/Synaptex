@@ -497,7 +497,7 @@ async function verifyWorkspaceDocuments({ page, url, sandbox, shot }) {
   assert.equal(await results.locator('li').count(), 0);
 }
 
-async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
+async function verifyProjectOverview({ page, url, sandbox, shot }) {
   await page.setViewportSize({ width: 1240, height: 850 });
   await page.goto(url + '/settings');
   await ready(page);
@@ -582,14 +582,30 @@ async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
   const outside = makeTempDir('published-', sandbox);
   writeFileSync(path.join(outside, 'hello.md'), '# External\n\nPublished');
   writeFileSync(path.join(outside, '.synaptex-revision'), '12345678-1234-4123-8123-123456789abc');
-  const external = { id: 'guides', name: '外部指南', root: outside, sync: 'publish', include: ['**/*.md'], exclude: [] };
-  service.workspaceRuntime.knowledge.grants.update(main, [external], external);
-  writeFileSync(configFile, JSON.stringify({ version: 2, sources: [
-    { id: 'local', name: '本地指南', root: './docs', include: ['**/*.md'] }, external,
-  ] }));
-  await page.click('#project-refresh');
+  // 仅模拟无桌面选择器，手动路径校验、授权和索引走真实服务。
+  await page.route('**/api/projects/pick-folder', route => route.fulfill({
+    status: 503, json: { error: { code: 'EUNAVAILABLE', message: '选择器不可用' } },
+  }), { times: 1 });
+  const initial = readFileSync(configFile, 'utf8');
+  await page.click('#source-add');
+  await page.locator('#project-folder').waitFor();
+  assert.equal(await page.textContent('#project-title'), '添加来源');
+  await page.fill('#project-folder', 'missing-path');
+  await page.click('#project-save');
+  await page.locator('#project-error').filter({ hasText: '不存在' }).waitFor();
+  assert.equal(await page.inputValue('#project-folder'), 'missing-path');
+  await page.click('#project-close');
+  assert.equal(readFileSync(configFile, 'utf8'), initial);
+  await page.click('#source-add');
+  await page.fill('#project-folder', '"' + outside + '"');
+  await shot(page, 'project-manual-source');
+  await page.click('#project-save');
   const sources = page.locator('#document-sources');
-  await sources.getByText('外部指南', { exact: true }).waitFor();
+  await sources.getByText(path.basename(outside), { exact: true }).waitFor();
+  const config = JSON.parse(readFileSync(configFile, 'utf8'));
+  assert.deepEqual(config.sources[0].include, ['docs/**/*.md']);
+  assert.equal(config.sources[1].root, outside);
+  assert.equal(config.sources[1].sync, 'publish');
   await page.click('#docs-more summary');
   await page.click('#docs-sync');
   await page.locator('#project-docs').filter({ hasText: '2 篇文档' }).waitFor();
@@ -606,7 +622,17 @@ async function verifyProjectOverview({ page, url, sandbox, shot, service }) {
   await sources.getByText('撤销授权').click();
   await page.locator('#docs-state').filter({ hasText: '待授权' }).waitFor();
   assert.ok(await page.isDisabled('#docs-sync'));
-  await sources.locator('.project-row').filter({ hasText: '外部指南' }).getByText('移除').click();
+  await sources.getByText('选择目录授权').click();
+  await page.locator('#project-folder').waitFor();
+  assert.equal(await page.inputValue('#project-folder'), outside);
+  await page.click('#project-save');
+  await sources.getByText('撤销授权').waitFor();
+  const externalRow = sources.locator('.project-row').filter({ hasText: path.basename(outside) });
+  await externalRow.getByText('更换文件夹').click();
+  await page.locator('#project-folder').waitFor();
+  assert.equal(await page.inputValue('#project-folder'), outside);
+  await page.click('#project-close');
+  await externalRow.getByText('移除').click();
   await page.locator('#project-docs').filter({ hasText: '1 篇文档' }).waitFor();
   assert.ok(existsSync(path.join(outside, 'hello.md')));
   for (const agent of ['codex', 'claude', 'agents']) {

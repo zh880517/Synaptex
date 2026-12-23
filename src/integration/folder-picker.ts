@@ -7,8 +7,8 @@ import { SettingsError } from '../settings/errors.js';
 // 命令只含固定脚本，目录经环境变量传递。取消时 stdout 为空。
 const script = String.raw`
 $ErrorActionPreference = 'Stop'
+if (![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { exit 2 }
 Add-Type -AssemblyName System.Windows.Forms
-if (![Environment]::UserInteractive) { exit 2 }
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $owner = [Windows.Forms.Form]::new()
 $dialog = [Windows.Forms.FolderBrowserDialog]::new()
@@ -40,9 +40,12 @@ try {
 
 export type FolderPicker = (root?: string, signal?: AbortSignal) => Promise<string | null>;
 
+// Windows 服务在会话 0 中没有可交互的桌面。同一进程不重复启动 PowerShell。
+let noDesktop = process.platform !== 'win32';
+
 export const pickFolder: FolderPicker = async (root, signal) => {
-  if (process.platform !== 'win32') {
-    throw new SettingsError('当前系统没有 Windows 文件夹选择器，请粘贴目录路径。', { code: 'EUNAVAILABLE' });
+  if (noDesktop) {
+    throw new SettingsError('当前服务无法打开系统选择器，请粘贴目录路径。', { code: 'EUNAVAILABLE' });
   }
   const modern = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe');
   const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -52,6 +55,7 @@ export const pickFolder: FolderPicker = async (root, signal) => {
       windowsHide: true, timeout: 300_000, signal, encoding: 'utf8',
       env: { ...process.env, SYNAPTEX_PICK_ROOT: root ?? '' },
     }, (error, output) => {
+      if (error?.code === 2) noDesktop = true;
       if (error) reject(new SettingsError('系统文件夹选择器无法打开或已超时，请重试或粘贴目录路径。', { code: 'EUNAVAILABLE' }));
       else resolve(output || null);
     });

@@ -30,7 +30,7 @@ async function setup(t: TestContext, enabled = true, picker?: FolderPicker) {
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const post = async (action: string, body: object, status = 200) => {
     const result = await fetch(url + '/api/projects/' + action, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-synaptex-request': '1' },
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-synaptex-request': '1', origin: url },
       body: JSON.stringify(body),
     });
     const text = await result.text();
@@ -363,4 +363,73 @@ test('选择带发布标记的外部目录自动使用按批更新，手动同�
   assert.match((await documents.document(root, uri))!.content, /v1/);
   await post('sync', { id });
   assert.match((await documents.document(root, uri))!.content, /v2/);
+});
+
+test('手动选择外部目录需本机确认，凭据绑定操作、项目和路径，取消或无效输入不写配置', async t => {
+  const { root, post, url, data } = await setup(t);
+  const { id } = await post('add', { path: root });
+  const digest = (await post('status', { id })).docs.digest;
+  const external = makeTempDir('external-docs-', data);
+  writeFileSync(path.join(external, 'guide.md'), '# Approved\n\nPublished');
+  writeFileSync(path.join(external, '.synaptex-revision'), '33333333-3333-4333-a333-333333333333');
+  const file = path.join(root, '.synaptex/config.json');
+  const scope = { id, operation: 'folder', digest };
+  const body = { ...scope, path: '"' + external + '"' };
+  for (const headers of [{ 'x-synaptex-request': '1' }, { origin: url }, { origin: 'http://example.org', 'x-synaptex-request': '1' }]) {
+    const denied = await fetch(url + '/api/projects/prepare-folder', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+    assert.equal(denied.status, 403);
+  }
+  for (const value of [data, '../sibling', '.synaptex', 'absent', '', path.parse(root).root]) {
+    await post('prepare-folder', { ...scope, path: value }, 400);
+  }
+  await post('prepare-folder', { ...body, digest: 'expired' }, 409);
+  const pick = () => post('prepare-folder', body);
+  const selected = await pick();
+  assert.equal(selected.path, external);
+  assert.ok(selected.published && selected.external);
+  await post('source', { ...scope, token: selected.token }, 400);
+  await post('source', { ...scope, token: selected.token, confirmedPath: external }, 400);
+  await post('source', { ...scope, token: (await pick()).token, confirmedPath: root }, 400);
+  await post('source', { ...scope, token: (await pick()).token, operation: 'add', confirmedPath: external }, 400);
+  assert.equal(existsSync(file), false);
+  const result = await post('source', { ...scope, token: (await pick()).token, confirmedPath: external });
+  const [source] = result.docs.sources;
+  assert.equal(source.sync, 'publish');
+  assert.equal(result.docs.index.documents, 1);
+  const target = { id, digest: result.docs.digest, sourceId: source.id };
+  await post('source', { ...target, operation: 'revoke' });
+  const restore = { ...target, operation: 'authorize' };
+  await post('prepare-folder', { ...restore, path: root }, 400);
+  const { token } = await post('prepare-folder', { ...restore, path: external });
+  const authorized = await post('source', { ...restore, token, confirmedPath: external });
+  assert.equal(authorized.docs.sources[0].authorized, true);
+});
+
+test('手动添加与更换内部来源支持相对路径，保留原收录排除规则和来源 ID', async t => {
+  const { root, post } = await setup(t);
+  const { id } = await post('add', { path: root });
+  mkdirSync(path.join(root, '.synaptex'));
+  const scope = { include: ['docs/knowledge/**/*.md'], exclude: ['docs/development/**'] };
+  writeFileSync(path.join(root, '.synaptex/config.json'), JSON.stringify({ version: 1, ...scope }));
+  for (const dir of ['docs/knowledge', '更多 文档', '替换']) {
+    mkdirSync(path.join(root, dir), { recursive: true });
+    writeFileSync(path.join(root, dir, 'a.md'), '# Example\n\n' + dir);
+  }
+  const add = { id, operation: 'add', digest: (await post('status', { id })).docs.digest };
+  await post('prepare-folder', { ...add, path: 'docs/knowledge' }, 400);
+  const selection = await post('prepare-folder', { ...add, path: './更多 文档/' });
+  assert.equal(selection.external, false);
+  const added = await post('source', { ...add, token: selection.token });
+  assert.equal(added.docs.index.documents, 2);
+  assert.deepEqual(added.docs.sources[0].include, scope.include);
+  assert.deepEqual(added.docs.sources[0].exclude, scope.exclude);
+  const sourceId = added.docs.sources[1].id;
+  const change = { id, sourceId, operation: 'replace', digest: added.docs.digest };
+  const { token } = await post('prepare-folder', { ...change, path: '替换' });
+  const replaced = await post('source', { ...change, token });
+  assert.equal(replaced.docs.sources[1].root, '替换');
+  assert.equal(replaced.docs.sources[1].id, sourceId);
+  assert.equal(replaced.docs.index.documents, 2);
 });
