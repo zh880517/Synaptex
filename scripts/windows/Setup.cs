@@ -90,16 +90,12 @@ sealed partial class Synaptex {
             }
             if (String.Equals(source,Target,StringComparison.OrdinalIgnoreCase)) throw new IOException("Run the standalone setup package");
             if (!installed && File.Exists(Target)) throw new IOException("Installation path already occupied");
-            var old = Install+".backup-"+DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            bool created=false, moved=false, copied=false;
+            bool created=false, copied=false;
             try {
                 if (installed) {
                     StopInstalled();
-                    Directory.Move(Install,old);
-                    moved=true;
                 }
-                Directory.CreateDirectory(Install);
-                File.Copy(source,Target);
+                File.Copy(source,Target,true);
                 copied=true;
                 if (Release.Hash(Target)!=Release.Hash(source)) throw new IOException("Setup copy mismatch");
                 if (!installed) {
@@ -127,11 +123,10 @@ sealed partial class Synaptex {
                     key.SetValue("DisplayIcon",Target);
                 }
             } catch {
-                if (created || moved) {
+                if (created) {
                     StopInstalled();
                     if (created) Sc("delete Synaptex");
-                    if (copied) Directory.Move(Install,Install+".failed-"+Guid.NewGuid().ToString("N"));
-                    if (moved) { Directory.Move(old,Install); StartChecked(); }
+                    if (copied && File.Exists(Target)) File.Delete(Target);
                 } else if (installed) StartChecked();
                 throw;
             }

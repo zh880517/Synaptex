@@ -44,13 +44,13 @@ pwsh -NoProfile -File scripts/windows/build.ps1 -CodeGraph <codegraph包目录> 
 
 ## 更新现有 Windows 服务
 
-已使用 `Synaptex.exe` 的系统服务可直接运行新安装包。旧宿主 `SynaptexService.exe` 需先通过下方脚本迁移。脚本只适用于安装在 Program Files 的既有 Synaptex 系统服务，要求使用 `NT SERVICE\Synaptex` 账户和受保护的 ProgramData 数据目录。当前用户托盘部署仍走原部署脚本。在管理员 PowerShell 7 中使用核对过的发布文件和对应的 SHA-256。Windows 发布者签名会改变安装包的文件哈希，验证时以签名完成后的文件为准。
+已使用 `Synaptex.exe` 的系统服务可直接运行新安装包。旧宿主 `SynaptexService.exe` 需先通过下方脚本迁移。脚本只适用于安装在 Program Files 的既有 Synaptex 系统服务，要求使用 `NT SERVICE\Synaptex` 账户和受保护的 ProgramData 数据目录。当前用户托盘部署仍走原部署脚本。在管理员 PowerShell 7 中使用核对过的发布文件和对应的 SHA-256。Windows 发布者签名会改变安装包的文件哈希，验证时以签名完成后的文件为准。升级原位替换，不创建安装备份，失败不会自动恢复旧文件。
 
 ```powershell
 pwsh -NoProfile -File scripts/windows/upgrade.ps1 -Exe <EXE绝对路径> -Sha256 <构建输出的哈希>
 ```
 
-升级保留服务身份、启动类型、密钥、项目登记和索引。旧安装目录改名为旁边的时间戳备份，服务启动或本机健康检查失败会尝试恢复。首次启动将 Node、CodeGraph、依赖与应用资源分别按内容摘要解包到服务数据目录下的 `bin`，完整写入后标记可用。升级不会清除旧版运行文件。切换前预留磁盘空间，并单独备份业务数据。
+升级保留服务身份、启动类型、密钥、项目登记和索引。升级原位替换，不创建旧安装或失败现场备份；服务启动或本机健康检查失败只报告错误，不自动恢复旧文件。首次启动将 Node、CodeGraph、依赖与应用资源分别按内容摘要解包到服务数据目录下的 bin，完整写入后标记可用。切换前请预留磁盘空间。
 
 ## 验证命名管道接入
 

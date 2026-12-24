@@ -183,7 +183,7 @@ $out.invalid=Invoke-SynaptexUpdateMain -Package $pkg -InstallDir $app -DataDir $
 $out.before=$script:stops
 $script:inject=$true
 $out.failed=Invoke-SynaptexUpdateMain -Package $pkg -InstallDir $app -DataDir $data
-$out.restored=(Get-SynaptexInstallMarker $app).Version
+$out.current=(Get-SynaptexInstallMarker $app).Version
 $out.bytes=[IO.File]::ReadAllText($file)
 $script:inject=$false
 $out.retry=Invoke-SynaptexUpdateMain -Package $pkg -InstallDir $app -DataDir $data
@@ -196,8 +196,8 @@ $out.purges=$script:purges
 $out | ConvertTo-Json -Compress
 `);
     assert.deepEqual(parseJsonOutput(run), {
-      install: 0, invalid: 1, before: 0, failed: 1, restored: 'fixture-a', bytes: 'original',
-      retry: 0, updated: 'fixture-b', keep: 0, kept: true, reinstall: 0, clean: 0, purges: 1,
+      install: 0, invalid: 1, before: 0, failed: 1, current: 'fixture-b', bytes: 'changed',
+      retry: 1, updated: 'fixture-b', keep: 0, kept: true, reinstall: 0, clean: 0, purges: 1,
     }, run.stdout);
   } finally { cleanupTempDir(base); }
 });
@@ -294,13 +294,13 @@ describe('deploy 工具静态契约', () => {
     for (const needle of ['-Package', '-InstallDir', 'Test-SynaptexRuntimeHealth', 'New-SynaptexShortcut', 'SynaptexMarkerName']) {
       assert.ok(install.includes(needle), `install.ps1 缺 ${needle}`);
     }
-    for (const needle of ['Stop-SynaptexInstalledRuntime', 'Restore-SynaptexDataDir', '备份', '回滚', '.backups', 'Test-SynaptexRuntimeHealth']) {
+    for (const needle of ['Stop-SynaptexInstalledRuntime', '原位替换', '不创建备份', 'Test-SynaptexRuntimeHealth']) {
       assert.ok(update.includes(needle), `update.ps1 缺 ${needle}`);
     }
     for (const needle of ['Test-SynaptexShortcutOwned', 'Remove-SynaptexOwnedInstallDir', 'synaptex-install.json', 'Test-SynaptexRuntimeHealth']) {
       assert.ok(common.includes(needle), `deploy-common.ps1 缺 ${needle}`);
     }
-    for (const needle of ['install.ps1', 'update.ps1', 'uninstall.ps1', 'status.ps1', '-Autostart', '-PurgeData', '备份', '回滚', '健康检查', '首次']) {
+    for (const needle of ['install.ps1', 'update.ps1', 'uninstall.ps1', 'status.ps1', '-Autostart', '-PurgeData', '不创建备份', '健康检查', '首次']) {
       assert.ok(readme.includes(needle), `deploy/README.md 缺 ${needle}`);
     }
     assert.match(rootReadme, /deploy[\\/]install\.ps1/);

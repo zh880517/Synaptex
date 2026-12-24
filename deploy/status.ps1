@@ -79,7 +79,7 @@ function Invoke-SynaptexStatusMain {
         }
         $backupRoot = Join-Path ([System.IO.Path]::GetDirectoryName($target)) ([System.IO.Path]::GetFileName($target) + '.backups')
         if (Test-Path -LiteralPath $backupRoot -PathType Container) {
-            Write-Host ('  更新备份：' + $backupRoot)
+            Write-Host ('  历史更新备份（不会再创建）：' + $backupRoot)
         }
         return 0
     } catch {
