@@ -775,6 +775,22 @@ function Get-SynaptexInstallPaths {
     }
 }
 
+function Start-SynaptexTrayHost {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$InstallDir)
+
+    $paths = Get-SynaptexInstallPaths -InstallDir $InstallDir
+    if (-not (Test-Path -LiteralPath $paths.TrayVbs -PathType Leaf)) {
+        throw ('托盘启动脚本不存在：' + $paths.TrayVbs)
+    }
+    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) {
+        throw ('找不到 wscript.exe：' + $wscript)
+    }
+    return Start-Process -FilePath $wscript -ArgumentList @($paths.TrayVbs) `
+        -WorkingDirectory $paths.PackageRoot -WindowStyle Hidden -PassThru
+}
+
 function Get-SynaptexTrayProcesses {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$InstallDir)

@@ -52,6 +52,10 @@ function Invoke-SynaptexUpdateMain {
     Move-SynaptexStage -StageDir $stageDir -InstallDir $target
     $stageDir = $null
     [void](Test-SynaptexRuntimeHealth -PackageRoot (Join-Path $target 'node_modules\@synaptex\cli') -NodeExe $node.Path -DataDir $dataFull)
+    if ($stopState.WasTrayRunning) {
+        [void](Start-SynaptexTrayHost -InstallDir $target)
+        Write-Host '更新后已重新启动托盘宿主。'
+    }
     Write-Host ('Synaptex 已更新：' + $oldVersion + ' → ' + $stage.Version)
     Write-Host '此次更新没有创建安装或数据备份。'
     return 0
