@@ -57,6 +57,12 @@ export interface HttpIndex {
   counts(): { documents: number; sections: number };
   /** 各 source 计数；存在且实际 source 数 >1 时 /api/index/status 才追加 sources 段。 */
   countsBySource?(): ReadonlyArray<{ sourceId: string; documents: number; sections: number }>;
+  /** 只读知识库浏览所需的文档清单与正文。 */
+  listDocumentUris?(sourceId?: string): string[];
+  getDocument?(uri: string, sourceId?: string): {
+    origin: string | null; contentHash: string; content: string; modTime: string | null;
+    size: number; sourceId: string; project: string;
+  } | null;
   logRetrieval(
     query: string,
     resultsJson: string,
@@ -65,7 +71,7 @@ export interface HttpIndex {
     context?: SearchContext,
   ): number;
   logFeedback(queryId: number | null, usedIds: readonly string[], negative: boolean): void;
-  getSections(uri: string): KbSection[] | null;
+  getSections(uri: string, sourceId?: string, origin?: string): KbSection[] | null;
   /** 只读统计（可选）：旧实现/测试假 index 可不提供，/api/stats 退化为零值。 */
   retrievalStats?(options?: { sinceMs?: number }): RetrievalStats;
   /** 只读反馈计数（可选）；语义同 retrievalStats 的 sinceMs 窗口。 */

@@ -15,6 +15,8 @@ export { createIndexHandle, indexPath, openIndex } from './index-store.js';
 export type { IndexStoreHandle } from './index-store.js';
 export { LOCK_FILE_NAME, acquireInstanceLock, isProcessAlive } from './instance-lock.js';
 export type { InstanceLock, InstanceLockEndpoint, InstanceLockOptions } from './instance-lock.js';
+export { HISTORY_RETENTION_MS, createHistoryStore } from './history.js';
+export type { HistoryItem, HistoryKind, HistoryRecordInput, HistoryStore } from './history.js';
 export { startService } from './service.js';
 export type {
   AssembleInput,

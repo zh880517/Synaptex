@@ -110,12 +110,11 @@ describe('web 控制台页面与静态资源（T5）', () => {
     return { status: res.status, text, contentType: res.headers.get('content-type') ?? '' };
   }
 
-  it('A1 GET / 返回检索页（text/html + 导航）', async () => {
-    const page = await getPage('/');
-    assert.equal(page.status, 200);
-    assert.match(page.contentType, /^text\/html/);
-    assert.match(page.text, /class="syn-nav"/);
-    assert.equal(navLinks(page.text).length, 3);
+  it('A1 GET / 重定向到服务台概览', async () => {
+    const res = await rawRequest(service.port, '/');
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.location, '/settings#overview');
+    assert.equal(res.headers['x-content-type-options'], 'nosniff');
   });
 
   it('A2 GET /settings 返回服务台壳（新导航，不再有旧顶部导航）', async () => {
@@ -147,17 +146,17 @@ describe('web 控制台页面与静态资源（T5）', () => {
     assert.equal(post.headers.allow, 'GET');
   });
 
-  it('A4 GET / 仍是原检索页（id="query" 与 /api/search 不回归）', async () => {
-    const page = await getPage('/');
+  it('A4 GET /settings#overview 提供概览壳', async () => {
+    const page = await getPage('/settings');
     assert.match(page.text, /Synaptex/);
-    assert.match(page.text, /id="query"/);
-    assert.match(page.text, /\/api\/search/);
+    assert.match(page.text, /id="overview"/);
+    assert.match(page.text, /id="knowledge"/);
   });
 
-  it('A5 / 的 aria-current 恰好一个且指向检索页', async () => {
-    const page = await getPage('/');
-    assert.equal(countOf(page.text, 'aria-current="page"'), 1);
-    assert.equal(currentLink(page.text), '/');
+  it('A5 /settings 的概览入口是当前入口', async () => {
+    const page = await getPage('/settings');
+    assert.equal(countOf(page.text, 'aria-current="true"'), 1);
+    assert.match(page.text, /data-app-view="overview"[^>]*aria-current="true"/);
   });
 
   it('A6 /settings 的新服务导航只标记概览为当前（旧 aria-current=page 清零）', async () => {
@@ -172,7 +171,7 @@ describe('web 控制台页面与静态资源（T5）', () => {
     const html = readWeb('settings.html');
     assert.match(html, /id="sessions"[^>]*data-app-view-panel="sessions"/);
     assert.equal(html.includes('href="/sessions"'), false, '服务台不应再链接旧会话页');
-    assert.match(html, /本版本仅占位：不读取 DSH \/ OpenViking 的会话历史/);
+    assert.match(html, /只读显示最近 30 天的 DSH 会话和 AI 查询记录/);
   });
 
   it('A8 GET /console.css 返回 text/css 且含 .syn-nav', async () => {
@@ -365,14 +364,14 @@ describe('web 控制台页面与静态资源（T5）', () => {
     assert.equal(res.body, '');
   });
 
-  it('A25 /settings 带 CSP 与 nosniff，/ 不带 CSP', async () => {
+  it('A25 /settings 带 CSP 与 nosniff，根重定向不带 CSP', async () => {
     const settings = await fetch(`${baseUrl}/settings`);
     assert.match(settings.headers.get('content-security-policy') ?? '', /default-src 'self'/);
     assert.equal(settings.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(settings.headers.get('cache-control'), 'no-store');
-    const index = await fetch(`${baseUrl}/`);
-    assert.equal(index.headers.get('content-security-policy'), null);
-    assert.equal(index.headers.get('x-content-type-options'), 'nosniff');
+    const index = await rawRequest(service.port, '/');
+    assert.equal(index.headers['content-security-policy'], undefined);
+    assert.equal(index.headers['x-content-type-options'], 'nosniff');
   });
 
   it('A26 index.html 不含危险 DOM API', () => {
@@ -416,22 +415,22 @@ describe('web 控制台页面与静态资源（T5）', () => {
     }
   });
 
-  it('A33 旧顶部导航只剩检索页；会话入口指向服务台新视图', () => {
-    const index = readWeb('index.html');
-    const expected = ['/', '/settings', '/settings#sessions'].sort();
-    assert.deepEqual(navLinks(index).sort(), expected);
+  it('A33 服务台入口包含知识库与会话只读视图', () => {
     const settings = readWeb('settings.html');
     assert.equal(navLinks(settings).length, 0, '服务台不再复制旧顶部导航');
     assert.match(settings, /class="syn-app-nav"/);
+    assert.match(settings, /data-app-view="knowledge"/);
+    assert.match(settings, /data-app-view="sessions"/);
     assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'web', 'sessions.html')), false);
   });
 
-  it('A34 会话视图不取数：settings.html 无 fetch / XMLHttpRequest 且保留占位说明', () => {
+  it('A34 会话视图包含 DSH 与 AI 历史标签', () => {
     const html = readWeb('settings.html');
     assert.equal(/fetch\(/.test(html), false);
     assert.equal(/XMLHttpRequest/.test(html), false);
-    assert.match(html, /本版本仅占位/);
-    assert.match(html, /supported:false/);
+    assert.match(html, /id="session-tab-dsh"/);
+    assert.match(html, /id="session-tab-ai"/);
+    assert.match(readWeb('sessions.js'), /\/api\/sessions/);
   });
 
   it('A35 console.css 不含裸 body 规则（只允许 body[data-page=...] 前缀）', () => {

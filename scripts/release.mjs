@@ -86,7 +86,7 @@ const REQUIRED_PACK_INCLUDES = Object.freeze([
   ...[
     'index.html', 'settings.html', 'console.css', 'mark.svg', 'icons.svg', 'theme.js',
     'console.js', 'api.js', 'config.js', 'ui.js', 'state.js', 'shell.js', 'search.js', 'status.js',
-    'integration.js', 'projects.js', 'folders.js', 'llm.js', 'embedding.js', 'sources.js', 'rebuild.js', 'logs.js', 'workspaces.js', 'memory.js', 'updates.js',
+    'integration.js', 'projects.js', 'folders.js', 'llm.js', 'embedding.js', 'sources.js', 'rebuild.js', 'logs.js', 'workspaces.js', 'memory.js', 'updates.js', 'knowledge.js', 'sessions.js',
   ].map(file => ({ label: 'web/' + file, match: p => p === 'web/' + file })),
   { label: 'tray-host/synaptex.ico', match: (p) => p === 'tray-host/synaptex.ico' },
   { label: 'tray-host/synaptex-tray.vbs', match: (p) => p === 'tray-host/synaptex-tray.vbs' },

@@ -10,6 +10,7 @@ let returnTo;
 let resultSummary = '';
 
 function selectProjectSearch(projects, active) {
+  if (!byId('service-search-workspace')) return;
   registered = projects;
   setChoices(recent, active?.path || '');
   resetSearch();
@@ -52,6 +53,7 @@ async function refreshSearchWorkspaces() {
 }
 
 function showScope() {
+  if (!byId('service-search-workspace')) return;
   const value = byId('service-search-workspace').value;
   byId('service-search-global').hidden = value !== '';
 }
@@ -178,6 +180,7 @@ async function onServiceSearch(event) {
 }
 
 function bindSearch() {
+  if (!byId('service-search-form')) return;
   byId('service-search-form').addEventListener('submit', onServiceSearch);
   byId('service-search-workspace').addEventListener('change', () => {
     resetSearch();

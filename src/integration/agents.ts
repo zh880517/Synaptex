@@ -16,20 +16,39 @@ const name = z.string().trim().max(80).refine(value => !/[\u0000-\u001f]/.test(v
 const project = z.object({
   id: z.string().uuid(),
   path: z.string().refine(root => !validateMarkdownRoot(root) && path.resolve(root) === root),
+  /** 当前目录；`path` 保留为向后兼容的别名。 */
+  currentPath: z.string().refine(root => !validateMarkdownRoot(root) && path.resolve(root) === root).optional(),
+  /** 目录重命名前登记的旧绝对路径。 */
+  aliases: z.array(z.string().refine(root => !validateMarkdownRoot(root) && path.resolve(root) === root)).default([]),
   name,
 }).strict();
 const registry = z.object({ version: z.literal(1), projects: z.array(project) }).strict();
 type Project = z.infer<typeof project>;
 
+function normalizeProject(value: unknown): Project {
+  const parsed = project.parse(value);
+  const currentPath = parsed.currentPath ?? parsed.path;
+  return { ...parsed, path: currentPath, currentPath, aliases: [...new Set(parsed.aliases)] };
+}
+
+function parseProjects(value: unknown): Project[] {
+  const parsed = registry.parse(value).projects.map(normalizeProject);
+  const paths = parsed.flatMap(item => [item.path, ...item.aliases]).map(value => workspacePathKey(value));
+  if (new Set(parsed.map(p => p.id)).size !== parsed.length || new Set(paths).size !== paths.length) throw new Error();
+  return parsed;
+}
+
 /** 服务账户的私有数据目录可能不可读，系统服务模式由 /api/projects 提供同一份列表。 */
 export function projectForDirectory(items: unknown, cwd: string): Project | undefined {
   const dir = realpathSync.native(cwd);
   if (path.relative(cwd, dir) || !lstatSync(dir).isDirectory()) return undefined;
-  const item = registry.shape.projects.parse(items)
-    .filter(p => !path.relative(p.path, dir) || isStrictlyInside(p.path, dir))
+  const item = parseProjects({ version: 1, projects: items })
+    .filter(p => [p.path, ...p.aliases].some(candidate => !path.relative(candidate, dir) || isStrictlyInside(candidate, dir)))
     .sort((a, b) => b.path.length - a.path.length)[0];
   if (item) rootDirectory(item.path);
-  return item;
+  if (!item) return undefined;
+  const alias = item.aliases.find(candidate => !path.relative(candidate, dir) || isStrictlyInside(candidate, dir));
+  return alias === undefined ? item : { ...item, redirectedFrom: alias } as Project;
 }
 
 function invalid(message: string): never {
@@ -41,7 +60,7 @@ function rootDirectory(input: unknown): string {
   const unsafe = validateMarkdownRoot(input.trim());
   if (unsafe) invalid(unsafe);
   const result = validateWorkspaceInput(input);
-  if (!result.ok) invalid(result.message);
+  if (!result.ok) invalid('message' in result ? result.message : '工作区路径无效。');
   const root = realpathSync.native(result.path);
   if (path.relative(root, result.path) || lstatSync(result.path).isSymbolicLink()) invalid('请选择真实目录，不能经过符号链接。');
   return root;
@@ -51,6 +70,14 @@ function displayName(value: unknown, root: string) {
   const parsed = name.safeParse(value ?? '');
   if (!parsed.success) invalid('工作区名称最多 80 个字符，不能包含控制字符。');
   return parsed.data || path.basename(root).slice(0, 80);
+}
+
+function configurationDigest(root: string): string {
+  try {
+    return digestOf(JSON.stringify(readKnowledgeConfig(root) ?? null));
+  } catch {
+    invalid('目标工作区的 .synaptex/config.json 无法读取，请先修复配置。');
+  }
 }
 
 function knowledge(root: string, documents?: WorkspaceKnowledge) {
@@ -163,7 +190,8 @@ export function buildMcpIntegrationView(url: string, root: string, dir: string) 
   const connection = mcpConnection(url, dir);
   return {
     server: { name: 'synaptex', transport: 'stdio', ...connection,
-      ...(connection.stdio.args[0] === 'mcp' && { url: '' }), tools: ['synaptex_answer'] },
+      ...(connection.stdio.args[0] === 'mcp' && { url: '' }),
+      tools: ['synaptex_answer', 'synaptex_project_configure'] },
     manual: { prompt: '只在当前项目配置 synaptex（stdio），使用 ' + JSON.stringify(connection.stdio)
       + '。保留其他服务器，不修改用户级配置。从项目目录启动，自动识别 workspace。优先复用已有上下文，用户要求查库或缺少项目知识时再用 synaptex_answer 提问。'
       + '传入 query，可选用 source 指定工作区文档来源 ID，由 DSH 返回答案。' },
@@ -179,6 +207,7 @@ export class Projects {
     id: unknown; token: string; path: string; expires: number;
     manual?: { operation: string; sourceId?: string; digest: string; external: boolean };
   };
+  private redirectSelection?: { id: string; path: string; token: string; digest: string; configDigest: string; expires: number };
 
   constructor(dir: string, private readonly graph = new ProjectGraph(), private readonly picker: FolderPicker = pickFolder) {
     this.file = path.join(dir, 'projects.json');
@@ -189,23 +218,28 @@ export class Projects {
     if (!stat) return [];
     try {
       if (!stat.isFile() || stat.nlink !== 1) throw new Error();
-      const { projects } = registry.parse(JSON.parse(readFileSync(this.file, 'utf8')));
-      if (new Set(projects.map(p => p.id)).size !== projects.length
-        || new Set(projects.map(p => workspacePathKey(p.path))).size !== projects.length) throw new Error();
-      return projects;
+      return parseProjects(JSON.parse(readFileSync(this.file, 'utf8')));
     } catch {
       throw new SettingsError('工作区列表无法读取，请检查 projects.json。', { code: 'EUNAVAILABLE' });
     }
   }
 
   private save(projects: Project[]) {
-    writeConfigAtomic(this.file, serializeConfig({ version: 1, projects }));
+    writeConfigAtomic(this.file, serializeConfig({ version: 1, projects: projects.map(item => ({
+      ...item, currentPath: item.path, aliases: item.aliases ?? [],
+    })) }));
   }
 
   find(id: unknown): Project {
     const item = this.list().find(entry => entry.id === id);
     if (!item) invalid('工作区未注册，请刷新工作区列表。');
     rootDirectory(item.path);
+    return item;
+  }
+
+  private findRegistered(id: unknown): Project {
+    const item = this.list().find(entry => entry.id === id);
+    if (!item) invalid('工作区未注册，请刷新工作区列表。');
     return item;
   }
 
@@ -270,7 +304,7 @@ export class Projects {
       const root = rootDirectory(body.path);
       const projects = this.list();
       if (projects.some(p => workspacePathKey(p.path) === workspacePathKey(root))) invalid('该目录已添加，请从列表切换。');
-      const item = { id: randomUUID(), path: root, name: displayName(body.name, root) };
+      const item = { id: randomUUID(), path: root, currentPath: root, aliases: [], name: displayName(body.name, root) };
       this.save([...projects, item]);
       return item;
     }
@@ -285,6 +319,62 @@ export class Projects {
       }
       this.save(action === 'remove' ? projects.filter(p => p !== item) : projects);
       return item;
+    }
+    if (action === 'redirect-preview') {
+      const item = this.findRegistered(body.id);
+      const next = rootDirectory(body.path);
+      if (workspacePathKey(next) === workspacePathKey(item.path)) invalid('新目录与当前目录相同。');
+      const projects = this.list();
+      if (projects.some(p => p.id !== item.id && [p.path, ...p.aliases].some(value => workspacePathKey(value) === workspacePathKey(next)))) {
+        invalid('新目录已被其他工作区占用。');
+      }
+      const token = randomUUID();
+      // 摘要覆盖整个注册表，任何并发增删改都会要求重新预览。
+      const digest = digestOf(JSON.stringify(projects));
+      const configDigest = configurationDigest(next);
+      this.redirectSelection = { id: item.id, path: next, token, digest, configDigest, expires: Date.now() + 5 * 60_000 };
+      return { id: item.id, previousPath: item.path, path: next, aliases: item.aliases, token, digest, configDigest, expires: this.redirectSelection.expires };
+    }
+    if (action === 'redirect-confirm') {
+      const item = this.findRegistered(body.id);
+      const pending = this.redirectSelection;
+      if (!pending || pending.id !== item.id || pending.token !== body.token || pending.expires <= Date.now()) {
+        invalid('目录重定向未确认或已过期，请重新预览。');
+      }
+      const projects = this.list();
+      const configDigest = configurationDigest(pending.path);
+      if (pending.path !== rootDirectory(body.path) || pending.digest !== body.digest
+        || pending.configDigest !== body.configDigest || pending.configDigest !== configDigest
+        || pending.digest !== digestOf(JSON.stringify(projects))) {
+        throw new SettingsError('目录或注册表已变化，请重新预览。', { code: 'ECONFLICT' });
+      }
+      return { ok: true, id: item.id, previousPath: item.path, path: pending.path, token: pending.token };
+    }
+    if (action === 'redirect') {
+      const item = this.findRegistered(body.id);
+      const pending = this.redirectSelection;
+      if (!pending || pending.id !== item.id || pending.token !== body.token || pending.expires <= Date.now()) {
+        invalid('目录重定向未确认或已过期，请重新预览。');
+      }
+      const target = rootDirectory(body.path);
+      const projects = this.list();
+      const digest = digestOf(JSON.stringify(projects));
+      const configDigest = configurationDigest(target);
+      if (pending.path !== target || pending.digest !== body.digest || digest !== pending.digest
+        || pending.configDigest !== body.configDigest || pending.configDigest !== configDigest) {
+        throw new SettingsError('目录或注册表已变化，请重新预览。', { code: 'ECONFLICT' });
+      }
+      if (projects.some(p => p.id !== item.id && [p.path, ...p.aliases].some(value => workspacePathKey(value) === workspacePathKey(target)))) {
+        invalid('新目录已被其他工作区占用。');
+      }
+      const old = item.path;
+      item.path = target;
+      item.currentPath = target;
+      item.aliases = [...new Set([...(item.aliases ?? []), old])];
+      documents?.grants.redirect(old, target);
+      this.save(projects);
+      this.redirectSelection = undefined;
+      return { ...item, redirectedFrom: old, redirect: { previousPath: old, path: target } };
     }
     const item = this.find(body.id);
     const root = item.path;

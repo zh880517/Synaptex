@@ -46,4 +46,11 @@ export class SourceGrants {
       && (item === selected || granted.includes(this.key(root, item)))).map(item => this.key(root, item));
     if (granted.length || next.length) writeConfigAtomic(this.file(root), serializeConfig(next));
   }
+
+  /** 目录重定向时复制授权摘要到新根路径，保留旧文件作为历史别名的恢复边界。 */
+  redirect(previousRoot: string, nextRoot: string): void {
+    if (!this.dataDir || workspacePathKey(previousRoot) === workspacePathKey(nextRoot)) return;
+    const granted = this.read(previousRoot);
+    if (granted.length) writeConfigAtomic(this.file(nextRoot), serializeConfig(granted));
+  }
 }

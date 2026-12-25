@@ -276,6 +276,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 const TOOL_NAMES = ['synaptex_answer'];
+const PROJECT_TOOL_NAMES = ['synaptex_answer', 'synaptex_project_configure'];
 
 // ---------------------------------------------------------------------------
 // 第一层：进程内 `createHttpServer`（假依赖）+ 真实 SDK 客户端
@@ -1174,7 +1175,7 @@ describe('项目 MCP 独立验收：真实 startService 服务级', () => {
       // 工具面切换后 expand 不再暴露；MCP 仍可用 synaptex_answer（无 answer 后端时回退 KB 命中 JSON）。
       await withClient(await registerProjectMcp(started.url, started.dir), async (client) => {
         const { tools } = await client.listTools();
-        assert.deepEqual(tools.map((tool) => tool.name), TOOL_NAMES);
+        assert.deepEqual(tools.map((tool) => tool.name), PROJECT_TOOL_NAMES);
         const fallback = await client.callTool({
           name: 'synaptex_answer',
           arguments: { query: '真实索引' },
@@ -1323,7 +1324,7 @@ describe('项目 MCP 独立验收：真实 startService 服务级', () => {
 
       const home = await fetch(`${started.url}/`);
       assert.equal(home.status, 200);
-      assert.match(await home.text(), /id="query"/);
+      assert.match(await home.text(), /id="overview"/);
 
       const status = await getJson(started.url, '/api/index/status');
       assert.equal(status.status, 200);

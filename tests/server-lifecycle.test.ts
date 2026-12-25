@@ -138,16 +138,13 @@ describe('startService 生命周期', () => {
     }
   });
 
-  it('GET / 返回本地检索页 HTML（静态页路径深度正确）', async () => {
+  it('GET / 重定向到服务台概览', async () => {
     const started = await startForTest();
     try {
       const res = await fetch(`${started.service.url}/`);
-      assert.equal(res.status, 200);
-      assert.match(res.headers.get('content-type') ?? '', /^text\/html/);
+      assert.equal(res.status, 200); // fetch follows the 302
       const html = await res.text();
-      assert.match(html, /Synaptex/);
-      assert.match(html, /id="query"/);
-      assert.match(html, /\/api\/search/);
+      assert.match(html, /id="overview"/);
     } finally {
       await closeAndClean(started);
     }

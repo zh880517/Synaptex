@@ -119,14 +119,10 @@ describe('createHttpServer', () => {
     });
   });
 
-  it('GET / 返回本地检索页面', async () => {
-    const res = await fetch(`${baseUrl}/`);
-    assert.equal(res.status, 200);
-    assert.match(res.headers.get('content-type') ?? '', /^text\/html/);
-    const html = await res.text();
-    assert.match(html, /Synaptex/);
-    assert.match(html, /id="query"/);
-    assert.match(html, /\/api\/search/);
+  it('GET / 重定向到服务台概览', async () => {
+    const res = await fetch(`${baseUrl}/`, { redirect: 'manual' });
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('location'), '/settings#overview');
   });
 
   it('POST /api/search 返回检索结果', async () => {

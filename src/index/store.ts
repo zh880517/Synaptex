@@ -636,6 +636,21 @@ export class IndexStore implements SectionStore {
     return Number(info.lastInsertRowid);
   }
 
+  /** 读取最近检索日志供历史库迁移，调用方负责按保留期写入独立历史表。 */
+  recentRetrievalLogs(sinceMs: number): Array<{
+    id: number; query: string; resultsJson: string; latencyMs: number; degraded: boolean; createdAt: number;
+  }> {
+    const rows = this.db.prepare(
+      'SELECT id, query, results_json, latency_ms, degraded, created_at FROM retrieval_log WHERE created_at >= ? ORDER BY id',
+    ).all(sinceMs) as Array<{
+      id: number; query: string; results_json: string; latency_ms: number; degraded: number; created_at: number;
+    }>;
+    return rows.map(row => ({
+      id: Number(row.id), query: String(row.query), resultsJson: String(row.results_json),
+      latencyMs: Number(row.latency_ms), degraded: Number(row.degraded) !== 0, createdAt: Number(row.created_at),
+    }));
+  }
+
   logFeedback(queryId: number | null, usedIds: readonly string[], negative: boolean): void {
     this.db.prepare(
       'INSERT INTO feedback(query_id, used_json, negative, created_at) VALUES(?, ?, ?, ?)',

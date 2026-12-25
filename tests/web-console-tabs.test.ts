@@ -2,7 +2,7 @@
  * 管理页应用壳与设置弹框（静态锁 + 纯函数真跑）。
  *
  * 口径：
- * - 主区左侧是服务入口（概览 / 检索 / 会话），可收起；
+ * - 主区左侧是服务入口（概览 / 知识库 / 会话），可收起；
  * - 服务状态与设置由顶部栏两个按钮分别打开独立的 `<dialog>`；
  * - 设置弹框有 6 个设置分区，服务状态独立。
  * 断言直接读 `web/` 源文件，不启动服务、不写临时目录。
@@ -16,7 +16,7 @@ import { WORKSPACE_ROOT } from './helpers/tmp.js';
 import { readWeb } from './helpers/web.js';
 
 const TABS = ['llm', 'embedding', 'retrieval', 'logs', 'backups', 'updates'] as const;
-const APP_VIEWS = ['overview', 'search', 'sessions'] as const;
+const APP_VIEWS = ['overview', 'knowledge', 'sessions'] as const;
 
 /** 从 console.js 抽出单个函数源码（与 rebuild-monitor-page 的纯函数抽取同款）。 */
 function extractFunctionSource(js: string, name: string): string {
@@ -54,10 +54,10 @@ describe('管理页应用壳与设置弹框', () => {
     const nav = /<nav class="syn-app-nav"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? '';
     assert.equal((nav.match(/class="syn-app-nav-item"/g) ?? []).length, 3, '左侧应有 3 个服务入口');
     assert.match(nav, /data-app-view="overview"[^>]*aria-current="true"/);
-    assert.match(nav, /data-app-view="search"/);
+    assert.match(nav, /data-app-view="knowledge"/);
     assert.match(nav, /data-app-view="sessions"/);
     assert.doesNotMatch(nav, /data-app-view="mcp"/, 'MCP 已收进项目概览，不再是服务入口');
-    assert.match(nav, /aria-label="检索"[^>]*title="检索"/);
+    assert.match(nav, /aria-label="知识库"[^>]*title="知识库"/);
     assert.match(nav, /aria-label="会话"[^>]*title="会话"/);
   });
 
@@ -74,7 +74,8 @@ describe('管理页应用壳与设置弹框', () => {
     assert.deepEqual(panels.map((match) => match[1]), [...TABS], '设置 panel 数量/顺序不变');
     for (const match of panels) assert.equal(match[2], match[1], 'data-tabpanel 必须与 section id 一致');
 
-    const selected = [...html.matchAll(/<button[^>]*aria-selected="true"[^>]*>/g)];
+    const settingsDialog = /<dialog id="settings-dialog"[\s\S]*?<\/dialog>/.exec(html)?.[0] ?? '';
+    const selected = [...settingsDialog.matchAll(/<button[^>]*aria-selected="true"[^>]*>/g)];
     assert.equal(selected.length, 1);
     assert.match(selected[0]?.[0] ?? '', /id="tab-llm"/);
     const status = /<dialog id="status-dialog"[\s\S]*?<\/dialog>/.exec(html)?.[0] ?? '';
@@ -106,7 +107,7 @@ describe('管理页应用壳与设置弹框', () => {
     for (const name of ['openSettingsDialog', 'closeSettingsDialog', 'bindSettingsDialog', 'syncModalOpenClass', 'showAppView', 'syncAppViewFromLocation', 'bindAppShell', 'bindTopbar', 'renderAppDetails', 'goAppView', 'openCommand', 'closeCommand', 'toggleCommand', 'renderCommandList', 'setCommandActive', 'runCommand', 'renderServiceSearch', 'onServiceSearch', 'loadIntegration', 'renderIntegration', 'openAgentDialog', 'bindIntegration']) {
       assert.match(js, new RegExp(`function ${name}\\(`), `console.js 缺少 ${name}`);
     }
-    assert.match(js, /var APP_VIEWS = \['overview', 'search', 'sessions'\];/);
+    assert.match(js, /var APP_VIEWS = \['overview', 'knowledge', 'sessions'\];/);
     assert.match(js, /var COMMANDS = \[/);
     assert.match(js, /dialog\.showModal\(\)/);
     assert.match(js, /document\.body\.classList\.add\('syn-modal-open'\)/);
@@ -171,14 +172,15 @@ describe('管理页应用壳与设置弹框', () => {
     for (const name of APP_VIEWS) {
       assert.match(html, new RegExp(`id="${name}" class="syn-view"[^>]*data-app-view-panel="${name}"`));
     }
-    for (const name of ['search', 'sessions']) {
+    for (const name of ['knowledge', 'sessions']) {
       assert.match(html, new RegExp(`id="${name}"[^>]*\\bhidden\\b`), `${name} 视图默认隐藏`);
     }
     assert.doesNotMatch(html, /id="overview"[^>]*\bhidden\b/, '概览默认可见');
-    assert.match(html, /id="service-search-form"/);
-    assert.match(html, /id="service-search-query"/);
-    assert.match(html, /id="service-search-results"/);
-    assert.match(html, /id="service-search-status"/);
+    assert.match(html, /id="knowledge-source"/);
+    assert.match(html, /id="knowledge-documents"/);
+    assert.match(html, /id="knowledge-document"/);
+    assert.match(html, /id="session-tab-dsh"/);
+    assert.match(html, /id="session-tab-ai"/);
     assert.match(html, /id="mcp-endpoint"/);
     assert.match(html, /id="mcp-snippet"/);
     assert.match(html, /id="integration-manual-prompt"/);
@@ -201,7 +203,7 @@ describe('管理页应用壳与设置弹框', () => {
     assert.equal(html.includes('class="syn-nav"'), false, '服务台不应再带旧顶部导航');
     assert.equal(html.includes('href="/sessions"'), false, '不应再链接旧会话页');
     assert.equal(html.includes('打开会话占位页'), false, '会话视图不应再有跳旧页的按钮');
-    assert.match(html, /本版本仅占位：不读取 DSH \/ OpenViking 的会话历史/);
+    assert.match(html, /只读显示最近 30 天的 DSH 会话和 AI 查询记录/);
 
     const css = readWeb('console.css');
     assert.equal(css.includes('body[data-page="sessions"]'), false, '旧会话页样式应已清理');
@@ -211,7 +213,7 @@ describe('管理页应用壳与设置弹框', () => {
   it('T9 项目接入、来源、映射和索引在概览中各有唯一的展开入口', () => {
     const html = readWeb('settings.html');
     assert.equal(html.includes('class="syn-app-head"'), false);
-    const overview = html.slice(html.indexOf('id="overview"'), html.indexOf('id="search"'));
+    const overview = html.slice(html.indexOf('id="overview"'), html.indexOf('id="knowledge"'));
     const dialog = /<dialog id="settings-dialog"[\s\S]*?<\/dialog>/.exec(html)?.[0] ?? '';
     for (const id of ['sources', 'workspaces', 'index', 'mcp']) {
       assert.match(overview, new RegExp('id="open-' + id + '".*aria-controls="' + id + '".*aria-expanded="false"'));

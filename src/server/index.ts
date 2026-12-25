@@ -5,6 +5,7 @@
  */
 export { createHttpServer } from './http.js';
 export type { HttpConsoleDeps } from './console-types.js';
+export type { HistoryItem, HistoryKind, HistoryRecordInput, HistoryStore } from '../service/history.js';
 export type { SettingsOverview } from './overview.js';
 export type {
   HttpAnswerLogEntry,
@@ -13,3 +14,4 @@ export type {
   HttpSearchLogEntry,
   HttpServerOptions,
 } from './types.js';
+

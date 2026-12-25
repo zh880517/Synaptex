@@ -446,6 +446,16 @@ body[data-page="settings"] .syn-view-head h2 {
   display: none;
 }
 
+.knowledge-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+.knowledge-toolbar select { min-width: 220px; }
+.knowledge-layout { display: grid; grid-template-columns: minmax(240px, .8fr) minmax(0, 1.5fr); gap: 20px; }
+.syn-list { list-style: none; padding: 0; margin: 0; }
+.syn-list-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.syn-list-item .syn-hint { margin: 4px 0 0; }
+.syn-document-link { border: 0; background: none; color: var(--accent); padding: 0; cursor: pointer; text-align: left; font: inherit; }
+.syn-document-link:hover { text-decoration: underline; }
+@media (max-width: 860px) { .knowledge-layout { grid-template-columns: 1fr; } }
+
 .syn-search-form {
   display: flex;
   flex-wrap: wrap;

@@ -870,8 +870,8 @@ describe('P4 独立测试：既有接口零回归', () => {
       ]);
       assert.equal(status.state, 'failed', '重建失败必须如实进状态机（ok:false → failed）');
       const sessions = json(await get(ctx.url, '/api/sessions'));
-      assert.deepEqual(Object.keys(sessions).sort(), ['items', 'reason', 'supported']);
-      assert.equal(sessions.supported, false);
+      assert.deepEqual(Object.keys(sessions).sort(), ['ai', 'dsh', 'items', 'supported']);
+      assert.equal(sessions.supported, true);
       // 新增路由不抢既有路径。
       assert.equal((await get(ctx.url, '/api/logs')).status, 200);
       assert.equal((await get(ctx.url, '/api/settings/llm')).status, 200);

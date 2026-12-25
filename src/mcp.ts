@@ -14,7 +14,9 @@ import type {
   WorkspaceAnswerRunner,
 } from './types.js';
 import { WorkspaceInputError, validateWorkspaceInput, workspacePathKey } from './workspace/store.js';
+import { configureProject, type ProjectConfigureRequest } from './workspace/project-configure.js';
 import { packageVersion } from './package-version.js';
+import type { HistoryStore } from './service/history.js';
 
 export interface McpServerOptions {
   boundWorkspace?: string;
@@ -24,6 +26,7 @@ export interface McpServerOptions {
   answer?: AnswerRunner;
   /** workspace 分支 runner（AnswerService 或独立无 DSH 回退实例）。 */
   workspaceAnswer?: WorkspaceAnswerRunner;
+  history?: HistoryStore;
 }
 
 interface FallbackShape {
@@ -128,6 +131,16 @@ const projectInput = z.strictObject({
   workspace: z.string().optional().describe('兼容旧请求，只接受当前项目根目录'),
 });
 
+const projectConfigureInput = z.strictObject({
+  operation: z.enum(['state', 'status', 'read', 'plan', 'apply', 'confirm']).optional(),
+  action: z.enum(['state', 'status', 'read', 'plan', 'apply', 'confirm']).optional(),
+  config: z.unknown().optional(),
+  expectedDigest: z.string().regex(/^[a-f0-9]{16}$/).optional(),
+  confirmation: z.string().min(10).max(128).optional(),
+}).refine(input => input.operation === undefined || input.action === undefined || input.operation === input.action, {
+  message: 'operation 与 action 不一致',
+});
+
 type Conversation = WorkspaceAnswerInput['conversation'];
 
 /** 只转发宿主的聊天标识。请求号、连接、项目路径都不能代替聊天。 */
@@ -141,6 +154,7 @@ function conversation(meta?: Record<string, unknown>): Conversation {
 /** 本地代理与绑定项目的 HTTP 接口共用工具描述和严格参数校验。 */
 export function createProjectMcpServer(
   answer: (input: z.infer<typeof projectInput>, signal: AbortSignal, chat: Conversation) => Promise<CallToolResult>,
+  configure?: (input: ProjectConfigureRequest) => Record<string, unknown>,
 ): McpServer {
   const server = new McpServer({ name: 'synaptex', version: packageVersion() });
   server.registerTool('synaptex_answer', {
@@ -148,6 +162,19 @@ export function createProjectMcpServer(
     inputSchema: projectInput,
     annotations: { readOnlyHint: true },
   }, (input, extra) => answer(input, extra.signal, conversation(extra._meta)));
+  if (configure) {
+    server.registerTool('synaptex_project_configure', {
+      description: '读取、计划或应用当前绑定工作区的 .synaptex/config.json。写入必须先 plan 再用一次性 confirmation apply，配置摘要变化会拒绝覆盖。',
+      inputSchema: projectConfigureInput,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    }, (input) => {
+      try {
+        return textResult(JSON.stringify(configure(input)));
+      } catch (error) {
+        return { isError: true, ...textResult(errorMessage(error)) };
+      }
+    });
+  }
   return server;
 }
 
@@ -162,7 +189,7 @@ export function createProjectMcpServer(
 export function createMcpServer(options: McpServerOptions): McpServer {
   const root = options.boundWorkspace;
   if (root !== undefined) return createProjectMcpServer((input, _signal, chat) =>
-    answerProject(options, root, input, chat));
+    answerProject(options, root, input, chat), input => configureProject(root, input));
 
   const server = new McpServer({ name: 'synaptex', version: packageVersion() });
   server.registerTool(
@@ -249,6 +276,20 @@ async function answerWorkspaceBranch(
     if (source !== undefined) return dshUnavailable();
     return jsonResult({ query, degraded: true, results: [] });
   }
+  try {
+    options.history?.record({
+      kind: 'dsh',
+      query,
+      answer: result.text,
+      sources: result.sources,
+      latencyMs: result.latencyMs,
+      status: result.answered === true ? (result.degraded ? 'degraded' : 'ok') : 'fallback',
+      threadId: chat?.threadId,
+      sessionId: chat?.sessionId,
+    });
+  } catch {
+    // 历史写入失败不影响 MCP 回答。
+  }
   if (result.answered === true && typeof result.text === 'string' && result.text.trim() !== '') {
     return textResult(result.text);
   }
@@ -274,6 +315,19 @@ async function answerNormalBranch(
   if (typeof options.answer?.answer === 'function') {
     try {
       const result = await options.answer.answer(query, topK, mode, context);
+      try {
+        options.history?.record({
+          kind: 'ai',
+          query,
+          answer: result.answer.points.map(point => point.text).join('\n'),
+          citations: result.answer.citations,
+          latencyMs: result.latencyMs,
+          status: result.abstain === undefined ? (result.degraded ? 'degraded' : 'ok') : 'abstained',
+          project,
+        });
+      } catch {
+        // 历史写入失败不影响 MCP 回答。
+      }
       const points = Array.isArray(result.answer?.points) ? result.answer.points : [];
       const text = points
         .map((point) => (typeof point?.text === 'string' ? point.text : ''))

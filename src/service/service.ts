@@ -66,6 +66,8 @@ import { acquireInstanceLock } from './instance-lock.js';
 import { attachWindowsPipe } from '../server/windows-pipe.js';
 import { UpdateManager } from './updates.js';
 import type { InstanceLock } from './instance-lock.js';
+import { createHistoryStore } from './history.js';
+import type { HistoryStore } from './history.js';
 
 export type { AssembleInput, DisposableAnswer };
 
@@ -357,6 +359,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   let closing: Promise<void> | undefined;
   let detachPipe: (() => void) | undefined;
   let updates: UpdateManager | undefined;
+  let history: HistoryStore | undefined;
   // close() 契约是「不抛」：注入的 error logger 本身抛错不得中断释放链（尤其锁）。
   const safeError = (message: string): void => {
     try {
@@ -424,6 +427,11 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
       clearInjectedKey?.();
     } catch (err) {
       safeError(`撤销密钥注入失败: ${messageOf(err)}`);
+    }
+    try {
+      history?.close?.();
+    } catch (err) {
+      safeError(`关闭历史库失败: ${messageOf(err)}`);
     }
   };
   const close = (): Promise<void> => (closing ??= doClose());
@@ -590,6 +598,13 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
         isIndexing: () => rebuildMonitor?.status().state === 'running',
         send: command => process.stdout.write(command) });
     }
+    history ??= createHistoryStore(dir);
+    try {
+      const legacy = readIndexStore()?.recentRetrievalLogs(Date.now() - 30 * 24 * 60 * 60 * 1000) ?? [];
+      history.migrateRetrievalLogs?.(legacy);
+    } catch (err) {
+      safeError(`迁移检索历史失败: ${messageOf(err)}`);
+    }
     const consoleDeps: HttpConsoleDeps = {
       updates,
       settings,
@@ -613,6 +628,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
         return closed;
       },
       projects: new Projects(dir),
+      history,
       log: info,
     };
 

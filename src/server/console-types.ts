@@ -20,6 +20,7 @@ import type {
 } from '../service/diagnostics.js';
 import type { WorkspacesSettings } from '../workspace/settings.js';
 import type { WorkspaceKnowledge } from '../workspace/knowledge.js';
+import type { HistoryStore } from '../service/history.js';
 
 /**
  * P3：重建进度/历史的**只读窄接口**（路由只需要 status/history；`begin` 留在服务层）。
@@ -98,4 +99,7 @@ export interface HttpConsoleDeps {
    */
   readonly workspaces?: WorkspacesSettings;
   readonly documents?: WorkspaceKnowledge;
+  /** 本地只读 DSH/AI 历史，按 30 天保留。 */
+  readonly history?: HistoryStore;
 }
+

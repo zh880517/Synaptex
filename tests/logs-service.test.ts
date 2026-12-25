@@ -309,8 +309,8 @@ describe('P4-D 服务级 e2e：导出与备份（真实 config.json / .bak-*）'
         'sourceCount', 'sourceId', 'startedAt', 'state', 'totals',
       ]);
       const sessions = json(await get(ctx.url, '/api/sessions'));
-      assert.deepEqual(Object.keys(sessions).sort(), ['items', 'reason', 'supported']);
-      assert.equal(sessions.supported, false);
+      assert.deepEqual(Object.keys(sessions).sort(), ['ai', 'dsh', 'items', 'supported']);
+      assert.equal(sessions.supported, true);
     } finally {
       await ctx.close();
     }

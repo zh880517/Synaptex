@@ -6,7 +6,8 @@
  *   GET /api/projects、POST /api/projects/* （项目管理与接入）
  *   GET  /api/sessions            （恒返回 supported:false，不假装有数据）
  *   POST /api/shutdown            （先写 202，再在响应 flush 后优雅退出）
- *   GET|HEAD /、/settings、/<asset>   （`web/` 目录服务）
+ *   GET|HEAD /   （302 到 `/settings#overview`）
+ *   GET|HEAD /settings、/<asset>   （`web/` 目录服务）
  *   GET|HEAD /sessions               （旧入口 → 302 `/settings#sessions`，不再提供独立旧页）
  *
  * 404 语义是硬约束：页面/资源失败一律 `return false` 落回 router 的原 404 表达式
@@ -27,6 +28,8 @@ import { browseFolders } from '../integration/folders.js';
 import { validateWorkspaceInput } from '../workspace/store.js';
 import { markdownPreview } from '../workspace/markdown-preview.js';
 import { buildSettingsOverview, SESSIONS_REASON } from './overview.js';
+import { resolveSources } from '../config.js';
+import { sourceOrigin } from '../kb/pointer.js';
 import { sendBytes, sendJson } from './respond.js';
 import { readWebAsset, resolveAsset, resolvePage } from './static.js';
 import type { WebAsset } from './static.js';
@@ -130,6 +133,72 @@ export async function handleConsoleRequest(
   const method = methodOf(req);
 
   try {
+    if (pathname === '/') {
+      if (!isReadMethod(method)) {
+        sendApiMethodNotAllowed(res, 'GET');
+        return true;
+      }
+      res.writeHead(302, {
+        location: '/settings#overview',
+        'cache-control': 'no-store',
+        ...STATIC_HEADERS,
+      });
+      res.end();
+      return true;
+    }
+
+    if (pathname === '/api/knowledge' || pathname === '/api/knowledge/document') {
+      if (!isReadMethod(method)) {
+        sendApiMethodNotAllowed(res, 'GET');
+        return true;
+      }
+      const index = options.index as (HttpServerOptions['index'] & {
+        listDocumentUris?: (sourceId?: string) => string[];
+        getDocument?: (uri: string, sourceId?: string) => {
+          origin: string | null; contentHash: string; content: string; modTime: string | null;
+          size: number; sourceId: string; project: string;
+        } | null;
+      }) | undefined;
+      const sources = resolveSources(options.config).map(source => ({
+        id: source.id, project: source.project, scope: source.scope, origin: sourceOrigin(source),
+      }));
+      if (pathname.endsWith('/document')) {
+        if (!index?.getDocument || !index.getSections) {
+          sendApiError(res, 503, 'EUNAVAILABLE', CONSOLE_UNAVAILABLE_MESSAGE);
+          return true;
+        }
+        const uri = url.searchParams.get('uri');
+        const sourceId = url.searchParams.get('source') ?? undefined;
+        if (!uri) {
+          sendApiError(res, 400, 'EINVALID', '缺少文档 URI。');
+          return true;
+        }
+        const document = index.getDocument!(uri, sourceId);
+        if (!document || document.origin === null) {
+          sendApiError(res, 404, 'EINVALID', '文档不存在或不在当前索引范围。');
+          return true;
+        }
+        sendJson(res, 200, {
+          uri, source: document.sourceId, size: document.size, modTime: document.modTime,
+          sections: index.getSections!(uri, document.sourceId, document.origin) ?? [],
+          content: document.content,
+        });
+        return true;
+      }
+      if (!index?.listDocumentUris || !index.getDocument || !index.getSections) {
+        sendJson(res, 200, { sources, documents: [] });
+        return true;
+      }
+      const sourceFilter = url.searchParams.get('source') ?? undefined;
+      const selected = sourceFilter ? sources.filter(source => source.id === sourceFilter) : sources;
+      const documents = selected.flatMap(source => index.listDocumentUris!(source.id).map(uri => {
+        const document = index.getDocument!(uri, source.id);
+        const sections = index.getSections!(uri, source.id, document?.origin ?? undefined) ?? [];
+        return { uri, source: source.id, title: sections[0]?.heading ?? uri, sections: sections.length };
+      }));
+      sendJson(res, 200, { sources, documents });
+      return true;
+    }
     if (pathname === '/api/updates') {
       const updates = options.console?.updates;
       if (isReadMethod(method)) {
@@ -258,8 +327,25 @@ export async function handleConsoleRequest(
         sendApiMethodNotAllowed(res, 'GET');
         return true;
       }
-      // Phase 1 占位：恒定形状，不依赖 console 依赖，也不读任何会话历史。
-      sendJson(res, 200, { supported: false, reason: SESSIONS_REASON, items: [] });
+      const history = options.console?.history;
+      if (!history) {
+        // 兼容未装配历史库的测试替身与旧宿主。
+        sendJson(res, 200, { supported: false, reason: SESSIONS_REASON, items: [] });
+      } else {
+        const limit = url.searchParams.get('limit') ?? undefined;
+        const kind = url.searchParams.get('kind');
+        if (kind !== null && kind !== 'dsh' && kind !== 'ai') {
+          sendApiError(res, 400, 'EINVALID', '会话类型只能是 dsh 或 ai。');
+        } else {
+          const items = history.list(kind === null ? undefined : kind, limit);
+          sendJson(res, 200, {
+            supported: true,
+            items,
+            dsh: kind === 'ai' ? [] : history.list('dsh', limit),
+            ai: kind === 'dsh' ? [] : history.list('ai', limit),
+          });
+        }
+      }
       return true;
     }
 
@@ -331,3 +417,5 @@ export async function handleConsoleRequest(
     return true;
   }
 }
+
+

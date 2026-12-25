@@ -76,7 +76,7 @@ describe('P3 S5：重建进度/历史区块（静态锁）', () => {
     assert.ok(html.indexOf('id="rebuild-status"') < html.indexOf('id="memory"'), '进度区块必须在记忆区块之前');
     assert.ok(html.indexOf('id="rebuild-history"') < html.indexOf('id="memory"'), '历史区块必须在记忆区块之前');
     assert.equal((html.match(/class="overview-editor"/g) ?? []).length, 4);
-    assert.ok(html.indexOf('id="index"') < html.indexOf('id="search"'));
+    assert.ok(html.indexOf('id="index"') < html.indexOf('id="knowledge"'));
   });
 
   it('W2 历史表头 6 列（含「范围」），且源码里 tbody 不含假数据行', () => {

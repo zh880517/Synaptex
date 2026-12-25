@@ -23,7 +23,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 
 1. 从服务台侧栏点「+」，选择可信的工作区根目录。不同分支分别登记各自的检出目录。
 2. 在概览的「本地工作区知识库」选择文档文件夹并启用。可用「添加来源」同时收录外部成稿目录。已有配置时确认外部授权即可，工作区会自动同步。
-3. 打开「检索」，确认工作区名称，搜索后点击章节标题查看整篇文档。仅查文档可到此为止。
+3. 打开「知识库」浏览已授权来源、文档和章节原文。页面只读，不提供编辑或问答提交。
 4. 需要 Agent 提问时，在概览中为相应客户端「一键接入」。默认使用 stdio，从项目根目录或子目录重新启动客户端，调用 `synaptex_answer` 时自动匹配最近的已登记工作区。「手动接入」可复制本机通用配置。托盘版另支持固定工作区的 HTTP 地址。
 
 按批发布的工作区需要配置[回答模型](docs/knowledge/answers.md)，可选 OpenCode Go 或本机 Strata 等服务。[向量模型和检索策略](docs/knowledge/retrieval.md)在设置中独立配置，默认使用本机 Ollama 的 `bge-m3`。需要查证项目代码时再启用 CodeGraph。
@@ -42,6 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 | 检索排序、向量模型、编写可检索的章节 | [索引与检索](docs/knowledge/retrieval.md) |
 | LLM 密钥、回答模式、引用与回退 | [生成回答](docs/knowledge/answers.md) |
 | 服务状态、日志、备份与记忆查询 | [服务台与数据](docs/knowledge/operations.md) |
+| 服务台知识库、会话历史与项目自动化 | [服务台浏览与项目自动化](docs/knowledge/console-project-automation.md) |
 | 调用 HTTP 搜索和预览 | [接口用法](docs/knowledge/http.md) |
 
 本仓库只同步 `docs/knowledge/`。设计、计划、测试与验收记录归入 [开发资料](docs/development/README.md)，不参与工作区知识检索。安装包随附[部署手册](deploy/README.md)和[托盘手册](tray-host/README.md)。

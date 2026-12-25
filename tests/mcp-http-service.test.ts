@@ -224,7 +224,7 @@ function rebindPort(port: number): Promise<void> {
   });
 }
 
-const TOOL_NAMES = ['synaptex_answer'];
+const TOOL_NAMES = ['synaptex_answer', 'synaptex_project_configure'];
 
 function setupDocs(root: string, publish = false) {
   mkdirSync(path.join(root, '.synaptex'));
@@ -443,7 +443,7 @@ describe('`/mcp/<id>` 真实服务端到端', () => {
       // R-53：`server.listening === true` 只证明 socket 绑上了，不证明能服务——改成真实请求。
       const home = await fetch(`${started.url}/`);
       assert.equal(home.status, 200);
-      assert.match(await home.text(), /id="query"/, '同一进程必须同时服务控制台页面');
+      assert.match(await home.text(), /id="overview"/, '同一进程必须同时服务控制台页面');
       assert.equal(started.service.port > 0, true, '端口是实际监听的随机端口');
     } finally {
       await stop(started);
@@ -645,7 +645,7 @@ describe('`/mcp/<id>` 真实服务端到端', () => {
 
       const home = await fetch(`${started.url}/`);
       assert.equal(home.status, 200);
-      assert.match(await home.text(), /id="query"/);
+      assert.match(await home.text(), /id="overview"/);
 
       const status = await getJson(started.url, '/api/index/status');
       assert.equal(status.status, 200);

@@ -23,6 +23,7 @@
     </div>
     <div class="syn-topbar-right">
       <button type="button" id="app-search-jump" class="syn-topbar-icon" aria-expanded="false" aria-controls="app-command" aria-label="搜索功能" title="搜索功能"><svg aria-hidden="true"><use href="/icons.svg#search"/></svg></button>
+      <button type="button" id="workspace-manage" class="syn-btn syn-btn-ghost">管理工作区</button>
       <button type="button" id="app-status" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="status-dialog" aria-expanded="false" aria-label="服务状态" title="服务状态"><svg aria-hidden="true"><use href="/icons.svg#pulse"/></svg></button>
       <button type="button" id="settings-open" class="syn-topbar-icon" aria-haspopup="dialog" aria-controls="settings-dialog" aria-expanded="false" aria-label="设置" title="设置"><svg aria-hidden="true"><use href="/icons.svg#settings"/></svg><span>设置</span></button>
       <div id="app-command" class="syn-command" hidden>
@@ -52,8 +53,8 @@
       <a class="syn-app-nav-item" href="#overview" data-app-view="overview" aria-current="true" aria-label="概览" title="概览">
         <svg class="syn-app-nav-icon" aria-hidden="true"><use href="/icons.svg#grid"/></svg><span class="syn-app-nav-label">概览</span>
       </a>
-      <a class="syn-app-nav-item" href="#search" data-app-view="search" aria-label="检索" title="检索">
-        <svg class="syn-app-nav-icon" aria-hidden="true"><use href="/icons.svg#search"/></svg><span class="syn-app-nav-label">检索</span>
+      <a class="syn-app-nav-item" href="#knowledge" data-app-view="knowledge" aria-label="知识库" title="知识库">
+        <svg class="syn-app-nav-icon" aria-hidden="true"><use href="/icons.svg#library"/></svg><span class="syn-app-nav-label">知识库</span>
       </a>
       <a class="syn-app-nav-item" href="#sessions" data-app-view="sessions" aria-label="会话" title="会话">
         <svg class="syn-app-nav-icon" aria-hidden="true"><use href="/icons.svg#clock"/></svg><span class="syn-app-nav-label">会话</span>
@@ -71,6 +72,7 @@
         <div><h2 id="overview-title">工作区概览</h2><p id="project-root" class="syn-hint"></p></div>
         <div class="syn-actions" id="project-actions" hidden>
           <button type="button" id="project-edit" class="syn-btn syn-btn-ghost">管理工作区</button>
+          <button type="button" id="project-redirect" class="syn-btn syn-btn-ghost">重定向目录</button>
           <button type="button" id="project-refresh" class="syn-btn syn-btn-ghost">刷新状态</button>
         </div>
       </div>
@@ -250,41 +252,21 @@
       </section>
     </div>
 
-    <div id="search" class="syn-view" data-app-view-panel="search" role="region" aria-labelledby="search-title" hidden>
+    <div id="knowledge" class="syn-view" data-app-view-panel="knowledge" role="region" aria-labelledby="knowledge-title" hidden>
       <div class="syn-panel">
-        <h2 id="search-title">检索</h2>
-        <form id="service-search-form" class="syn-search-form">
-          <div class="syn-search-scope">
-            <label for="service-search-workspace">工作区</label>
-            <select id="service-search-workspace">
-              <option value="">全局知识库</option>
-            </select>
-            <button type="button" class="syn-btn syn-btn-ghost" id="service-workspace-refresh">刷新列表</button>
-          </div>
-          <p class="syn-hint" id="service-workspace-info" role="status" hidden></p>
-          <label class="syn-visually-hidden" for="service-search-query">查询</label>
-          <input id="service-search-query" type="search" placeholder="输入问题或关键词" required />
-          <button type="submit" id="service-search-submit" class="syn-btn">检索</button>
-          <a class="syn-btn syn-btn-ghost" id="service-search-global" href="/">打开完整检索页</a>
-        </form>
-        <p id="service-search-status" class="syn-hint" role="status">输入关键词开始检索。</p>
-        <ul id="service-search-results" class="syn-search-results"></ul>
-        <div id="service-document" hidden>
-          <div class="syn-document-head">
-            <button type="button" id="service-document-back" class="syn-btn syn-btn-ghost">← 返回结果</button>
-            <strong id="service-document-path"></strong>
-          </div>
-          <article id="service-document-body" class="syn-document-body" aria-labelledby="service-document-path"></article>
-        </div>
+        <div class="syn-view-head"><h2 id="knowledge-title">知识库</h2><p class="syn-hint">只读浏览已授权和已索引的来源、文档、章节与原文。</p></div>
+        <div class="knowledge-toolbar"><label for="knowledge-source">来源</label><select id="knowledge-source"><option value="">全部来源</option></select><button type="button" id="knowledge-refresh" class="syn-btn syn-btn-ghost">刷新</button></div>
+        <p id="knowledge-status" class="syn-hint" role="status">正在读取知识库…</p>
+        <div class="knowledge-layout"><div><h3>文档</h3><ul id="knowledge-documents" class="syn-list"></ul></div><article id="knowledge-document" class="syn-document-body" hidden></article></div>
       </div>
     </div>
 
     <div id="sessions" class="syn-view" data-app-view-panel="sessions" role="region" aria-labelledby="sessions-title" hidden>
       <div class="syn-panel">
         <h2 id="sessions-title">会话</h2>
-        <p>Phase 3 提供：本服务的检索/答案/反馈请求记录（queryId、时间、project、命中 section、答案要点、延迟、反馈）。</p>
-        <p class="syn-placeholder">本版本仅占位：不读取 DSH / OpenViking 的会话历史，也不显示任何模拟数据。</p>
-        <p class="syn-hint">当前 GET /api/sessions 返回 supported:false；Phase 3 接入数据源 A 后再显示真实记录。</p>
+        <div class="syn-view-head"><h2 id="sessions-title">会话</h2><p class="syn-hint">只读显示最近 30 天的 DSH 会话和 AI 查询记录。</p></div>
+        <div class="session-tabs" role="tablist"><button type="button" id="session-tab-dsh" class="syn-tab" aria-selected="true">DSH 会话</button><button type="button" id="session-tab-ai" class="syn-tab" aria-selected="false">AI 查询记录</button></div>
+        <p id="sessions-status" class="syn-hint" role="status">正在读取历史…</p><ul id="session-list" class="syn-list"></ul><article id="session-detail" class="syn-panel" hidden></article>
       </div>
     </div>
 

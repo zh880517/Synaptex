@@ -7,11 +7,11 @@ import { loadWorkspaces } from './workspaces.js';
 var SETTINGS_TABS = ['llm', 'embedding', 'retrieval', 'logs', 'backups', 'updates'];
 const EDITORS = ['sources', 'workspaces', 'index', 'mcp'];
 /** 主区的功能视图（左侧服务导航里的页内入口）。 */
-var APP_VIEWS = ['overview', 'search', 'sessions'];
+var APP_VIEWS = ['overview', 'knowledge', 'sessions'];
 /** 顶部栏搜索（功能跳转）的条目。 */
 var COMMANDS = [
   { label: '概览', hint: '服务入口', run: function () { goAppView('overview'); } },
-  { label: '检索', hint: '快速检索', run: function () { goAppView('search'); } },
+  { label: '知识库', hint: '来源 · 文档 · 章节 · 原文', run: function () { goAppView('knowledge'); } },
   { label: '会话', hint: '会话记录', run: function () { goAppView('sessions'); } },
   { label: '服务状态', hint: '配置校验 · 连通性 · 索引', run: openStatusDialog },
   { label: '回答模型', hint: '设置 · LLM / 密钥', run: () => openSettingsDialog('llm') },
@@ -374,6 +374,8 @@ function toggleCommand() {
 }
 
 function bindTopbar() {
+  var manage = byId('workspace-manage');
+  if (manage) manage.addEventListener('click', function () { openEditor('mcp'); });
   var search = byId('app-search-jump');
   if (search) search.addEventListener('click', function () { toggleCommand(); });
   var input = byId('app-command-input');

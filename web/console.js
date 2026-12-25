@@ -3,6 +3,8 @@ import { api } from './api.js';
 import { byId, request, clearNotices, clearFieldErrors, bindRefresh } from './ui.js';
 import { bindSettingsTabs, bindSettingsDialog, bindAppShell, bindTopbar } from './shell.js';
 import { bindSearch } from './search.js';
+import { bindKnowledge } from './knowledge.js';
+import { bindSessions } from './sessions.js';
 import { renderAppDetails, bindIntegration } from './integration.js';
 import { renderStatus, refreshStatus } from './status.js';
 import { reloadLogs, reloadBackups, bindLogs } from './logs.js';
@@ -59,6 +61,8 @@ function bindStaticControls() {
   var probe = byId('status-probe');
   if (probe) probe.addEventListener('click', function () { void onStatusProbe(); });
   bindSearch();
+  bindKnowledge();
+  bindSessions();
   bindLlm();
   bindEmbedding();
   bindSources();

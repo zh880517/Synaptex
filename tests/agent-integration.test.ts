@@ -126,7 +126,7 @@ test('项目配置仅写选中的客户端，检测使用当前实际端口与�
   const { integration, graph } = await post('status', { id });
   assert.equal(graph.enabled, false);
   assert.equal(integration.server.url, url + '/mcp/' + id);
-  assert.deepEqual(integration.server.tools, ['synaptex_answer']);
+  assert.deepEqual(integration.server.tools, ['synaptex_answer', 'synaptex_project_configure']);
   assert.equal(integration.server.transport, 'stdio');
   assert.ok(integration.manual.prompt.includes(JSON.stringify(integration.server.stdio)));
   assert.deepEqual(integration.agents.map((a: any) => a.connected), [false, false, false]);
@@ -189,7 +189,7 @@ test('知识库范围只取工作区本地配置，外部改动、移走和恢�
   const { id } = item;
   const registry = path.join(data, 'projects.json');
   const saved = readFileSync(registry, 'utf8');
-  assert.deepEqual(Object.keys(item).sort(), ['id', 'name', 'path']);
+  assert.deepEqual(Object.keys(item).sort(), ['aliases', 'currentPath', 'id', 'name', 'path']);
   const local = path.join(root, '.synaptex', 'config.json');
   const status = async () => (await post('status', { id })).docs;
   await post('folder', { id, digest: (await status()).digest, folder: '.' });

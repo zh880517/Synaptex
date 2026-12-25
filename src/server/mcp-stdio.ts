@@ -55,7 +55,11 @@ async function managedProjects(origin: string) {
 async function resolveProject() {
   try {
     const list = projects ? projects.list() : await managedProjects(target);
-    return projectForDirectory(list, cwd);
+    const project = projectForDirectory(list, cwd);
+    if (project && 'redirectedFrom' in project) {
+      process.stderr.write(`[synaptex] 工作区目录已重定向，请改用新路径：${project.path}\n`);
+    }
+    return project;
   } catch {
     throw new Error('无法读取工作区登记，请检查 Synaptex 服务是否运行、启动权限及项目目录。');
   }

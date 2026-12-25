@@ -190,6 +190,19 @@ export async function handleRequest(
       const { query, topK, context } = parseSearchRequest(body);
       const mode = parseAnswerMode(body.mode);
       const result = await answer.answer(query, topK, mode, context);
+      try {
+        options.console?.history?.record({
+          kind: 'ai',
+          query,
+          answer: result.answer.points.map(point => point.text).join('\n'),
+          citations: result.answer.citations,
+          latencyMs: result.latencyMs,
+          status: result.abstain === undefined ? (result.degraded ? 'degraded' : 'ok') : 'abstained',
+          project: context?.project,
+        });
+      } catch (err) {
+        console.error('[synaptex] history record failed:', err);
+      }
       if (index) {
         try {
           index.logRetrieval(

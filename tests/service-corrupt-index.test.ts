@@ -36,7 +36,7 @@ const KEY_ENV = 'SYNAPTEX_T9_CORRUPT_INDEX_KEY';
 const CORRUPT_DB = 'this is not a sqlite database file';
 /** 启动日志里「索引库不可读」的唯一一条（一次性；多打一条即视为失败）。 */
 const UNREADABLE_MARK = '索引库不可读';
-const TOOL_NAMES = ['synaptex_answer'];
+const TOOL_NAMES = ['synaptex_answer', 'synaptex_project_configure'];
 
 interface Started {
   service: ServiceHandle;
@@ -199,10 +199,9 @@ describe('R-48 损坏 index.db：降级不崩（真实 startService）', () => {
     assert.equal(health.status, 200, health.text);
     assert.equal(health.body.status, 'ok');
 
-    const home = await fetch(`${started.url}/`);
-    assert.equal(home.status, 200);
-    assert.match(home.headers.get('content-type') ?? '', /text\/html/);
-    assert.match(await home.text(), /id="query"/);
+    const home = await fetch(`${started.url}/`, { redirect: 'manual' });
+    assert.equal(home.status, 302);
+    assert.equal(home.headers.get('location'), '/settings#overview');
   });
 
   it('C3 GET /api/index/status → 200 且 built:false/documents:0/sections:0', async () => {

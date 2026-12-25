@@ -256,9 +256,8 @@ describe('T5 独立端到端（真实 startService）', () => {
   });
 
   describe('P 页面与静态资源', () => {
-    it('P1 检索/服务台 200 + text/html + no-store + nosniff；旧 /sessions 302', async () => {
+    it('P1 根入口重定向，服务台 200 + text/html + no-store + nosniff；旧 /sessions 302', async () => {
       const pages: Array<[string, string]> = [
-        ['/', 'id="query"'],
         ['/settings', 'data-page="settings"'],
       ];
       for (const [pathname, marker] of pages) {
@@ -271,7 +270,8 @@ describe('T5 独立端到端（真实 startService）', () => {
       }
 
       const index = await request(port, { method: 'GET', path: '/' });
-      assert.equal(index.body.includes('class="syn-nav"'), true, '检索页保留旧顶部导航');
+      assert.equal(index.status, 302);
+      assert.equal(index.headers.location, '/settings#overview');
       const settings = await request(port, { method: 'GET', path: '/settings' });
       assert.equal(settings.body.includes('class="syn-nav"'), false, '服务台不应有旧顶部导航');
       assert.match(settings.body, /class="syn-app-shell"/);
@@ -283,13 +283,7 @@ describe('T5 独立端到端（真实 startService）', () => {
       assert.equal(legacy.headers['x-content-type-options'], 'nosniff');
     });
 
-    it('P2 检索页旧导航指向新会话视图；服务台使用独立服务导航', async () => {
-      const index = await request(port, { method: 'GET', path: '/' });
-      const expected = ['/', '/settings', '/settings#sessions'].sort();
-      assert.deepEqual(navLinksOf(index.body).sort(), expected, '检索页导航链接');
-      assert.equal(countOf(index.body, 'aria-current="page"'), 1, '检索页 aria-current 数量');
-      assert.equal(currentLinkOf(index.body), '/', '检索页 aria-current 指向');
-
+    it('P2 服务台使用独立概览、知识库和会话导航', async () => {
       const settings = await request(port, { method: 'GET', path: '/settings' });
       assert.equal(settings.body.includes('class="syn-nav"'), false);
       assert.equal((settings.body.match(/class="syn-app-nav-item"/g) ?? []).length, 3);
@@ -301,10 +295,10 @@ describe('T5 独立端到端（真实 startService）', () => {
       assert.equal(legacy.status, 302, '/sessions 必须跳到服务台会话视图');
     });
 
-    it('P3 检索页仍是原页面（id="query" + /api/search 字面量）', async () => {
-      const res = await request(port, { method: 'GET', path: '/' });
-      assert.equal(res.body.includes('id="query"'), true);
-      assert.equal(res.body.includes('/api/search'), true);
+    it('P3 服务台包含知识库只读浏览和会话历史视图', async () => {
+      const res = await request(port, { method: 'GET', path: '/settings' });
+      assert.equal(res.body.includes('id="knowledge"'), true);
+      assert.equal(res.body.includes('id="sessions"'), true);
     });
 
     it('P4 未知路径 404 形状逐字 {error:"not found",path}', async () => {
