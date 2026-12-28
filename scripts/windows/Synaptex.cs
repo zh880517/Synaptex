@@ -1,4 +1,4 @@
-// Windows SCM host and stdio bridge. The service owns the private runtime and data.
+﻿// Windows SCM host and stdio bridge. The service owns the private runtime and data.
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -38,7 +38,9 @@ sealed partial class Synaptex : ServiceBase {
     [DllImport("advapi32.dll")] static extern bool QueryServiceStatusEx(IntPtr service, int level, [Out] int[] status, int size, out int needed);
     [DllImport("advapi32.dll")] static extern bool CloseServiceHandle(IntPtr handle);
 
+    [STAThread]
     static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "tray") return RunTray();
         if ((args.Length==0 && Environment.UserInteractive) || (args.Length>0 && (args[0]=="install" || args[0]=="uninstall"))) {
             var installed = String.Equals(Assembly.GetExecutingAssembly().Location, Target, StringComparison.OrdinalIgnoreCase);
             if (args.Length==0 && installed) {
