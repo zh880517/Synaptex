@@ -114,6 +114,7 @@ function buildWorkspaceRunner(
     codeGraphBackend: workspace.codeGraph,
     grepBackend: workspace.grep,
     dsh,
+    useDsh: answer.useDsh,
     maxAnswerChars: answer.maxAnswerChars,
     topKDefault: answer.candidateTopK,
     log,
@@ -146,13 +147,13 @@ export function buildAnswerService(
   if ((!sections && !workspace) || !config.llm) return undefined;
   const llm = config.llm;
   // I-2：key 必须**惰性**读取（同一实例在 clearKey / apiKeyEnv 变化后立即生效，无需重建）。
-  // 构建期仍按同一条件判定 answer 是否可用（无 key → answer 关闭，/api/answer 503）。
+  const answerConfig = config.answer ?? DEFAULT_ANSWER;
+  // DSH 关闭时不需要模型密钥，AnswerService 仍可直接返回知识库命中。
   const readApiKey = (): string | undefined => {
     const value = process.env[llm.apiKeyEnv]?.trim();
     return value === undefined || value === '' ? undefined : value;
   };
-  if (readApiKey() === undefined) return undefined;
-  const answerConfig = config.answer ?? DEFAULT_ANSWER;
+  if (readApiKey() === undefined && answerConfig.useDsh !== false) return undefined;
   const emit = logLine ?? ((line: string) => console.error(line));
   const log = (message: string) => emit(`[answer] ${message}`);
   const common = {
@@ -196,6 +197,7 @@ export function buildAnswerService(
     sections: sections ?? { getSections: () => null },
     fastAnswerer,
     deepAnswerer,
+    useDsh: answerConfig.useDsh,
     verifier,
     mode: answerConfig.mode,
     candidateTopK: answerConfig.candidateTopK,

@@ -167,13 +167,17 @@ describe('R5 workspace 并发请求隔离（行为级）', () => {
           };
         },
       };
-      const ensureFreshCalls: Array<{ workspace: string; budget?: number }> = [];
+      const checkStatusCalls: Array<{ workspace: string; budget?: number }> = [];
       const detector: CodeGraphDetector = {
         locate: () => ({ command: 'codegraph', args: [] }),
         getCached: () => undefined,
         detect: async (workspace) => ({ available: workspace === dirA, checkedAt: 1 }),
+        checkStatus: async (workspace, budget) => {
+          checkStatusCalls.push({ workspace, ...(budget === undefined ? {} : { budget }) });
+          return { available: workspace === dirA, checkedAt: 1 };
+        },
         ensureFresh: async (workspace, budget) => {
-          ensureFreshCalls.push({ workspace, ...(budget === undefined ? {} : { budget }) });
+          checkStatusCalls.push({ workspace, ...(budget === undefined ? {} : { budget }) });
           return { available: workspace === dirA, checkedAt: 1 };
         },
         invalidate: () => undefined,
@@ -269,12 +273,12 @@ describe('R5 workspace 并发请求隔离（行为级）', () => {
         federation: false,
       });
 
-      // detector.ensureFresh 入参各是本请求 workspace，且带剩余预算。
+      // detector.checkStatus 入参各是本请求 workspace，且带剩余预算。
       assert.deepEqual(
-        ensureFreshCalls.map((call) => call.workspace).sort(),
+        checkStatusCalls.map((call) => call.workspace).sort(),
         [dirA, dirB].sort(),
       );
-      for (const call of ensureFreshCalls) {
+      for (const call of checkStatusCalls) {
         assert.equal(typeof call.budget, 'number');
         assert.ok((call.budget ?? 0) > 0);
       }

@@ -701,6 +701,7 @@ function validateAnswerSection(answer: AnswerConfig): AnswerConfig {
   }
   return {
     ...answer,
+    useDsh: requireBooleanValue(answer.useDsh, 'answer.useDsh'),
     mode,
     citationCheck,
     answerability,

@@ -311,7 +311,7 @@ test('项目 MCP 绑定工作区文档，只有该工作区 CodeGraph 可用时�
     documents: root => knowledge.resolve(root, gateway),
     codeGraph: {
       ...runtime.detector,
-      async ensureFresh(root) { checked.push(root); return { available, checkedAt: 0 }; },
+      async checkStatus(root) { checked.push(root); return { available, checkedAt: 0 }; },
     },
     codeGraphBackend: runtime.codeGraph,
     grepBackend: runtime.grep,
@@ -363,7 +363,7 @@ test('真实 stdio → HTTP 保留聊天元数据，只有同一聊天、范围�
       const runner = new WorkspaceAnswerService({
         gateway: global, sources: () => [], workspaces: runtime.store, sections: undefined,
         documents: root => knowledge.resolve(root, gateway), now: () => now,
-        codeGraph: { ...runtime.detector, async ensureFresh() { return { available: false, checkedAt: 0 }; } },
+        codeGraph: { ...runtime.detector, async checkStatus() { return { available: false, checkedAt: 0 }; } },
         dsh: { async answerWorkspace() { return '答案' + (++generated) + '（docs/battle.md#DamageFormula）'; } },
       });
       return { async answer() { return assert.fail('global'); }, answerWorkspace: runner.answerWorkspace.bind(runner) };
@@ -423,7 +423,7 @@ test('代码答案须复核原工具结果；变更、失败、证据不全及�
   const runner = new WorkspaceAnswerService({
     gateway: { search: async () => assert.fail('global') }, workspaces: runtime.store, sections: undefined,
     documents: root => knowledge.resolve(root, gateway), sources: () => [],
-    codeGraph: { ...runtime.detector, async ensureFresh() { return { available: true, checkedAt: 0 }; } },
+    codeGraph: { ...runtime.detector, async checkStatus() { return { available: true, checkedAt: 0 }; } },
     codeGraphBackend: {
       async search() { return { ok: true, text: 'symbol' }; },
       async read() {

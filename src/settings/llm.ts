@@ -50,7 +50,7 @@ export interface LlmSettingsView {
   availableReasoningEfforts: readonly string[];
   /** `catalog` = 命中内置目录；`fallback` = 未知模型的固定枚举（页面提示"未被模型确认"）。 */
   availableReasoningEffortsSource: 'catalog' | 'fallback';
-  answer: Pick<AnswerConfig, 'mode' | 'candidateTopK' | 'timeoutMs' | 'citationCheck'>;
+  answer: Pick<AnswerConfig, 'mode' | 'candidateTopK' | 'timeoutMs' | 'citationCheck'> & { useDsh?: boolean };
   /** 最近一次测试连接结果（内存，不持久化）。 */
   lastTest?: { ok: boolean; at: string; detail?: string };
 }
@@ -64,7 +64,7 @@ export interface LlmSettingsSaveInput {
   /** 只进内存；与 `clearKey` 同时出现 → `EINVALID`。 */
   apiKey?: string;
   clearKey?: boolean;
-  answer?: Partial<Pick<AnswerConfig, 'mode' | 'candidateTopK' | 'timeoutMs' | 'citationCheck'>>;
+  answer?: Partial<Pick<AnswerConfig, 'useDsh' | 'mode' | 'candidateTopK' | 'timeoutMs' | 'citationCheck'>>;
   expectedDigest?: string;
 }
 
@@ -346,6 +346,7 @@ export function createLlmSettings(deps: LlmSettingsDeps): LlmSettings {
       availableReasoningEfforts: [...capability.efforts],
       availableReasoningEffortsSource: capability.source,
       answer: {
+        useDsh: answer.useDsh,
         mode: answer.mode,
         candidateTopK: answer.candidateTopK,
         timeoutMs: answer.timeoutMs,

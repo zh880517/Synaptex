@@ -103,7 +103,7 @@ async function startForTest(options: { answer?: boolean; dsh?: WorkspaceDshRunne
       const runner = new WorkspaceAnswerService({
         gateway, sections: undefined, workspaces: runtime.store, sources: () => [],
         documents: root => runtime.knowledge.resolve(root, config.gateway),
-        codeGraph: { ...runtime.detector, async ensureFresh() { return { available: false, checkedAt: 0 }; } },
+        codeGraph: { ...runtime.detector, async checkStatus() { return { available: false, checkedAt: 0 }; } },
         dsh: options.dsh ?? undefined,
       });
       return { async answer() { return assert.fail('不应调用全局回答'); }, answerWorkspace: input => runner.answerWorkspace(input) };

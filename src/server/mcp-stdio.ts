@@ -1,5 +1,6 @@
 /** Agent 启动的 stdio 代理。只有共享服务打开索引、监听文档并运行回答模型。 */
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -13,13 +14,20 @@ import { createProjectMcpServer } from '../mcp.js';
 import { packageVersion } from '../package-version.js';
 import { localService } from '../service/instance-lock.js';
 import { isLoopbackHost } from '../service/endpoint.js';
+import { WorkspaceConfigStore } from '../workspace/config-store.js';
 
 const target = process.argv[2] ?? dataDir();
 const managed = target.startsWith('http://') ? new URL(target) : undefined;
 if (managed ? !isLoopbackHost(managed.hostname) || managed.origin !== target : !path.isAbsolute(target)) {
   throw new Error('请使用本机服务地址或绝对数据目录。');
 }
-const projects = managed ? undefined : new Projects(target);
+const workspaceConfig = managed || !existsSync(path.join(target, 'workspace-config.json')) ? undefined
+  : new WorkspaceConfigStore(path.join(target, 'workspace-config.json'), {
+      legacyProjectsFile: path.join(target, 'projects.json'),
+      legacyMappingsFile: path.join(target, 'workspaces.json'),
+      legacyGrantsDir: path.join(target, 'workspace-grants'),
+    });
+const projects = managed ? undefined : new Projects(target, undefined, undefined, workspaceConfig);
 const cwd = process.cwd();
 const lifetime = new AbortController();
 

@@ -88,6 +88,7 @@ function renderLlm() {
   showPreset(name);
   var answer = view.answer || {};
   setValue('llm-answer-mode', answer.mode);
+  byId('llm-answer-use-dsh').checked = answer.useDsh !== false;
   setValue('llm-answer-topk', answer.candidateTopK);
   setValue('llm-answer-timeout', answer.timeoutMs);
   setValue('llm-answer-citation', answer.citationCheck);
@@ -130,6 +131,7 @@ function llmSaveBody() {
     reasoningEffort: formValue('llm-effort'),
     apiKeyEnv: formValue('llm-api-key-env'),
     answer: {
+      useDsh: byId('llm-answer-use-dsh').checked,
       mode: formValue('llm-answer-mode'),
       citationCheck: formValue('llm-answer-citation')
     },

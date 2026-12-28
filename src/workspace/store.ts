@@ -1,5 +1,5 @@
 /**
- * 工作区 → 知识库组映射存储：`<dataDir>/workspaces.json`（plan §5.2 / §13 / plan.md §3.1）。
+ * 工作区 → 知识库组映射存储：集中式装配使用 `workspace-config.json`，单独构造时保留 `<dataDir>/workspaces.json` 兼容格式。
  *
  * - 文件结构 `{version:1, workspaces:[{path, group}]}`；文件不存在视为空映射；
  * - 路径必须为绝对路径；规范化 = trim → 平台绝对校验 → path.resolve → 去尾部分隔符；
@@ -20,6 +20,7 @@ import {
 } from '../settings/config-store.js';
 import { SettingsError } from '../settings/errors.js';
 import type { FieldError, FileOps, TimerApi } from '../settings/types.js';
+import type { WorkspaceConfigStore } from './config-store.js';
 
 export const WORKSPACES_FILE_NAME = 'workspaces.json';
 export const WORKSPACES_VERSION = 1 as const;
@@ -68,12 +69,14 @@ export interface WorkspacesValidationResult {
 }
 
 export interface WorkspacesStoreOptions {
-  /** 绝对路径 `<dataDir>/workspaces.json`。 */
+  /** 绝对路径。未注入集中式配置时使用 `<dataDir>/workspaces.json`。 */
   file: string;
   fs?: FileOps;
   timers?: TimerApi;
   platform?: NodeJS.Platform;
   log?: (line: string) => void;
+  /** 服务正式装配时使用的集中式工作区配置。 */
+  config?: WorkspaceConfigStore;
 }
 
 export type WorkspacePathValidation =
@@ -441,6 +444,7 @@ export class WorkspacesStore {
   private readonly timers: TimerApi;
   private readonly platform: NodeJS.Platform;
   private readonly log: (line: string) => void;
+  private readonly config?: WorkspaceConfigStore;
 
   constructor(options: WorkspacesStoreOptions) {
     this.file = options.file;
@@ -448,10 +452,22 @@ export class WorkspacesStore {
     this.timers = options.timers ?? systemTimers;
     this.platform = options.platform ?? process.platform;
     this.log = options.log ?? (() => undefined);
+    this.config = options.config;
+  }
+
+  private centralizedRead(): WorkspacesReadResult {
+    const mappings = this.config!.read().mappings.map(item => ({ path: item.path, group: item.group }));
+    const document = { version: WORKSPACES_VERSION, workspaces: mappings };
+    const text = serializeWorkspaces(document);
+    return { document, digest: digestOf(text), exists: this.config!.exists(), warnings: [], text };
   }
 
   /** 只读视图（不写盘、不建目录）；非法内容按空映射 + 警告。 */
   view(): WorkspacesView {
+    if (this.config) {
+      const read = this.centralizedRead();
+      return { version: WORKSPACES_VERSION, workspaces: read.document.workspaces, digest: read.digest };
+    }
     const read = readWorkspacesDocument(this.file, {
       fs: this.fs,
       platform: this.platform,
@@ -503,7 +519,7 @@ export class WorkspacesStore {
     if (checked.errors.length > 0) {
       throw workspacesInvalidError('工作区映射保存失败：字段校验未通过。', checked.errors);
     }
-    const current = readWorkspacesDocument(this.file, {
+    const current = this.config ? this.centralizedRead() : readWorkspacesDocument(this.file, {
       fs: this.fs,
       platform: this.platform,
       log: this.log,
@@ -515,10 +531,13 @@ export class WorkspacesStore {
         fields: [{ path: 'expectedDigest', message: `digest 不一致：期望 ${expectedDigest}，当前 ${current.digest}` }],
       });
     }
-    const written = writeWorkspacesDocument(this.file, checked.workspaces, {
-      fs: this.fs,
-      timers: this.timers,
-    });
+    const written = this.config
+      ? (() => {
+          const text = serializeWorkspaces({ version: WORKSPACES_VERSION, workspaces: checked.workspaces });
+          this.config!.update(document => ({ ...document, mappings: checked.workspaces }));
+          return { text, digest: digestOf(text) };
+        })()
+      : writeWorkspacesDocument(this.file, checked.workspaces, { fs: this.fs, timers: this.timers });
     this.log(`[workspaces] saved count=${checked.workspaces.length}`);
     return { version: WORKSPACES_VERSION, workspaces: checked.workspaces, digest: written.digest };
   }
@@ -538,7 +557,7 @@ export class WorkspacesStore {
     } catch {
       return undefined;
     }
-    const read = readWorkspacesDocument(this.file, {
+    const read = this.config ? this.centralizedRead() : readWorkspacesDocument(this.file, {
       fs: this.fs,
       platform: this.platform,
       log: this.log,

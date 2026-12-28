@@ -449,6 +449,8 @@ export interface CodeGraphDetector {
   locate(): CodeGraphCommand | undefined;
   getCached(workspace: string): CodeGraphAvailability | undefined;
   detect(workspace: string): Promise<CodeGraphAvailability>;
+  /** 请求期只读取 status，不因索引过期主动执行 sync。 */
+  checkStatus(workspace: string, budgetMs?: number): Promise<CodeGraphAvailability>;
   /** `budgetMs` 可选：本次请求剩余预算；status/sync 不得超出，预算耗尽直接判不可用。 */
   ensureFresh(workspace: string, budgetMs?: number): Promise<CodeGraphAvailability>;
   invalidate(workspace: string, reason?: string): void;
@@ -623,20 +625,25 @@ export class CodeGraphDetectorImpl implements CodeGraphDetectLike {
 
   /** 首次检测/重检（不可用不缓存；并发合并）。 */
   detect(workspace: string): Promise<CodeGraphAvailability> {
-    return this.check(workspace);
+    return this.check(workspace, undefined, true);
+  }
+
+  /** 请求期只读取 status。索引有待同步时继续使用现有索引，不执行 sync。 */
+  checkStatus(workspace: string, budgetMs?: number): Promise<CodeGraphAvailability> {
+    return this.check(workspace, budgetMs, false);
   }
 
   /** 请求期新鲜度检查：缓存可用也执行一次 status（必要时 sync）；未缓存走检测。并发单飞。 */
   ensureFresh(workspace: string, budgetMs?: number): Promise<CodeGraphAvailability> {
-    return this.check(workspace, budgetMs);
+    return this.check(workspace, budgetMs, true);
   }
 
   /** 兼容旧名。 */
   checkForRequest(workspace: string): Promise<CodeGraphAvailability> {
-    return this.check(workspace);
+    return this.check(workspace, undefined, true);
   }
 
-  private check(workspace: string, budgetMs?: number): Promise<CodeGraphAvailability> {
+  private check(workspace: string, budgetMs: number | undefined, syncStale: boolean): Promise<CodeGraphAvailability> {
     let normalized: string;
     try {
       normalized = this.normalizedOf(workspace);
@@ -648,17 +655,23 @@ export class CodeGraphDetectorImpl implements CodeGraphDetectLike {
       });
     }
     const key = workspacePathKey(normalized, this.platform);
-    const existing = this.inFlight.get(key);
+    const flightKey = `${key}\0${syncStale ? 'sync' : 'status'}`;
+    const existing = this.inFlight.get(flightKey);
     if (existing !== undefined) return existing;
     let promise!: Promise<CodeGraphAvailability>;
-    promise = this.runCheck(normalized, key, budgetMs).finally(() => {
-      if (this.inFlight.get(key) === promise) this.inFlight.delete(key);
+    promise = this.runCheck(normalized, key, budgetMs, syncStale).finally(() => {
+      if (this.inFlight.get(flightKey) === promise) this.inFlight.delete(flightKey);
     });
-    this.inFlight.set(key, promise);
+    this.inFlight.set(flightKey, promise);
     return promise;
   }
 
-  private async runCheck(normalized: string, key: string, budgetMs?: number): Promise<CodeGraphAvailability> {
+  private async runCheck(
+    normalized: string,
+    key: string,
+    budgetMs: number | undefined,
+    syncStale: boolean,
+  ): Promise<CodeGraphAvailability> {
     const startedAt = Date.now();
     const budgetLeft = (): number | undefined => (
       budgetMs === undefined ? undefined : Math.max(0, Math.floor(budgetMs - (Date.now() - startedAt)))
@@ -691,7 +704,7 @@ export class CodeGraphDetectorImpl implements CodeGraphDetectLike {
     if (parsed === undefined) return fail('status output is not valid JSON');
     if (parsed.initialized !== true) return fail('index not initialized');
     if (!isProjectIndex(parsed, normalized, this.platform)) return fail('index belongs to another workspace');
-    if (isCodeGraphIndexStale(parsed)) {
+    if (syncStale && isCodeGraphIndexStale(parsed)) {
       const syncBudget = budgetLeft();
       if (syncBudget !== undefined && syncBudget <= 0) return fail('budget exhausted before sync');
       const syncTimeoutMs = syncBudget === undefined

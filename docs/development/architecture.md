@@ -22,7 +22,7 @@ Windows 独立服务版的客户端启动 `Synaptex.exe mcp`。宿主验证命�
 
 托盘版和开发环境默认按 `command` 和 `args` 启动包内的 `dist/src/server/mcp-stdio.js`。代理按启动目录选最近的已登记项目，首次调用后固定 ID 与路径，逐次复核。用户安装按数据目录读取服务锁，只用监听成功后发布的本机地址，必要时拉起共享服务。旧 Windows 服务宿主仍可通过本机 HTTP 提问。
 
-`src/integration/agents.ts` 管理 `projects.json` 中的 ID、名称和根路径。启用 HTTP MCP 时，`POST /mcp/<工作区ID>` 为每次请求创建无状态传输和工具实例。项目 MCP 只提供 `synaptex_answer`，接受 `query`、可选的 `source`、`topK` 和兼容字段 `workspace`，后者必须匹配绑定目录。移出登记后旧地址失效。
+`src/integration/agents.ts` 管理服务数据目录 `workspace-config.json` 中的 ID、名称、根路径、知识库组映射和外部目录授权摘要。启用 HTTP MCP 时，`POST /mcp/<工作区ID>` 为每次请求创建无状态传输和工具实例。项目 MCP 只提供 `synaptex_answer`，接受 `query`、可选的 `source`、`topK` 和兼容字段 `workspace`，后者必须匹配绑定目录。移出登记后旧地址失效。
 
 `src/answer/workspace.ts` 先解析工作区文档配置。有效时只使用独立库，配置错误时停止，缺失时才尝试同根映射。项目检索不追加共享源和联邦结果。指定来源时，首轮检索和 DSH 后续工具共用同一来源范围。指定来源或包含发布型目录的工作区要求 DSH 生成答案，失败时返回错误。其他项目保留失败时返回选定范围知识命中的行为。
 
@@ -32,7 +32,7 @@ Windows 独立服务版的客户端启动 `Synaptex.exe mcp`。宿主验证命�
 
 `sync: "publish"` 目录不注册文件监听，也不参与周期清单检查。访问时比较 `.synaptex-revision` 与 SQLite 中保存的目录指纹、收录范围和批次。仅在成功核对完整目录后更新标记。中断、标记变化或内容读取失败时，后续请求会重新核对。
 
-`.synaptex/config.json` 控制收录范围。v1 的来源 ID 固定为 workspace，v2 按来源分配 MarkdownClient 和独立的 URI 前缀。服务数据目录的 `workspace-grants/` 只保存工作区与绝对目录、来源 ID 和过滤条件的授权摘要。选择器返回的凭据仅供对应项目在五分钟内确认一次。移出项目或撤权时释放连接，下一次访问重新校验权限。
+`.synaptex/config.json` 控制收录范围。v1 的来源 ID 固定为 workspace，v2 按来源分配 MarkdownClient 和独立的 URI 前缀。服务数据目录的 `workspace-config.json` 只保存工作区与绝对目录、来源 ID 和过滤条件的授权摘要。选择器返回的凭据仅供对应项目在五分钟内确认一次。移出项目或撤权时释放连接，下一次访问重新校验权限。
 
 文档和全文索引在同一事务内更新，向量推理移出写事务。查询在工作区内按来源 ID 和目录指纹限制候选，所有目录共用一次全文和向量排名，防止每个目录的首条都得到满分。片段输入不变时复用向量，缺失时先提供全文检索。索引仅反映当前磁盘内容。具体切分与融合规则见[本地检索](../knowledge/retrieval.md)。
 
@@ -62,7 +62,7 @@ Windows 独立服务版的客户端启动 `Synaptex.exe mcp`。宿主验证命�
 
 ### 控制台写入与并发冲突
 
-控制台写请求由 `guardWriteRequest` 在读取请求体前校验 JSON 类型、自定义请求头和来源，失败返回 403。`PUT /api/settings/workspaces` 使用 `expectedDigest` 校验独立的 `workspaces.json`。模型与知识源共享服务配置摘要。摘要过期返回 409，客户端应保留草稿并重新获取版本。
+控制台写请求由 `guardWriteRequest` 在读取请求体前校验 JSON 类型、自定义请求头和来源，失败返回 403。`PUT /api/settings/workspaces` 使用 `expectedDigest` 校验集中式 `workspace-config.json` 中的映射视图。模型与知识源共享服务配置摘要。摘要过期返回 409，客户端应保留草稿并重新获取版本。
 
 ### 模型参数和连接测试
 

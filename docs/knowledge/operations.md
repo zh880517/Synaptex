@@ -15,8 +15,7 @@ Windows 独立服务版使用 `%ProgramData%\Synaptex`。托盘版和源码运�
 | 文件 | 用途 |
 | --- | --- |
 | 服务目录的 `config.json` | 模型、知识源与全局检索设置 |
-| `projects.json` | 工作区 ID、根路径和显示名称 |
-| `workspaces.json` | 工作区到知识库组的映射 |
+| `workspace-config.json` | 工作区登记、工作区到知识库组的映射和外部来源授权摘要。服务启动时会从旧的 `projects.json`、`workspaces.json` 与 `workspace-grants/` 迁移，旧文件保留为恢复副本 |
 | 服务目录的 `index.db` | 全局索引、检索记录和反馈 |
 | 独立服务版的 `releases/preferences.json` | 自动检查、下载、安装、通道和检查间隔 |
 | 独立服务版的 `releases/state.json` | 当前版本、回退记录和已处理的最高发布序号 |

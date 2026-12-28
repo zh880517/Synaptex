@@ -1,7 +1,7 @@
 /**
  * workspace 运行期装配（plan.md §3.6）：store + CodeGraph 检测器 + 代码工具后端。
  * 在 `startService` / CLI `commandMcp` 构造一次并跨设置热应用复用（CodeGraph 正缓存不丢）。
- * 构造期零 IO：不读 workspaces.json、不探测 CLI。
+ * 构造期零 IO：不读工作区配置、不探测 CLI。
  */
 import path from 'node:path';
 import { WorkspaceKnowledge } from './knowledge.js';
@@ -15,6 +15,7 @@ import {
 } from './detect.js';
 import { createGrepBackend, type GrepBackend } from './grep.js';
 import { WORKSPACES_FILE_NAME, WorkspacesStore } from './store.js';
+import type { WorkspaceConfigStore } from './config-store.js';
 
 export interface WorkspaceRuntime {
   knowledge: WorkspaceKnowledge;
@@ -41,11 +42,14 @@ export interface WorkspaceRuntimeOptions {
   detector?: CodeGraphDetector;
   codeGraphBackend?: CodeGraphBackend;
   grepBackend?: GrepBackend;
+  /** 服务正式装配时与项目登记、授权共用同一份工作区配置。 */
+  workspaceConfig?: WorkspaceConfigStore;
 }
 
 export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): WorkspaceRuntime {
   const store = options.store ?? new WorkspacesStore({
     file: path.join(options.dataDir, WORKSPACES_FILE_NAME),
+    ...(options.workspaceConfig === undefined ? {} : { config: options.workspaceConfig }),
     ...(options.fs === undefined ? {} : { fs: options.fs }),
     ...(options.timers === undefined ? {} : { timers: options.timers }),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
@@ -80,6 +84,10 @@ export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): Worksp
     ...(options.log === undefined ? {} : { log: options.log }),
   });
 
-  const knowledge = options.knowledge ?? new WorkspaceKnowledge({ log: options.log, dataDir: options.dataDir });
+  const knowledge = options.knowledge ?? new WorkspaceKnowledge({
+    log: options.log,
+    dataDir: options.dataDir,
+    ...(options.workspaceConfig === undefined ? {} : { workspaceConfig: options.workspaceConfig }),
+  });
   return { store, detector, codeGraph, grep, knowledge };
 }

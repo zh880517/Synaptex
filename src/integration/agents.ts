@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { isVisiblePath, validateMarkdownRoot } from '../kb/markdown.js';
@@ -11,6 +11,7 @@ import { ProjectGraph } from '../workspace/project-graph.js';
 import { validateWorkspaceInput, workspacePathKey } from '../workspace/store.js';
 import { pickFolder, type FolderPicker } from './folder-picker.js';
 import { connectProjectAgent, mcpConnection, projectAgents } from './project-files.js';
+import { WorkspaceConfigStore, type WorkspaceProjectConfig } from '../workspace/config-store.js';
 
 const name = z.string().trim().max(80).refine(value => !/[\u0000-\u001f]/.test(value));
 const project = z.object({
@@ -199,9 +200,11 @@ export function buildMcpIntegrationView(url: string, root: string, dir: string) 
   };
 }
 
-/** 注册表独立于旧知识源映射。每次从服务数据目录读，写操作在同一事件循环内完成。 */
+/** 工作区配置从集中式文件读取，写操作在同一事件循环内完成。 */
 export class Projects {
   private readonly file: string;
+  private readonly dataDir: string;
+  private readonly workspaceConfig?: WorkspaceConfigStore;
   private picking = false;
   private selection?: {
     id: unknown; token: string; path: string; expires: number;
@@ -209,25 +212,57 @@ export class Projects {
   };
   private redirectSelection?: { id: string; path: string; token: string; digest: string; configDigest: string; expires: number };
 
-  constructor(dir: string, private readonly graph = new ProjectGraph(), private readonly picker: FolderPicker = pickFolder) {
-    this.file = path.join(dir, 'projects.json');
+  constructor(
+    dir: string,
+    private readonly graph = new ProjectGraph(),
+    private readonly picker: FolderPicker = pickFolder,
+    workspaceConfig?: WorkspaceConfigStore,
+  ) {
+    this.dataDir = dir;
+    this.workspaceConfig = workspaceConfig;
+    this.file = workspaceConfig?.file ?? path.join(dir, 'projects.json');
+  }
+
+  private configStore(): WorkspaceConfigStore | undefined {
+    if (this.workspaceConfig) return this.workspaceConfig;
+    const file = path.join(this.dataDir, 'workspace-config.json');
+    if (!existsSync(file)) return undefined;
+    return new WorkspaceConfigStore(file, {
+      legacyProjectsFile: path.join(this.dataDir, 'projects.json'),
+      legacyMappingsFile: path.join(this.dataDir, 'workspaces.json'),
+      legacyGrantsDir: path.join(this.dataDir, 'workspace-grants'),
+    });
   }
 
   list(): Project[] {
+    const config = this.configStore();
+    if (config) {
+      try {
+        return parseProjects({ version: 1, projects: config.read().projects });
+      } catch {
+        throw new SettingsError('工作区列表无法读取，请检查 workspace-config.json。', { code: 'EUNAVAILABLE' });
+      }
+    }
     const stat = lstatSync(this.file, { throwIfNoEntry: false });
     if (!stat) return [];
     try {
       if (!stat.isFile() || stat.nlink !== 1) throw new Error();
       return parseProjects(JSON.parse(readFileSync(this.file, 'utf8')));
     } catch {
-      throw new SettingsError('工作区列表无法读取，请检查 projects.json。', { code: 'EUNAVAILABLE' });
+      throw new SettingsError('工作区列表无法读取，请检查 workspace-config.json。', { code: 'EUNAVAILABLE' });
     }
   }
 
   private save(projects: Project[]) {
-    writeConfigAtomic(this.file, serializeConfig({ version: 1, projects: projects.map(item => ({
+    const normalized = projects.map(item => ({
       ...item, currentPath: item.path, aliases: item.aliases ?? [],
-    })) }));
+    }));
+    const config = this.configStore();
+    if (config) {
+      config.update(document => ({ ...document, projects: normalized as WorkspaceProjectConfig[] }));
+      return;
+    }
+    writeConfigAtomic(this.file, serializeConfig({ version: 1, projects: normalized }));
   }
 
   find(id: unknown): Project {

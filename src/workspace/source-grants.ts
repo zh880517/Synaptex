@@ -4,6 +4,7 @@ import path from 'node:path';
 import { serializeConfig, writeConfigAtomic } from '../settings/config-store.js';
 import type { DocumentSource } from './knowledge-config.js';
 import { workspacePathKey } from './store.js';
+import type { WorkspaceConfigStore } from './config-store.js';
 
 function hash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -11,7 +12,7 @@ function hash(value: unknown): string {
 
 // 服务端只记本机授权摘要，不从服务设置还原知识库范围。授权随目录、来源 ID 和过滤规则绑定。
 export class SourceGrants {
-  constructor(private readonly dataDir?: string) {}
+  constructor(private readonly dataDir?: string, private readonly config?: WorkspaceConfigStore) {}
 
   private file(root: string) {
     if (!this.dataDir) throw new Error('当前服务未启用外部目录授权');
@@ -23,6 +24,7 @@ export class SourceGrants {
   }
 
   private read(root: string): string[] {
+    if (this.config) return this.config.read().grants[workspacePathKey(root)] ?? [];
     if (!this.dataDir) return [];
     const file = this.file(root);
     const stat = lstatSync(file, { throwIfNoEntry: false });
@@ -44,6 +46,11 @@ export class SourceGrants {
     const granted = this.read(root);
     const next = sources.filter(item => path.isAbsolute(item.root)
       && (item === selected || granted.includes(this.key(root, item)))).map(item => this.key(root, item));
+    if (this.config) {
+      const rootKey = workspacePathKey(root);
+      this.config.update(document => ({ ...document, grants: { ...document.grants, [rootKey]: next } }));
+      return;
+    }
     if (granted.length || next.length) writeConfigAtomic(this.file(root), serializeConfig(next));
   }
 
@@ -51,6 +58,17 @@ export class SourceGrants {
   redirect(previousRoot: string, nextRoot: string): void {
     if (!this.dataDir || workspacePathKey(previousRoot) === workspacePathKey(nextRoot)) return;
     const granted = this.read(previousRoot);
+    if (this.config) {
+      if (granted.length) {
+        const previousKey = workspacePathKey(previousRoot);
+        const nextKey = workspacePathKey(nextRoot);
+        this.config.update(document => ({
+          ...document,
+          grants: { ...document.grants, [nextKey]: granted, [previousKey]: document.grants[previousKey] ?? granted },
+        }));
+      }
+      return;
+    }
     if (granted.length) writeConfigAtomic(this.file(nextRoot), serializeConfig(granted));
   }
 }

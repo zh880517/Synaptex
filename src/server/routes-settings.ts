@@ -40,7 +40,7 @@ const LLM_SAVE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /** `answer` 子键白名单（其余答案参数本期无写路由）。 */
-const ANSWER_KEYS: ReadonlySet<string> = new Set(['mode', 'candidateTopK', 'timeoutMs', 'citationCheck']);
+const ANSWER_KEYS: ReadonlySet<string> = new Set(['useDsh', 'mode', 'candidateTopK', 'timeoutMs', 'citationCheck']);
 
 /**
  * `POST /api/settings/llm/test` 的未知顶层字段白名单（D5 / Q5 同口径）；

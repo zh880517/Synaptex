@@ -68,6 +68,7 @@ import { UpdateManager } from './updates.js';
 import type { InstanceLock } from './instance-lock.js';
 import { createHistoryStore } from './history.js';
 import type { HistoryStore } from './history.js';
+import { WorkspaceConfigStore } from '../workspace/config-store.js';
 
 export type { AssembleInput, DisposableAnswer };
 
@@ -296,6 +297,24 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     );
   }
 
+  // 工作区登记、映射和外部目录授权统一收敛到 workspace-config.json；旧文件只用于一次性迁移和人工恢复。
+  // 注入自定义文件系统的测试仍走旧映射文件，以便验证不可读文件的错误契约。
+  const workspaceConfig = options.workspaceRuntime?.fs ? undefined : new WorkspaceConfigStore(path.join(dir, 'workspace-config.json'), {
+    legacyProjectsFile: path.join(dir, 'projects.json'),
+    legacyMappingsFile: path.join(dir, 'workspaces.json'),
+    legacyGrantsDir: path.join(dir, 'workspace-grants'),
+  });
+  if (workspaceConfig) {
+    try {
+      workspaceConfig.migrate();
+    } catch (err) {
+      throw new ServiceStartError(
+        `服务启动失败：工作区配置无法加载（${workspaceConfig.file}）。原因：${messageOf(err)}。`,
+        { code: 'ECONFIG', cause: err },
+      );
+    }
+  }
+
   const configPath = path.join(dir, 'config.json');
   let config: AppConfig;
   if (options.config !== undefined) {
@@ -510,6 +529,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     const workspaceRuntime = createWorkspaceRuntime({
       ...(options.workspaceRuntime ?? {}),
       dataDir: dir,
+      ...(workspaceConfig === undefined ? {} : { workspaceConfig }),
       log: options.workspaceRuntime?.log ?? info,
     });
     documents = workspaceRuntime.knowledge;
@@ -627,7 +647,7 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
         }
         return closed;
       },
-      projects: new Projects(dir),
+      projects: workspaceConfig === undefined ? new Projects(dir) : new Projects(dir, undefined, undefined, workspaceConfig),
       history,
       log: info,
     };
@@ -671,8 +691,9 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
         : `索引: ${counts.documents} docs / ${counts.sections} sections`,
     );
     const { answer, sectionsBound } = initial;
-    const missing = keySource === 'none' ? '需要 LLM key' : !sectionsBound ? '需要先建立章节索引' : '请查看诊断日志';
-    info(`LLM answer: ${answer ? `on (DSH/${config.llm?.model ?? 'unknown'})` : `off（/api/answer ${missing}）`}`);
+    const directKb = config.answer?.useDsh === false;
+    const missing = directKb ? '请开启 DSH 或检查章节索引' : keySource === 'none' ? '需要 LLM key' : !sectionsBound ? '需要先建立章节索引' : '请查看诊断日志';
+    info(`LLM answer: ${answer ? (directKb ? 'on (KB direct)' : `on (DSH/${config.llm?.model ?? 'unknown'})`) : `off（/api/answer ${missing}）`}`);
     info(`LLM key: source=${keySource}`);
     info(`DSH profile: ${profile.paths.dir}`);
     logFederationBanner(config, components.current().memoryTools, info);

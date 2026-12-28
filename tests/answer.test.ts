@@ -91,6 +91,34 @@ test('AnswerService：gateway 结果 → section 正文 → answer', async () =>
   assert.equal(result.degraded, false);
 });
 
+test('AnswerService：关闭 DSH 时直接返回知识库命中且不调用回答器', async () => {
+  const gateway: GatewayRunner = {
+    async search(query) {
+      return {
+        query,
+        results: [{ uri: 'viking://kb/A.md', heading: '施法主链路', rank: 1, score: 0.9, lexical: 0.9, snippet: '命中片段' }],
+        latencyMs: 1,
+        degraded: false,
+      };
+    },
+  };
+  const store: SectionStore = {
+    getSections: () => [{ uri: 'viking://kb/A.md', heading: '施法主链路', level: 2, text: '施法链路从 UI 开始，经过逻辑校验。' }],
+  };
+  let calls = 0;
+  const answerer = { answer: async () => { calls += 1; throw new Error('DSH 不应被调用'); } } as unknown as LlmAnswerer;
+  const service = new AnswerService({
+    gateway, sections: store, fastAnswerer: answerer, deepAnswerer: answerer,
+    useDsh: false, citationCheck: 'off',
+  });
+  const result = await service.answer('施法链路');
+  assert.equal(calls, 0);
+  assert.equal(result.mode, 'fast');
+  assert.equal(result.degraded, false);
+  assert.equal(result.answer.points[0]?.text, '施法链路从 UI 开始，经过逻辑校验。');
+  assert.deepEqual(result.answer.citations, ['viking://kb/A.md#施法主链路']);
+});
+
 test('AnswerService：auto 复杂问题走 deep，deep 失败降级 fast', async () => {
   const digest: AnswerDigest = {
     points: [{ text: '答案', citations: ['viking://kb/A.md#施法主链路'] }],

@@ -78,6 +78,7 @@ describe('R5 workspace runtime 跨热应用复用（行为级）', () => {
         locate: () => baseDetector.locate(),
         getCached: (value) => baseDetector.getCached(value),
         detect: (value) => baseDetector.detect(value),
+        checkStatus: (value, budget) => baseDetector.checkStatus(value, budget),
         ensureFresh: (value, budget) => {
           ensureFreshCalls.push({ workspace: value, ...(budget === undefined ? {} : { budget }) });
           return baseDetector.ensureFresh(value, budget);

@@ -6,7 +6,7 @@ import { lookup, pointer, requestContext } from '../kb/pointer.js';
  *
  * 校验 workspace → 查映射（组 source +启用 global）→ 有组时 KB 检索一次（空/低分/degraded/
  * partial 都不弃权，seeds 交给 DSH）→ CodeGraph 状态检查（仅当 DSH 可用）→ 内嵌 DSH workspace
- * 流程 → 纯文本答案或 KB 回退信号（不携带代码结果/DSH 提示）。
+ * 流程 → 纯文本答案或 KB 回退信号（不携带代码结果/DSH 提示）。关闭 DSH 时在检索后直接回退 KB。
  */
 import type {
   GatewayRunner,
@@ -43,6 +43,8 @@ export interface WorkspaceAnswerServiceDeps {
   grepBackend?: GrepBackend;
   /** 内嵌 DSH workspace runner；缺省/不可用仅回退 KB（不触发 CodeGraph 检测）。 */
   dsh?: WorkspaceDshRunner;
+  /** 是否调用 DSH 生成工作区回答；缺省 true 以保持原行为。 */
+  useDsh?: boolean;
   maxAnswerChars?: number;
   topKDefault?: number;
   log?: (line: string) => void;
@@ -152,7 +154,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     }
 
     const fallback = (): WorkspaceAnswerResult => {
-      if (source !== undefined || documentGateway?.requireDsh) {
+      if (this.deps.useDsh !== false && (source !== undefined || documentGateway?.requireDsh)) {
         throw new WorkspaceInputError('DSH 未能生成答案，请检查模型设置或稍后重试。');
       }
       return {
@@ -164,9 +166,12 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
         ...(partial ? { partial: true } : {}),
         ...(sourcesField === undefined ? {} : { sources: sourcesField }),
         ...(kbError === undefined ? {} : { error: kbError }),
+        ...(this.deps.useDsh === false ? { dshDisabled: true } : {}),
         latencyMs: elapsed(),
       };
     };
+
+    if (this.deps.useDsh === false) return fallback();
 
     // 3) 无 DSH（无 key/未注入）：仅回退 KB，不触发 CodeGraph 检测/代码读取。
     const dsh = this.deps.dsh;
@@ -181,17 +186,13 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     if (!documentGateway || input.projectBound) {
       try {
         const budget = Math.max(1, remaining());
-        const status = typeof this.deps.codeGraph.ensureFresh === 'function'
-          ? await withWorkspaceTimeout(
-            this.deps.codeGraph.ensureFresh(workspace, budget),
-            budget,
-            'codegraph check timeout',
-          )
-          : await withWorkspaceTimeout(
-            this.deps.codeGraph.detect(workspace),
-            budget,
-            'codegraph detect timeout',
-          );
+        // 问答只读取 CodeGraph 状态，不主动同步过期索引。显式同步仍由 CodeGraph
+        // 管理操作负责，避免一次提问被大型工作区的 sync 占满剩余预算。
+        const status = await withWorkspaceTimeout(
+          this.deps.codeGraph.checkStatus(workspace, budget),
+          budget,
+          'codegraph check timeout',
+        );
         available = status.available === true;
       } catch (error) {
         this.log(`[workspace] codegraph check failed for ${workspace}: ${errorMessage(error)}`);

@@ -69,6 +69,11 @@ function fakeDetector(status: { available: boolean; cliVersion?: string; indexSt
     locate: () => ({ command: 'codegraph', args: [] }),
     getCached: () => undefined,
     detect: async () => ({ ...status, checkedAt: status.checkedAt ?? 1 }),
+    checkStatus: async (workspace: string) => {
+      calls.push(workspace);
+      if (status.available === false && status.lastError === '__throw__') throw new Error('detect boom');
+      return { ...status, checkedAt: status.checkedAt ?? 1 };
+    },
     ensureFresh: async (workspace: string) => {
       calls.push(workspace);
       if (status.available === false && status.lastError === '__throw__') throw new Error('detect boom');
@@ -91,6 +96,32 @@ async function withDir<T>(prefix: string, run: (dir: string) => Promise<T> | T):
 }
 
 describe('T6 WorkspaceAnswerService：KB 范围与流程', () => {
+  it('关闭 DSH 时直接返回 KB 回退结果，不检查 CodeGraph 或调用 DSH', async () => {
+    await withDir('answer-ws-no-dsh-', async (dir) => {
+      const store = makeStoreWith(dir, [{ path: dir, group: 'g' }]);
+      const gw = fakeGateway({
+        query: 'q', results: [hit('viking://kb/s1')], latencyMs: 1, degraded: false,
+      });
+      const detector = fakeDetector({ available: true });
+      let dshCalls = 0;
+      const service = new WorkspaceAnswerService({
+        gateway: gw.gateway,
+        sections: undefined,
+        workspaces: store,
+        sources: () => [sourceConfig('g')],
+        codeGraph: detector.detector,
+        dsh: { async answerWorkspace() { dshCalls += 1; return 'unexpected'; } },
+        useDsh: false,
+      });
+      const result = await service.answerWorkspace({ query: 'q', workspace: dir });
+      assert.equal(result.answered, false);
+      assert.equal(result.dshDisabled, true);
+      assert.deepEqual(result.results.map(row => row.uri), ['viking://kb/s1']);
+      assert.equal(dshCalls, 0);
+      assert.deepEqual(detector.calls, []);
+    });
+  });
+
   it('有组：KB context = workspaceScope{sourceIds:[g],includeGlobal:true} + federation:false；seeds 交给 DSH', async () => {
     await withDir('answer-ws-mapped-', async (dir) => {
       const workspace = dir;
@@ -163,6 +194,28 @@ describe('T6 WorkspaceAnswerService：KB 范围与流程', () => {
       clock = 100;
       await service.answerWorkspace({ query: 'q2', workspace, topK: 5 });
       assert.equal(gw.calls[1]?.topK, 5);
+    });
+  });
+
+  it('工作区问答只检查 CodeGraph 状态，不主动调用 ensureFresh 同步', async () => {
+    await withDir('answer-ws-cg-status-', async (dir) => {
+      const store = makeStoreWith(dir, [{ path: dir, group: 'g' }]);
+      const gateway = fakeGateway({ query: 'q', results: [], latencyMs: 1, degraded: false });
+      const detector = fakeDetector({ available: true, indexState: 'stale' });
+      (detector.detector as unknown as { ensureFresh: () => Promise<never> }).ensureFresh =
+        () => { throw new Error('unexpected CodeGraph sync'); };
+      const service = new WorkspaceAnswerService({
+        gateway: gateway.gateway,
+        sections: undefined,
+        workspaces: store,
+        sources: () => [sourceConfig('g')],
+        codeGraph: detector.detector,
+        dsh: { async answerWorkspace() { return 'answer'; } },
+      });
+      const result = await service.answerWorkspace({ query: 'q', workspace: dir });
+      assert.equal(result.answered, true);
+      assert.equal(result.text, 'answer');
+      assert.deepEqual(detector.calls, [dir]);
     });
   });
 
@@ -773,7 +826,7 @@ describe('T6 WorkspaceAnswerService 单一 deadline（CR-2 / D2）', () => {
     });
   });
 
-  it('fake ensureFresh 永不 resolve：限时回退 KB（不卡在 CodeGraph status/sync）', async () => {
+  it('fake CodeGraph status 永不 resolve：限时回退 KB（不卡在 CodeGraph status）', async () => {
     await withDir('answer-ws-deadline-cg-', async (dir) => {
       const workspace = dir;
       const store = makeStoreWith(dir, [{ path: workspace, group: 'g' }]);
@@ -784,7 +837,7 @@ describe('T6 WorkspaceAnswerService 单一 deadline（CR-2 / D2）', () => {
         degraded: false,
       });
       const detector = fakeDetector().detector;
-      (detector as unknown as { ensureFresh: (ws: string, budget?: number) => Promise<never> }).ensureFresh =
+      (detector as unknown as { checkStatus: (ws: string, budget?: number) => Promise<never> }).checkStatus =
         () => new Promise<never>(() => undefined);
       let dshCalls = 0;
       const service = new WorkspaceAnswerService({
@@ -865,7 +918,7 @@ describe('T6 WorkspaceAnswerService 单一 deadline（CR-2 / D2）', () => {
       assert.equal(result.degraded, true);
       assert.match(String(result.error), /workspace kb search timeout/i);
       assert.equal(dshCalls, 0, '预算到点不得再启动 DSH');
-      assert.equal(det.calls.length, 0, '预算到点不得再做 CodeGraph ensureFresh');
+      assert.equal(det.calls.length, 0, '预算到点不得再做 CodeGraph status');
     });
   });
 });

@@ -19,7 +19,7 @@ import {
 
 export interface WorkspacesSettingsDeps {
   settings: { config(): AppConfig };
-  /** 缺省 `<dataDir>/workspaces.json`；也可直接传 dataDir 或 store。 */
+  /** 缺省兼容文件 `<dataDir>/workspaces.json`；正式服务由 runtime 注入集中式 store。 */
   file?: string;
   dataDir?: string;
   store?: WorkspacesStore;

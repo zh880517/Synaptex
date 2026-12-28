@@ -12,11 +12,13 @@ import type { GatewayConfig, KbFileRef } from '../types.js';
 import { SourceGrants } from './source-grants.js';
 import { publicationRevision, documentSources, type DocumentSource, matchesDocument, mayContainDocument, readKnowledgeConfig, type KnowledgeConfig } from './knowledge-config.js';
 import { workspacePathKey } from './store.js';
+import type { WorkspaceConfigStore } from './config-store.js';
 
 const SOURCE = 'workspace';
 type Mount = DocumentSource & { directory: string; client: MarkdownClient };
 interface Options {
   dataDir?: string;
+  workspaceConfig?: WorkspaceConfigStore;
   log?: (message: string) => void;
   embed?: typeof embedLocal;
   idleMs?: number;
@@ -55,7 +57,7 @@ export class WorkspaceKnowledge {
   readonly grants: SourceGrants;
 
   constructor(private readonly options: Options = {}) {
-    this.grants = new SourceGrants(options.dataDir);
+    this.grants = new SourceGrants(options.dataDir, options.workspaceConfig);
   }
 
   async resolve(root: string, config: GatewayConfig): Promise<Gateway | undefined> {

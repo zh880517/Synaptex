@@ -371,6 +371,11 @@
                 </div>
                 <div class="form-grid">
                   <div class="syn-field">
+                    <label for="llm-answer-use-dsh">回答方式</label>
+                    <label class="syn-check"><input id="llm-answer-use-dsh" data-field="answer.useDsh" type="checkbox" /> 使用 DSH 生成回答</label>
+                    <p class="syn-hint">关闭后直接返回知识库命中内容，不调用 DSH。</p>
+                  </div>
+                  <div class="syn-field">
                     <label for="llm-answer-mode">答案模式</label>
                     <select id="llm-answer-mode" data-field="answer.mode">
                       <option value="auto">自动</option>

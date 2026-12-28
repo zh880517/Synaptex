@@ -293,7 +293,7 @@ async function answerWorkspaceBranch(
   if (result.answered === true && typeof result.text === 'string' && result.text.trim() !== '') {
     return textResult(result.text);
   }
-  if (source !== undefined) return dshUnavailable();
+  if (source !== undefined && result.dshDisabled !== true) return dshUnavailable();
   return jsonResult(fallbackFrom(result.query || query, {
     results: result.results,
     degraded: result.degraded,

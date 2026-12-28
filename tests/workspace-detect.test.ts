@@ -189,6 +189,16 @@ describe('T4 CodeGraph 检测：status/sync/缓存', () => {
     assert.equal(detector.getCached(WS), undefined);
   });
 
+  it('checkStatus 只读取过期状态，不主动 sync 并保留已有索引可用性', async () => {
+    const { run, calls } = recording(() => ok(status({ state: 'stale', modified: 2 })));
+    const detector = createCodeGraphDetector({ platform: 'linux', locate: () => FAKE_CLI, run });
+    const result = await detector.checkStatus(WS);
+    assert.equal(result.available, true);
+    assert.equal(result.indexState, 'stale');
+    assert.deepEqual(calls.map((call) => call.args), [['status', '--json', WS]]);
+    assert.equal(calls.some((call) => call.args[0] === 'sync'), false);
+  });
+
   it('status 未初始化 / 坏 JSON / 非零 / 超时 → 不可用（不缓存）', async () => {
     const cases: Array<() => CommandResult> = [
       () => ok(status({ initialized: false })),

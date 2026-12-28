@@ -151,6 +151,8 @@ export interface AnswerBudget {
 }
 
 export interface AnswerConfig {
+  /** 是否使用 DSH 生成回答；关闭时直接返回知识库命中内容。 */
+  useDsh: boolean;
   mode: AnswerMode;
   candidateTopK: number;
   timeoutMs: number;
@@ -235,6 +237,8 @@ export interface WorkspaceAnswerResult {
   partial?: boolean;
   sources?: string[];
   error?: string;
+  /** 服务端显式关闭 DSH 时为 true，MCP 可直接返回检索命中。 */
+  dshDisabled?: boolean;
   latencyMs: number;
 }
 

@@ -1,6 +1,7 @@
 import type { AnswerBudget, AnswerConfig } from '../types.js';
 
 export const DEFAULT_ANSWER = Object.freeze({
+  useDsh: true,
   mode: 'auto',
   candidateTopK: 15,
   timeoutMs: 30_000,

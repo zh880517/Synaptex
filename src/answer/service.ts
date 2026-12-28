@@ -41,6 +41,8 @@ export interface AnswerServiceOptions {
   sections: SectionStore;
   fastAnswerer: Answerer;
   deepAnswerer: Answerer;
+  /** 是否调用 DSH 生成回答；关闭时直接返回知识库命中内容。 */
+  useDsh?: boolean;
   verifier?: CitationVerifier;
   mode?: AnswerMode;
   candidateTopK?: number;
@@ -76,6 +78,7 @@ export class AnswerService implements AnswerRunner {
   private readonly sections: SectionStore;
   private readonly fastAnswerer: Answerer;
   private readonly deepAnswerer: Answerer;
+  private readonly useDsh: boolean;
   private readonly verifier: CitationVerifier | undefined;
   private readonly mode: AnswerMode;
   private readonly candidateTopK: number;
@@ -97,6 +100,7 @@ export class AnswerService implements AnswerRunner {
     this.sections = options.sections;
     this.fastAnswerer = options.fastAnswerer;
     this.deepAnswerer = options.deepAnswerer;
+    this.useDsh = options.useDsh ?? DEFAULT_ANSWER.useDsh;
     this.verifier = options.verifier;
     this.mode = options.mode ?? DEFAULT_ANSWER.mode;
     this.candidateTopK = options.candidateTopK ?? DEFAULT_ANSWER.candidateTopK;
@@ -194,6 +198,12 @@ export class AnswerService implements AnswerRunner {
     // 部分 source 失败（partial + error）不改变 degraded/abstain 语义，但故障信息必须带出去：
     // 否则调用方会把“某 source 故障导致覆盖面缩小/结果为空”误读为“KB 没有内容”。
     const partialError = response.partial === true && response.error ? response.error : undefined;
+    if (!this.useDsh && response.results.length > 0) {
+      const reader = this.gateway.sectionsFor?.(context) ?? this.sections;
+      const candidates = this.collectSections(response.results, reader);
+      const answer = directKnowledgeAnswer(query, candidates, response.results);
+      return this.result(query, answer, response.results, started, 'fast', partialError, meta);
+    }
     // answerability 门禁：检索后、fast/deep 之前；正确弃权不算 degraded。
     if (this.answerability !== 'off') {
       const assessment = assessAnswerability(response.results, {
@@ -478,6 +488,28 @@ function isConfident(answer: AnswerDigest, results: readonly SearchHit[]): boole
 
 function emptyAnswer(): AnswerDigest {
   return { points: [], citations: [], chars: 0, tokensEstimate: 0 };
+}
+
+/** DSH 关闭时保留检索证据，直接返回章节中的命中句或检索片段。 */
+function directKnowledgeAnswer(
+  query: string,
+  candidates: readonly AnswerSection[],
+  results: readonly SearchHit[],
+): AnswerDigest {
+  const distilled = distillAnswer(query, candidates);
+  if (distilled.points.length > 0) return distilled;
+  const points: AnswerPoint[] = [];
+  let chars = 0;
+  for (const result of results) {
+    const text = result.snippet.trim();
+    if (text === '' || points.length >= 5 || chars + text.length > 600) continue;
+    const citation = `${result.uri}#${result.heading}`;
+    points.push({ text, citations: [citation] });
+    chars += text.length;
+  }
+  return points.length === 0
+    ? emptyAnswer()
+    : { points, citations: [...new Set(points.flatMap(point => point.citations))], chars, tokensEstimate: Math.ceil(chars / 2) };
 }
 
 function errorMessage(error: unknown): string {
