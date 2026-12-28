@@ -256,6 +256,14 @@ describe('T8 托盘宿主契约（静态 + 解析）', () => {
     assert.match(trayPs1, /Reset-ShutdownRequest/);
   });
 
+  it('附着服务的健康检查不阻塞托盘菜单消息循环', () => {
+    assert.match(trayPs1, /function Start-ServiceHealthProbe/);
+    assert.match(trayPs1, /function Complete-ServiceHealthProbe/);
+    assert.match(trayPs1, /AttachedHealthProbe/);
+    assert.match(trayPs1, /if \(\$null -eq \$script:Notify\)/);
+    assert.match(trayPs1, /if \(\$null -eq \$healthy\) \{ break \}/);
+  });
+
   it('R-60：F2 不可恢复失败必须「先 Stop-TrayUi 再 return 1」，且 Stop-TrayUi 定义/调用成对', () => {
     // 缺口（t9-plan §2.5）：上面只断言了 hint 类型与气泡，**没锁清理顺序**——
     // 顺序写反（先 return 1 再清理）会留下后台图标/未释放的 UI 资源，而静态断言看不出来。

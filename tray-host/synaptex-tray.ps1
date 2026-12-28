@@ -112,6 +112,7 @@ $script:Notify = $null
 $script:TrayArtwork = $null
 $script:Menu = $null
 $script:MenuItems = @{}
+$script:AttachedHealthProbe = $null
 $script:Watchdog = $null
 
 # ---------------------------------------------------------------------------
@@ -412,6 +413,53 @@ function Test-ServiceHealth {
             $payload.serverTime -match '^\d{4}-\d{2}-\d{2}T')
     } catch {
         return $false
+    }
+}
+
+# 附着外部服务时不要在 WinForms UI 线程同步等待网络超时。
+function Start-ServiceHealthProbe {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][int]$TimeoutMs
+    )
+
+    if ($Url -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}/?$') {
+        return [pscustomobject]@{ Client = $null; Task = $null; Failed = $true }
+    }
+    $client = New-Object System.Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromMilliseconds([Math]::Max(100, $TimeoutMs))
+    try {
+        $task = $client.GetAsync($Url.TrimEnd('/') + '/health')
+        return [pscustomobject]@{ Client = $client; Task = $task; Failed = $false }
+    } catch {
+        try { $client.Dispose() } catch { }
+        return [pscustomobject]@{ Client = $null; Task = $null; Failed = $true }
+    }
+}
+
+# 返回 `$null` 表示请求仍在进行，避免阻塞菜单消息循环。
+function Complete-ServiceHealthProbe {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)]$Probe)
+
+    if ($Probe.Failed -or $null -eq $Probe.Task) { return $false }
+    if (-not $Probe.Task.IsCompleted) { return $null }
+    $response = $null
+    try {
+        if ($Probe.Task.IsCanceled -or $Probe.Task.IsFaulted) { return $false }
+        $response = $Probe.Task.GetAwaiter().GetResult()
+        if ([int]$response.StatusCode -ne 200) { return $false }
+        $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        $payload = $body | ConvertFrom-Json -ErrorAction Stop
+        return ($payload.status -ceq 'ok' -and $payload.project -is [string] -and
+            $payload.kbUri -is [string] -and $payload.serverTime -is [string] -and
+            $payload.serverTime -match '^\d{4}-\d{2}-\d{2}T')
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $response) { try { $response.Dispose() } catch { } }
+        if ($null -ne $Probe.Client) { try { $Probe.Client.Dispose() } catch { } }
     }
 }
 
@@ -1041,7 +1089,19 @@ function Invoke-WatchdogTick {
                 break
             }
             'Attached' {
-                if (Test-ServiceHealth -Url $script:ServiceUrl -TimeoutMs $script:HealthProbeTimeoutMs) {
+                $healthy = $null
+                if ($null -eq $script:Notify) {
+                    # dot-source 行为探针保留同步 fake，真实 UI 走异步请求。
+                    $healthy = Test-ServiceHealth -Url $script:ServiceUrl -TimeoutMs $script:HealthProbeTimeoutMs
+                } elseif ($null -eq $script:AttachedHealthProbe) {
+                    $script:AttachedHealthProbe = Start-ServiceHealthProbe -Url $script:ServiceUrl -TimeoutMs $script:HealthProbeTimeoutMs
+                    break
+                } else {
+                    $healthy = Complete-ServiceHealthProbe -Probe $script:AttachedHealthProbe
+                    if ($null -eq $healthy) { break }
+                    $script:AttachedHealthProbe = $null
+                }
+                if ($healthy) {
                     $script:HealthFailStreak = 0
                 } else {
                     $script:HealthFailStreak += 1
@@ -1157,6 +1217,10 @@ function Stop-TrayUi {
         if ($null -ne $script:Notify) { $script:Notify.Visible = $false; $script:Notify.Dispose() }
     } catch { }
     $script:Notify = $null
+    if ($null -ne $script:AttachedHealthProbe) {
+        if ($null -ne $script:AttachedHealthProbe.Client) { try { $script:AttachedHealthProbe.Client.Dispose() } catch { } }
+        $script:AttachedHealthProbe = $null
+    }
     if ($null -ne $script:TrayArtwork) { $script:TrayArtwork.Dispose(); $script:TrayArtwork = $null }
     try {
         if ($null -ne $script:Menu) { $script:Menu.Dispose() }
