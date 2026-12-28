@@ -56,7 +56,7 @@ Windows 独立服务版自带 Node，无需另装 Node 或 npm。托盘版安装
 
 ## 托盘版开启或取消登录后自动启动
 
-默认不随登录启动。首次安装可加 `-Autostart`，已安装后使用包内的 `tray-host/install.ps1 -Enable` 或 `-Disable` 管理启动文件夹快捷方式。关闭浏览器不会停止服务，需要停止时从托盘菜单退出。
+默认不随登录启动。安装时加 `-Autostart` 即可创建原生 `SynaptexTray.exe` 的启动文件夹快捷方式。关闭浏览器不会停止服务，需要停止时从托盘菜单退出。
 
 ## 启动后没有托盘图标，服务也打不开
 
@@ -77,8 +77,8 @@ Windows 独立服务版自带 Node，无需另装 Node 或 npm。托盘版安装
 
 ## 发布包托盘使用哪种宿主
 
-`deploy/install.ps1` 安装的托盘版通过 `wscript.exe` 隐藏启动包内的 `tray-host/synaptex-tray.ps1`。独立服务版的 `Synaptex.exe tray` 使用原生 WinForms 宿主，两条发布链不同，更新其中一条不会替换另一条。
+`deploy/install.ps1` 安装的托盘版通过包内的 `tray-host/SynaptexTray.exe` 启动原生 WinForms 宿主。独立服务版的 `Synaptex.exe tray` 也使用原生宿主，两条发布链分别携带自己的托盘可执行文件。
 
 ## 托盘右键菜单点击没有反应
 
-发布包托盘的健康检查不能在 WinForms UI 线程同步等待服务超时，否则服务不可达时菜单消息会被阻塞。新版已将附着外部服务的健康检查改为异步轮询；若旧版能显示菜单但点击无效，请停止旧托盘并更新托盘版安装包，不需要重建索引或重新配置 MCP。
+发布包托盘使用异步健康轮询，不会在 WinForms UI 线程同步等待服务超时。若旧版能显示菜单但点击无效，请停止旧托盘并更新托盘版安装包，不需要重建索引或重新配置 MCP。

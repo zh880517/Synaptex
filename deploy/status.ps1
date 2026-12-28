@@ -53,7 +53,7 @@ function Invoke-SynaptexStatusMain {
             $shortcutPath = Get-SynaptexShortcutPath -Kind $item.Kind -Dir $dir
             if (-not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
                 Write-Host ('    ' + $item.Kind + '：不存在（' + $shortcutPath + '）')
-            } elseif (Test-SynaptexShortcutOwned -ShortcutPath $shortcutPath -VbsPath $paths.TrayVbs) {
+            } elseif (Test-SynaptexShortcutOwned -ShortcutPath $shortcutPath -TargetPath $paths.TrayExe) {
                 Write-Host ('    ' + $item.Kind + '：指向本安装（' + $shortcutPath + '）')
             } else {
                 Write-Host ('    ' + $item.Kind + '：存在但不属于本安装（不会删除；' + $shortcutPath + '）') -ForegroundColor Yellow

@@ -220,7 +220,7 @@ describe('T8 托盘宿主契约（静态 + 解析）', () => {
   });
 
   it('文档一致性：根 README 给托盘启动入口与「无控制台」，托盘 README 给自启/日志/安全边界', () => {
-    assert.match(rootReadme, /tray-host\/synaptex-tray\.vbs/);
+    assert.match(rootReadme, /tray-host\/SynaptexTray\.exe/);
     assert.match(rootReadme, /无控制台/);
     assert.match(rootReadme, /tray\.log/);
     assert.match(rootReadme, /install\.ps1/);

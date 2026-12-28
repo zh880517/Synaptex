@@ -87,7 +87,7 @@ function Invoke-SynaptexInstallMain {
         [void](New-Item -ItemType Directory -Path $stageDir -ErrorAction Stop)
         $moved = $false
         $createdShortcuts = @()
-        $vbsPath = $null
+        $trayExe = $null
         try {
             $stage = Initialize-SynaptexStage -PackagePath $packageFull -StageDir $stageDir -NpmCmd $npm -InstalledBy 'deploy/install.ps1'
             Write-Host ('依赖已装好：@synaptex/cli ' + $stage.Version + '（staging）')
@@ -107,7 +107,7 @@ function Invoke-SynaptexInstallMain {
             $moved = $true
 
             $packageRoot = Join-Path $targetDir 'node_modules\@synaptex\cli'
-            $vbsPath = Join-Path $packageRoot 'tray-host\synaptex-tray.vbs'
+            $trayExe = Join-Path $packageRoot 'tray-host\SynaptexTray.exe'
             $shortcutSpecs = @()
             $shortcutSpecs += @{
                 Path = Get-SynaptexShortcutPath -Kind StartMenu -Dir $startMenu
@@ -126,8 +126,8 @@ function Invoke-SynaptexInstallMain {
                 }
             }
             foreach ($spec in $shortcutSpecs) {
-                if (Test-SynaptexShortcutOwned $spec.Path $vbsPath) { continue }
-                New-SynaptexShortcut -ShortcutPath $spec.Path -VbsPath $vbsPath `
+                if (Test-SynaptexShortcutOwned $spec.Path $trayExe) { continue }
+                New-SynaptexShortcut -ShortcutPath $spec.Path -TargetPath $trayExe `
                     -WorkingDirectory $packageRoot -Description $spec.Description
                 $createdShortcuts += [pscustomobject]@{ Path = $spec.Path }
                 Write-Host ('快捷方式：' + $spec.Path)
@@ -137,7 +137,7 @@ function Invoke-SynaptexInstallMain {
             Write-Host ('Synaptex 已安装：' + $stage.Version)
             Write-Host ('  安装目录：' + $targetDir)
             Write-Host ('  数据目录：' + $dataDir + '（保留现有配置；首次启动自动使用默认值）')
-            Write-Host ('  开机自启：' + $(if ($Autostart) { '已创建启动文件夹快捷方式' } else { '未启用（需要时运行已安装包的 tray-host\install.ps1 -Enable，或重新安装时加 -Autostart）' }))
+            Write-Host ('  开机自启：' + $(if ($Autostart) { '已创建启动文件夹快捷方式' } else { '未启用（重新安装时加 -Autostart）' }))
             Write-Host '  首次配置：从开始菜单启动 Synaptex（托盘图标）→ 管理页 http://127.0.0.1:4318/settings'
             Write-Host '            在「状态与设置」中配置 LLM 与 OpenViking 源并保存；密钥不回显，API key 只经 DPAPI 保存。'
             Write-Host ('  更新：deploy\update.ps1 -Package <新版 .tgz> -InstallDir "' + $targetDir + '"')
@@ -145,9 +145,9 @@ function Invoke-SynaptexInstallMain {
             return 0
         } catch {
             $failure = $_
-            if ($createdShortcuts.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($vbsPath)) {
+            if ($createdShortcuts.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($trayExe)) {
                 foreach ($created in $createdShortcuts) {
-                    try { [void](Remove-SynaptexShortcut -ShortcutPath $created.Path -VbsPath $vbsPath) } catch { }
+                    try { [void](Remove-SynaptexShortcut -ShortcutPath $created.Path -TargetPath $trayExe) } catch { }
                 }
             }
             if (-not $moved -and (Test-Path -LiteralPath $stageDir)) {

@@ -582,7 +582,7 @@ describe('T8 独立验收：常量 / 状态 / 日志 / 文档（静态）', () =
 
   it('文档一致性：根 README 托盘入口、tray README 章节、architecture 托盘宿主', () => {
     const root = readText(ROOT_README);
-    for (const needle of ['tray-host/synaptex-tray.vbs', '无控制台', 'tray.log', 'install.ps1', '/settings', '托盘']) {
+    for (const needle of ['tray-host/SynaptexTray.exe', '无控制台', 'tray.log', 'install.ps1', '/settings', '托盘']) {
       assert.ok(root.includes(needle), `根 README 缺少 ${needle}`);
     }
     const trayReadme = readText(TRAY_README);

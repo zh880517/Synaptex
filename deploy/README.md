@@ -32,7 +32,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 2. 在 `<InstallDir 的父目录>\.synaptex-staging-<名>-<随机>` 里 `npm install --omit=dev --no-save <tgz>` 安装运行依赖。
 3. 校验包布局（`dist/src/server/main.js`、`profiles/`、`web/`、`tray-host/`、`deploy/`）并做**隔离数据目录**的真实健康检查：启动服务 → `GET /health` 200 → `POST /api/shutdown` 202 → 进程退出码 0。失败会清理 staging，不会留下半安装目录。
 4. 把 staging 移入安装目录，写 `synaptex-install.json`（版本、包名、sha256、时间、安装者；是卸载/更新认领目录的唯一标记）。
-5. 创建开始菜单快捷方式 `Synaptex.lnk`（`-DesktopShortcut` 加桌面同名快捷方式；`-Autostart` 加启动文件夹 `Synaptex 托盘.lnk`）。快捷方式目标固定为 `wscript.exe "<安装目录>\node_modules\@synaptex\cli\tray-host\synaptex-tray.vbs"`。
+5. 创建开始菜单快捷方式 `Synaptex.lnk`（`-DesktopShortcut` 加桌面同名快捷方式；`-Autostart` 加启动文件夹 `Synaptex 托盘.lnk`）。快捷方式目标固定为 `<安装目录>\node_modules\@synaptex\cli\tray-host\SynaptexTray.exe`。
 
 默认值：`InstallDir = %LOCALAPPDATA%\Programs\Synaptex`；数据目录与产品一致：`SYNAPTEX_HOME` > `%APPDATA%\Synaptex` > `~/.synaptex`。
 
@@ -106,13 +106,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\uninstall.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\uninstall.ps1 -PurgeData
 ```
 
-卸载步骤：校验安装标记 → 停托盘/服务（同更新的进程归属校验）→ 只删除指向本安装 VBS 的固定文件名快捷方式（同名但非本安装的文件只警告不删）→ 删除安装目录 → 默认保留数据目录并打印其路径。`-PurgeData` 才删除数据目录；更新流程不会创建备份。
+卸载步骤：校验安装标记 → 停托盘/服务（同更新的进程归属校验）→ 只删除指向本安装原生托盘 EXE 的固定文件名快捷方式（同名但非本安装的文件只警告不删）→ 删除安装目录 → 默认保留数据目录并打印其路径。`-PurgeData` 才删除数据目录；更新流程不会创建备份。
 
 ## 安全边界与测试注入
 
 * **只写当前用户目录**：安装目录/暂存/快捷方式/数据目录；不写 `HKCU`/`HKLM`、不调用 `reg add`、不请求管理员。
-* **归属校验**：安装目录必须有 `synaptex-install.json`（`schemaVersion=1`、`product=synaptex`）才被更新/卸载认领；快捷方式读回必须 `TargetPath=wscript.exe` 且参数等于本安装的 `tray-host\synaptex-tray.vbs` 才允许覆盖/删除。
-* **不按名杀进程**：托盘只停命令行含本安装绝对 `synaptex-tray.ps1` 的进程；服务停服走 `/api/shutdown`，强杀前 CIM 复核 PID 的命令行仍指向服务入口。
+* **归属校验**：安装目录必须有 `synaptex-install.json`（`schemaVersion=1`、`product=synaptex`）才被更新/卸载认领；快捷方式读回必须指向本安装的 `SynaptexTray.exe` 且无参数才允许覆盖/删除。
+* **不按名杀进程**：托盘只停本安装绝对 `SynaptexTray.exe` 的进程；服务停服走 `/api/shutdown`，强杀前 CIM 复核 PID 的命令行仍指向服务入口。
 * **数据目录前置校验拒绝磁盘根**，且 `update.ps1` 拒绝安装目录与数据目录互相包含。清理 staging 只删除 `<安装父目录>\.synaptex-staging-*` / `.synaptex-work-*` 直接子目录。
 * 测试/排障可注入：`-StartMenuDir`、`-StartupDir`、`-DesktopDir`（install/status/uninstall）；`-DataDir`（update/uninstall）。日常使用不用传；默认由 `[Environment]::GetFolderPath(...)` 获取。
 * 被自动化测试/验收证明的范围见 `tests/deploy-tools.test.ts` 与仓库根 `docs/development/verification/deployment-acceptance.md`；“真实桌面托盘点击、真实 LLM/OpenViking、重启后自启”等仍属人工验收，不由脚本安装成功推断。

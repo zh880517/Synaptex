@@ -55,8 +55,8 @@ function Invoke-SynaptexUninstallMain {
         } else {
             Write-Host '未发现运行中的 Synaptex 托盘/服务。'
         }
-        if (-not (Test-Path -LiteralPath $paths.TrayVbs -PathType Leaf)) {
-            Write-Host ('提示：托盘启动器已不存在，无法核验快捷方式归属，将跳过快捷方式删除：' + $paths.TrayVbs) -ForegroundColor Yellow
+        if (-not (Test-Path -LiteralPath $paths.TrayExe -PathType Leaf)) {
+            Write-Host ('提示：原生托盘宿主已不存在，无法核验快捷方式归属，将跳过快捷方式删除：' + $paths.TrayExe) -ForegroundColor Yellow
         } else {
             $kinds = @(
                 @{ Kind = 'StartMenu'; Dir = $StartMenuDir },
@@ -67,7 +67,7 @@ function Invoke-SynaptexUninstallMain {
                 $dir = Resolve-SynaptexShortcutDir -Path $item.Dir -Kind $item.Kind
                 $shortcutPath = Get-SynaptexShortcutPath -Kind $item.Kind -Dir $dir
                 if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
-                    if (Remove-SynaptexShortcut -ShortcutPath $shortcutPath -VbsPath $paths.TrayVbs) {
+                    if (Remove-SynaptexShortcut -ShortcutPath $shortcutPath -TargetPath $paths.TrayExe) {
                         Write-Host ('已删除快捷方式：' + $shortcutPath)
                     }
                 }

@@ -285,9 +285,7 @@ function Test-SynaptexPackageRoot {
         'profiles\synaptex\package.json',
         'web\index.html',
         'web\settings.html',
-        'tray-host\synaptex-tray.vbs',
-        'tray-host\synaptex-tray.ps1',
-        'tray-host\install.ps1',
+        'tray-host\SynaptexTray.exe',
         'deploy\install.ps1',
         'deploy\update.ps1',
         'deploy\uninstall.ps1',
@@ -297,6 +295,8 @@ function Test-SynaptexPackageRoot {
     foreach ($rel in $required) {
         $full = Join-Path $root $rel
         if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+            if ($rel -eq 'tray-host\SynaptexTray.exe' -and
+                (Test-Path -LiteralPath (Join-Path $root 'scripts\windows\TrayHost.cs') -PathType Leaf)) { continue }
             throw ('发布包内容不完整：缺少 ' + $rel + '（' + $root + '）。请用当前仓库重新 npm pack。')
         }
     }
@@ -631,7 +631,7 @@ function Test-SynaptexRuntimeHealth {
 }
 
 # ---------------------------------------------------------------------------
-# 快捷方式（只管理指向本安装 VBS 的固定文件名）
+# 快捷方式（只管理指向本安装原生托盘 EXE 的固定文件名）
 # ---------------------------------------------------------------------------
 
 function Get-SynaptexShortcutDetails {
@@ -672,21 +672,27 @@ function Test-SynaptexShortcutOwned {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$ShortcutPath,
-        [Parameter(Mandatory = $true)][string]$VbsPath
+        [string]$TargetPath,
+        [string]$VbsPath
     )
+
+    $legacyWscript = [string]::IsNullOrWhiteSpace($TargetPath) -and -not [string]::IsNullOrWhiteSpace($VbsPath)
+    if ($legacyWscript) { $TargetPath = $VbsPath }
 
     if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return $false }
     try { $details = Get-SynaptexShortcutDetails -ShortcutPath $ShortcutPath } catch { return $false }
-    if ([System.IO.Path]::GetFileName($details.TargetPath) -ine 'wscript.exe') { return $false }
-    $arguments = ([string]$details.Arguments).Trim()
-    if ($arguments.StartsWith('"') -and $arguments.EndsWith('"') -and $arguments.Length -ge 2) {
-        $arguments = $arguments.Substring(1, $arguments.Length - 2).Trim()
-    }
-    if ([string]::IsNullOrWhiteSpace($arguments)) { return $false }
     try {
-        $actual = [System.IO.Path]::GetFullPath($arguments)
-        $expected = [System.IO.Path]::GetFullPath($VbsPath)
-        return ($actual -ieq $expected)
+        $actual = [System.IO.Path]::GetFullPath([string]$details.TargetPath)
+        $expected = [System.IO.Path]::GetFullPath($TargetPath)
+        if ($legacyWscript) {
+            $arguments = ([string]$details.Arguments).Trim()
+            if ($arguments.StartsWith('"') -and $arguments.EndsWith('"') -and $arguments.Length -ge 2) {
+                $arguments = $arguments.Substring(1, $arguments.Length - 2).Trim()
+            }
+            return ([System.IO.Path]::GetFileName($details.TargetPath) -ieq 'wscript.exe' -and
+                [System.IO.Path]::GetFullPath($arguments) -ieq $expected)
+        }
+        return ($actual -ieq $expected -and [string]::IsNullOrWhiteSpace([string]$details.Arguments))
     } catch {
         return $false
     }
@@ -696,20 +702,34 @@ function New-SynaptexShortcut {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$ShortcutPath,
-        [Parameter(Mandatory = $true)][string]$VbsPath,
+        [string]$TargetPath,
+        [string]$VbsPath,
         [Parameter(Mandatory = $true)][string]$WorkingDirectory,
         [Parameter(Mandatory = $true)][string]$Description
     )
 
-    $vbsFull = [System.IO.Path]::GetFullPath($VbsPath)
-    if (-not (Test-Path -LiteralPath $vbsFull -PathType Leaf)) {
-        throw ('找不到托盘启动脚本：' + $vbsFull)
+    $legacyWscript = [string]::IsNullOrWhiteSpace($TargetPath) -and -not [string]::IsNullOrWhiteSpace($VbsPath)
+    if ($legacyWscript) { $TargetPath = $VbsPath }
+    $targetFull = [System.IO.Path]::GetFullPath($TargetPath)
+    if (-not (Test-Path -LiteralPath $targetFull -PathType Leaf)) {
+        throw ('找不到托盘宿主：' + $targetFull)
     }
-    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
-    if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw ('找不到 wscript.exe：' + $wscript) }
+    $shortcutTarget = $targetFull
+    $shortcutArguments = ''
+    $shortcutIcon = $targetFull + ',0'
+    if ($legacyWscript) {
+        $shortcutTarget = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $shortcutArguments = '"' + $targetFull + '"'
+        $shortcutIcon = $shortcutTarget + ',0'
+    }
     $existing = Test-Path -LiteralPath $ShortcutPath
     if ($existing) {
-        if (-not (Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $vbsFull)) {
+        $owned = if ($legacyWscript) {
+            Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $targetFull
+        } else {
+            Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -TargetPath $targetFull
+        }
+        if (-not $owned) {
             throw ('已有同名快捷方式但不指向本安装（拒绝覆盖）：' + $ShortcutPath)
         }
     }
@@ -720,14 +740,19 @@ function New-SynaptexShortcut {
     $shell = New-Object -ComObject WScript.Shell
     try {
         $shortcut = $shell.CreateShortcut($pending)
-        $shortcut.TargetPath = $wscript
-        $shortcut.Arguments = '"' + $vbsFull + '"'
+        $shortcut.TargetPath = $shortcutTarget
+        $shortcut.Arguments = $shortcutArguments
         $shortcut.WorkingDirectory = [System.IO.Path]::GetFullPath($WorkingDirectory)
         $shortcut.Description = $Description
-        $shortcut.IconLocation = $wscript + ',0'
+        $shortcut.IconLocation = $shortcutIcon
         [void]$shortcut.Save()
         if ($existing) {
-            if (-not (Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $vbsFull)) {
+            $owned = if ($legacyWscript) {
+                Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $targetFull
+            } else {
+                Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -TargetPath $targetFull
+            }
+            if (-not $owned) {
                 throw ('快捷方式归属已改变：' + $ShortcutPath)
             }
             [IO.File]::Replace($pending, $ShortcutPath, [System.Management.Automation.Language.NullString]::Value)
@@ -744,11 +769,20 @@ function Remove-SynaptexShortcut {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$ShortcutPath,
-        [Parameter(Mandatory = $true)][string]$VbsPath
+        [string]$TargetPath,
+        [string]$VbsPath
     )
 
+    $legacyWscript = [string]::IsNullOrWhiteSpace($TargetPath) -and -not [string]::IsNullOrWhiteSpace($VbsPath)
+    if ($legacyWscript) { $TargetPath = $VbsPath }
+
     if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return $false }
-    if (-not (Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $VbsPath)) {
+    $owned = if ($legacyWscript) {
+        Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $TargetPath
+    } else {
+        Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -TargetPath $TargetPath
+    }
+    if (-not $owned) {
         Write-Host ('跳过快捷方式（不是指向当前安装的托盘启动器，拒绝删除）：' + $ShortcutPath) -ForegroundColor Yellow
         return $false
     }
@@ -770,8 +804,7 @@ function Get-SynaptexInstallPaths {
         InstallDir = $full
         PackageRoot = $packageRoot
         Entry = (Join-Path $packageRoot 'dist\src\server\main.js')
-        TrayVbs = (Join-Path $packageRoot 'tray-host\synaptex-tray.vbs')
-        TrayScript = (Join-Path $packageRoot 'tray-host\synaptex-tray.ps1')
+        TrayExe = (Join-Path $packageRoot 'tray-host\SynaptexTray.exe')
     }
 }
 
@@ -780,14 +813,10 @@ function Start-SynaptexTrayHost {
     param([Parameter(Mandatory = $true)][string]$InstallDir)
 
     $paths = Get-SynaptexInstallPaths -InstallDir $InstallDir
-    if (-not (Test-Path -LiteralPath $paths.TrayVbs -PathType Leaf)) {
-        throw ('托盘启动脚本不存在：' + $paths.TrayVbs)
+    if (-not (Test-Path -LiteralPath $paths.TrayExe -PathType Leaf)) {
+        throw ('原生托盘宿主不存在：' + $paths.TrayExe)
     }
-    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
-    if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) {
-        throw ('找不到 wscript.exe：' + $wscript)
-    }
-    return Start-Process -FilePath $wscript -ArgumentList @($paths.TrayVbs) `
+    return Start-Process -FilePath $paths.TrayExe `
         -WorkingDirectory $paths.PackageRoot -WindowStyle Hidden -PassThru
 }
 
@@ -801,8 +830,8 @@ function Get-SynaptexTrayProcesses {
     foreach ($p in $all) {
         $cmd = [string]$p.CommandLine
         if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
-        if ($cmd -notmatch ('(?i)\s-File\s+"?' + [regex]::Escape($paths.TrayScript) + '"?\s*$')) { continue }
-        if ([string]$p.Name -notmatch '^(powershell|pwsh|wscript)\.exe$') { continue }
+        if ($cmd -notmatch ('(?i)^"?' + [regex]::Escape($paths.TrayExe) + '"?\s*$')) { continue }
+        if ([string]$p.Name -ine 'SynaptexTray.exe') { continue }
         $result += $p
     }
     return $result

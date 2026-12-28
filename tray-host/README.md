@@ -8,7 +8,7 @@ M2 T8 交付的**用户入口**：一个常驻托盘图标，启动/守护本机
 
 * Windows 10/11（仅 Windows；依赖 WinForms `NotifyIcon` 与 `Global\` 命名 Mutex）。
 * Node 26.x 或 24.x（至少 24.9.0）在 `PATH` 中（或装在 `%ProgramFiles%\nodejs\node.exe`）。
-* **用发布包安装（推荐）**：执行 `deploy\install.ps1 -Package <tgz>`；安装器会把包内 `node_modules\@synaptex\cli\tray-host\synaptex-tray.vbs` 配成开始菜单快捷方式（可选桌面/自启），不需要手工构建。
+* **用发布包安装（推荐）**：执行 `deploy\install.ps1 -Package <tgz>`；安装器会把包内 `node_modules\@synaptex\cli\tray-host\SynaptexTray.exe` 配成开始菜单快捷方式（可选桌面/自启），不需要手工构建。
 * **直接从源码仓库启动**：仓库已完成依赖安装与构建：
 
 ```powershell
@@ -20,18 +20,18 @@ npm run build      # 必须存在 dist/src/server/main.js
 
 ## 启动
 
-**双击** `tray-host\synaptex-tray.vbs`（无控制台窗口）。
+**双击** `tray-host\SynaptexTray.exe`（无控制台窗口）。
 
 每次启动子进程前重新读取地址与端口，使用带引号的绝对服务入口。就绪探测固定访问 `/health`，要求 200、`status=ok`、项目、知识库 URI 和服务时间。普通网页和重定向不会触发接管。
 
-启动链：`wscript.exe synaptex-tray.vbs` → `powershell.exe -File tray-host\synaptex-tray.ps1`（隐藏窗口）→ 单实例锁 → **先显示托盘图标（状态：启动中）** → 若 `/health` 已通则 attach，否则启动 `node dist/src/server/main.js` → 等待 `/health` 就绪 → 进入运行态（`Running`）。
+启动链：`SynaptexTray.exe` → 单实例锁 → **先显示托盘图标（状态：启动中）** → 若 `/health` 已通则 attach，否则启动 `node dist/src/server/main.js` → 等待 `/health` 就绪 → 进入运行态（`Running`）。
 
 * 托盘已存在时再次双击：只会打开管理页（`/settings`），不会启动第二个服务/第二个托盘。
 * 服务已由外部启动（如开发期 `npm run serve`）：托盘进入 **attach 只读托管**（见「安全边界」）。
-* 排障时可直跑脚本（会保留一个可见控制台，可看实时输出）：
+* 排障时可直接运行原生托盘宿主：
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\synaptex-tray.ps1
+```text
+tray-host\SynaptexTray.exe
 ```
 
 ## 托盘交互
@@ -69,15 +69,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\synaptex-tray.
 
 仅写**当前用户启动文件夹**，不写注册表、不请求提权：
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Status    # 默认：查看状态
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Enable    # 创建自启快捷方式
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tray-host\install.ps1 -Disable   # 关闭自启
-```
+发布包安装时使用 `deploy\install.ps1 -Autostart` 创建自启快捷方式。原仓库中的 `tray-host\install.ps1` 仅用于开发期兼容测试，不随发布包提供。
 
-* 快捷方式固定名 `Synaptex 托盘.lnk`，目标 `wscript.exe`、参数为**本仓库** `tray-host\synaptex-tray.vbs` 的绝对路径、工作目录为仓库根。
+* 快捷方式固定名 `Synaptex 托盘.lnk`，目标为**本安装** `tray-host\SynaptexTray.exe`，没有启动参数，工作目录为包根目录。
 * 自启脚本与安装器共用 `deploy/deploy-common.ps1` 中的读写函数，运行时请保留原目录布局。中文文件名在非中文系统通过 Unicode 路径处理；已有快捷方式仅在归属相同时允许替换。
-* `-Disable` 的删除是**严格三条件**：打印绝对路径 → 断言父目录是当前用户启动文件夹 → 用 COM 读回 `.lnk` 目标确认指向本仓库 vbs；任一不符**拒绝删除**并以退出码 1 结束（不会误删其它快捷方式）。
+* `-Disable` 的删除是**严格三条件**：打印绝对路径 → 断言父目录是当前用户启动文件夹 → 用 COM 读回 `.lnk` 目标确认指向本仓库托盘 EXE；任一不符**拒绝删除**并以退出码 1 结束（不会误删其它快捷方式）。
 * `-StartupDir <path>` 仅供测试/排障注入（把「当前用户启动文件夹」换成指定目录），日常使用不要传。
 
 ## 排障

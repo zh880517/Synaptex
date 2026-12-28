@@ -17,7 +17,7 @@ $pkg = (Resolve-Path .\synaptex-cli-0.2.0.tgz).Path
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Package $pkg
 ```
 
-从开始菜单启动 Synaptex，单击托盘图标进入[服务台](http://127.0.0.1:4318/settings)。也可双击已安装包内的 `tray-host/synaptex-tray.vbs` 无控制台启动。默认仅监听本机回环地址，服务没有登录验证，请勿公开端口。
+从开始菜单启动 Synaptex，单击托盘图标进入[服务台](http://127.0.0.1:4318/settings)。也可双击已安装包内的 `tray-host/SynaptexTray.exe` 无控制台启动。默认仅监听本机回环地址，服务没有登录验证，请勿公开端口。
 
 ## 首次接入项目
 
