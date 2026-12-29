@@ -88,6 +88,9 @@ function selectProject(project) {
     void loadIntegration();
     void loadGraph();
   }
+  if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+    window.dispatchEvent(new Event('synaptex-project-change'));
+  }
 }
 
 async function refreshList(preferred) {

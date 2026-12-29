@@ -174,7 +174,8 @@ export async function handleConsoleRequest(
           return true;
         }
         const document = index.getDocument!(uri, sourceId);
-        if (!document || document.origin === null) {
+        const configured = document ? sources.find(source => source.id === document.sourceId) : undefined;
+        if (!document || !configured || document.origin === null || document.origin !== configured.origin) {
           sendApiError(res, 404, 'EINVALID', '文档不存在或不在当前索引范围。');
           return true;
         }
@@ -193,9 +194,10 @@ export async function handleConsoleRequest(
       const selected = sourceFilter ? sources.filter(source => source.id === sourceFilter) : sources;
       const documents = selected.flatMap(source => index.listDocumentUris!(source.id).map(uri => {
         const document = index.getDocument!(uri, source.id);
+        if (!document || document.origin === null || document.origin !== source.origin) return undefined;
         const sections = index.getSections!(uri, source.id, document?.origin ?? undefined) ?? [];
         return { uri, source: source.id, title: sections[0]?.heading ?? uri, sections: sections.length };
-      }));
+      }).filter((item): item is { uri: string; source: string; title: string; sections: number } => item !== undefined));
       sendJson(res, 200, { sources, documents });
       return true;
     }
@@ -230,7 +232,24 @@ export async function handleConsoleRequest(
         return true;
       }
       if (list) {
-        sendJson(res, 200, { workspaces: documents.workspaces() });
+        const workspace = url.searchParams.get('workspace');
+        if (workspace === null) {
+          sendJson(res, 200, { workspaces: documents.workspaces() });
+          return true;
+        }
+        const root = validateWorkspaceInput(workspace);
+        if (!root.ok) {
+          sendApiError(res, 400, 'EINVALID', root.message);
+          return true;
+        }
+        try {
+          sendJson(res, 200, {
+            workspaces: documents.workspaces(),
+            documents: await documents.documents(root.path),
+          });
+        } catch {
+          sendApiError(res, 503, 'EINDEX', '工作区文档索引不可用，请检查 .synaptex/config.json、来源授权和目录权限。');
+        }
         return true;
       }
       const body = await readJsonObject(req);

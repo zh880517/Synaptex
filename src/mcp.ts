@@ -14,7 +14,7 @@ import type {
   WorkspaceAnswerRunner,
 } from './types.js';
 import { WorkspaceInputError, validateWorkspaceInput, workspacePathKey } from './workspace/store.js';
-import { configureProject, type ProjectConfigureRequest } from './workspace/project-configure.js';
+import { configureProject, type ProjectConfigureContext, type ProjectConfigureRequest } from './workspace/project-configure.js';
 import { packageVersion } from './package-version.js';
 import type { HistoryStore } from './service/history.js';
 
@@ -27,6 +27,11 @@ export interface McpServerOptions {
   /** workspace 分支 runner（AnswerService 或独立无 DSH 回退实例）。 */
   workspaceAnswer?: WorkspaceAnswerRunner;
   history?: HistoryStore;
+  /** 项目管理工具的可选扩展，用于返回登记摘要并执行目录重定向。 */
+  projectDetails?: () => Record<string, unknown>;
+  projectSourceAuthorized?: ProjectConfigureContext['sourceAuthorized'];
+  projectRedirect?: (input: ProjectConfigureRequest) => unknown | Promise<unknown>;
+  projectId?: string;
 }
 
 interface FallbackShape {
@@ -132,11 +137,15 @@ const projectInput = z.strictObject({
 });
 
 const projectConfigureInput = z.strictObject({
-  operation: z.enum(['state', 'status', 'read', 'plan', 'apply', 'confirm']).optional(),
-  action: z.enum(['state', 'status', 'read', 'plan', 'apply', 'confirm']).optional(),
+  operation: z.enum(['state', 'status', 'read', 'plan', 'apply', 'confirm', 'redirect-preview', 'redirect-confirm', 'redirect']).optional(),
+  action: z.enum(['state', 'status', 'read', 'plan', 'apply', 'confirm', 'redirect-preview', 'redirect-confirm', 'redirect']).optional(),
   config: z.unknown().optional(),
   expectedDigest: z.string().regex(/^[a-f0-9]{16}$/).optional(),
   confirmation: z.string().min(10).max(128).optional(),
+  path: z.string().optional(),
+  token: z.string().min(10).max(128).optional(),
+  digest: z.string().regex(/^[a-f0-9]{16}$/).optional(),
+  configDigest: z.string().regex(/^[a-f0-9]{16}$/).optional(),
 }).refine(input => input.operation === undefined || input.action === undefined || input.operation === input.action, {
   message: 'operation 与 action 不一致',
 });
@@ -154,7 +163,8 @@ function conversation(meta?: Record<string, unknown>): Conversation {
 /** 本地代理与绑定项目的 HTTP 接口共用工具描述和严格参数校验。 */
 export function createProjectMcpServer(
   answer: (input: z.infer<typeof projectInput>, signal: AbortSignal, chat: Conversation) => Promise<CallToolResult>,
-  configure?: (input: ProjectConfigureRequest) => Record<string, unknown>,
+  configure?: (input: ProjectConfigureRequest) => unknown | Promise<unknown>,
+  redirect?: (input: ProjectConfigureRequest) => unknown | Promise<unknown>,
 ): McpServer {
   const server = new McpServer({ name: 'synaptex', version: packageVersion() });
   server.registerTool('synaptex_answer', {
@@ -164,12 +174,15 @@ export function createProjectMcpServer(
   }, (input, extra) => answer(input, extra.signal, conversation(extra._meta)));
   if (configure) {
     server.registerTool('synaptex_project_configure', {
-      description: '读取、计划或应用当前绑定工作区的 .synaptex/config.json。写入必须先 plan 再用一次性 confirmation apply，配置摘要变化会拒绝覆盖。',
+      description: '读取、计划或应用当前绑定工作区的 .synaptex/config.json，也可预览、确认和提交工作区目录重定向。配置写入必须先 plan 再用一次性 confirmation apply，摘要变化会拒绝覆盖。',
       inputSchema: projectConfigureInput,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-    }, (input) => {
+    }, async (input) => {
       try {
-        return textResult(JSON.stringify(configure(input)));
+        const operation = input.operation ?? input.action ?? 'state';
+        const handler = operation.startsWith('redirect-') || operation === 'redirect' ? redirect : configure;
+        if (!handler) throw new Error('当前 MCP 未装配项目管理操作');
+        return textResult(JSON.stringify(await handler(input)));
       } catch (error) {
         return { isError: true, ...textResult(errorMessage(error)) };
       }
@@ -189,7 +202,10 @@ export function createProjectMcpServer(
 export function createMcpServer(options: McpServerOptions): McpServer {
   const root = options.boundWorkspace;
   if (root !== undefined) return createProjectMcpServer((input, _signal, chat) =>
-    answerProject(options, root, input, chat), input => configureProject(root, input));
+    answerProject(options, root, input, chat), input => configureProject(root, input, {
+      ...(options.projectDetails === undefined ? {} : { details: options.projectDetails }),
+      ...(options.projectSourceAuthorized === undefined ? {} : { sourceAuthorized: options.projectSourceAuthorized }),
+    }), options.projectRedirect);
 
   const server = new McpServer({ name: 'synaptex', version: packageVersion() });
   server.registerTool(
@@ -286,6 +302,7 @@ async function answerWorkspaceBranch(
       status: result.answered === true ? (result.degraded ? 'degraded' : 'ok') : 'fallback',
       threadId: chat?.threadId,
       sessionId: chat?.sessionId,
+      project: options.projectId,
     });
   } catch {
     // 历史写入失败不影响 MCP 回答。

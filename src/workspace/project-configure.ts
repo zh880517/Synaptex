@@ -5,7 +5,9 @@ import { digestOf, serializeConfig, writeConfigAtomic } from '../settings/config
 import { documentSources, readKnowledgeConfig, schema, type KnowledgeConfig } from './knowledge-config.js';
 import { validateWorkspaceInput } from './store.js';
 
-export type ProjectConfigureOperation = 'state' | 'status' | 'read' | 'plan' | 'apply' | 'confirm';
+export type ProjectConfigureOperation =
+  | 'state' | 'status' | 'read' | 'plan' | 'apply' | 'confirm'
+  | 'redirect-preview' | 'redirect-confirm' | 'redirect';
 
 export interface ProjectConfigureRequest {
   operation?: ProjectConfigureOperation;
@@ -13,6 +15,17 @@ export interface ProjectConfigureRequest {
   config?: unknown;
   expectedDigest?: string;
   confirmation?: string;
+  path?: string;
+  token?: string;
+  digest?: string;
+  configDigest?: string;
+}
+
+export interface ProjectConfigureContext {
+  /** 项目工具返回的登记、索引和 MCP 摘要。不得包含密钥。 */
+  details?: () => Record<string, unknown>;
+  /** 外部来源只有在现有服务授权命中时才允许由工具写入。 */
+  sourceAuthorized?: (root: string, source: import('./knowledge-config.js').DocumentSource) => boolean;
 }
 
 interface PendingPlan {
@@ -64,6 +77,19 @@ function parseConfig(value: unknown): KnowledgeConfig {
   return parsed.data;
 }
 
+function assertSourceAuthorization(root: string, config: KnowledgeConfig, context?: ProjectConfigureContext): void {
+  for (const source of documentSources(config)) {
+    if (!path.isAbsolute(source.root)) continue;
+    if (context?.sourceAuthorized?.(root, source) === true) continue;
+    throw new Error(`外部知识目录“${source.name}”必须先在服务台完成授权，项目 MCP 不会仅凭路径授予权限`);
+  }
+}
+
+function decorate(result: Record<string, unknown>, context?: ProjectConfigureContext): Record<string, unknown> {
+  const details = context?.details?.();
+  return details === undefined ? result : { ...result, ...details };
+}
+
 function summary(config: KnowledgeConfig): Record<string, unknown> {
   const sources = documentSources(config);
   return {
@@ -83,25 +109,31 @@ function state(root: string): Record<string, unknown> {
 }
 
 /** Execute the project-bound synaptex_project_configure protocol. */
-export function configureProject(rootInput: string, request: ProjectConfigureRequest): Record<string, unknown> {
+export function configureProject(
+  rootInput: string,
+  request: ProjectConfigureRequest,
+  context?: ProjectConfigureContext,
+): Record<string, unknown> {
   const root = checkedRoot(rootInput);
   cleanPending();
   const operation = request.operation ?? request.action ?? 'state';
-  if (operation === 'state' || operation === 'status' || operation === 'read') return state(root);
+  if (operation === 'state' || operation === 'status' || operation === 'read') return decorate(state(root), context);
+  if (operation.startsWith('redirect')) throw new Error('当前配置实现未装配目录重定向，请使用项目管理 MCP 操作');
   if (operation === 'plan') {
     const config = parseConfig(request.config);
+    assertSourceAuthorization(root, config, context);
     const before = current(root);
     const text = serializeConfig(config);
     const configDigest = digestOf(text);
     const token = randomUUID();
     pending.set(token, { token, workspace: root, expectedDigest: before.digest, config, configDigest, expiresAt: Date.now() + PLAN_TTL_MS });
-    return {
+    return decorate({
       status: 'planned',
       confirmation: token,
       expectedDigest: before.digest,
       digest: configDigest,
       changes: { before: before.config === undefined ? null : summary(before.config), after: summary(config) },
-    };
+    }, context);
   }
   if (operation !== 'apply' && operation !== 'confirm') throw new Error('operation 只支持 state、plan 或 apply');
   if (typeof request.confirmation !== 'string' || request.confirmation.length < 10) throw new Error('apply 需要 plan 返回的一次性 confirmation');
@@ -113,8 +145,10 @@ export function configureProject(rootInput: string, request: ProjectConfigureReq
   if (expected !== before.digest || plan.expectedDigest !== before.digest) throw new Error('配置已变化，请重新读取并 plan');
   const text = serializeConfig(plan.config);
   if (digestOf(text) !== plan.configDigest) throw new Error('配置计划摘要无效，请重新 plan');
+  // 授权可能在 plan 与 apply 之间被撤销，提交前必须再次核对外部来源。
+  assertSourceAuthorization(root, plan.config, context);
   if (before.config !== undefined && digestOf(serializeConfig(before.config)) === plan.configDigest) {
-    return { status: 'applied', idempotent: true, digest: before.digest, config: summary(before.config) };
+    return decorate({ status: 'applied', idempotent: true, digest: before.digest, config: summary(before.config) }, context);
   }
   const dir = path.join(root, '.synaptex');
   const dirInfo = lstatSync(dir, { throwIfNoEntry: false });
@@ -123,6 +157,6 @@ export function configureProject(rootInput: string, request: ProjectConfigureReq
   const file = path.join(dir, 'config.json');
   writeConfigAtomic(file, text);
   const after = current(root);
-  return { status: 'applied', idempotent: false, digest: after.digest, config: summary(plan.config) };
+  return decorate({ status: 'applied', idempotent: false, digest: after.digest, config: summary(plan.config) }, context);
 }
 

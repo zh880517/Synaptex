@@ -561,7 +561,7 @@ describe('T5 独立端到端（真实 startService）', () => {
         bySource: sourcesView.index.bySource,
       });
 
-      assert.deepEqual(body.sessions, { supported: false, reason: 'coming in Phase 3' });
+      assert.deepEqual(body.sessions, { supported: true });
       assert.equal('connectivity' in body.openviking, false, '默认不得探测/伪造连通性');
       assert.equal(body.stats.retrieval.count, 0);
       assert.deepEqual(Object.keys(body.stats.feedback).sort(), ['count', 'negative', 'withQuery']);

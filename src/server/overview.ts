@@ -76,7 +76,7 @@ export interface SettingsOverview {
     retrieval: { count: number; degraded: number; p50: number | null; p95: number | null };
     feedback: { count: number; negative: number; withQuery: number };
   };
-  sessions: { supported: false; reason: string };
+  sessions: { supported: boolean; reason?: string };
 }
 
 export interface BuildOverviewInput {
@@ -214,7 +214,9 @@ export async function buildSettingsOverview(input: BuildOverviewInput): Promise<
       bySource: view.index.bySource,
     },
     stats: collectStats(options),
-    sessions: { supported: false, reason: SESSIONS_REASON },
+    sessions: deps.history === undefined
+      ? { supported: false, reason: SESSIONS_REASON }
+      : { supported: true },
   };
 
   if (probe) overview.openviking.connectivity = await probeConnectivity(deps, view);

@@ -50,13 +50,16 @@ export async function handleMcpRequest(
     return true;
   }
   let boundWorkspace: string | undefined;
+  let boundProject: { id: string; path: string; currentPath?: string; aliases?: string[]; name?: string } | undefined;
   if (projects) {
     if (!match) {
       sendJson(res, 410, { error: '全局 MCP 已停用，请在 Synaptex 工作区概览重新接入。' });
       return true;
     }
     try {
-      boundWorkspace = projects.find(match[1]).path;
+      const project = projects.find(match[1]);
+      boundProject = project;
+      boundWorkspace = project.path;
     } catch {
       sendJson(res, 404, { error: '工作区未注册或目录不可用。' });
       return true;
@@ -77,6 +80,29 @@ export async function handleMcpRequest(
     ...(options.answer === undefined ? {} : { answer: options.answer }),
     ...(options.workspaceAnswer === undefined ? {} : { workspaceAnswer: options.workspaceAnswer }),
     ...(options.console?.history === undefined ? {} : { history: options.console.history }),
+    ...(boundProject === undefined ? {} : { projectId: boundProject.id }),
+    ...(boundProject === undefined ? {} : {
+      projectDetails: () => ({
+        project: {
+          id: boundProject!.id,
+          path: boundProject!.path,
+          currentPath: boundProject!.currentPath ?? boundProject!.path,
+          aliases: boundProject!.aliases ?? [],
+          ...(boundProject!.name === undefined ? {} : { name: boundProject!.name }),
+        },
+        index: options.index?.counts() ?? { documents: 0, sections: 0 },
+        mcp: { bound: true, tools: ['synaptex_answer', 'synaptex_project_configure'] },
+      }),
+      ...(options.console?.documents === undefined ? {} : {
+        projectSourceAuthorized: (_root, source) => options.console!.documents!.grants.allowed(boundWorkspace!, source),
+      }),
+      projectRedirect: input => projects!.action(
+        input.operation ?? input.action ?? 'redirect',
+        { ...input, id: boundProject!.id },
+        'http://127.0.0.1',
+        options.console?.documents,
+      ),
+    }),
   });
   const transport = createStatelessTransport();
 

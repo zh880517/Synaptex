@@ -255,7 +255,7 @@
     <div id="knowledge" class="syn-view" data-app-view-panel="knowledge" role="region" aria-labelledby="knowledge-title" hidden>
       <div class="syn-panel">
         <div class="syn-view-head"><h2 id="knowledge-title">知识库</h2><p class="syn-hint">只读浏览已授权和已索引的来源、文档、章节与原文。</p></div>
-        <div class="knowledge-toolbar"><label for="knowledge-source">来源</label><select id="knowledge-source"><option value="">全部来源</option></select><button type="button" id="knowledge-refresh" class="syn-btn syn-btn-ghost">刷新</button></div>
+        <div class="knowledge-toolbar"><label for="knowledge-source">来源</label><select id="knowledge-source"><option value="">全部来源</option></select><label for="knowledge-document-filter">文档</label><input id="knowledge-document-filter" type="search" placeholder="筛选文档…" autocomplete="off" /><button type="button" id="knowledge-refresh" class="syn-btn syn-btn-ghost">刷新</button></div>
         <p id="knowledge-status" class="syn-hint" role="status">正在读取知识库…</p>
         <div class="knowledge-layout"><div><h3>文档</h3><ul id="knowledge-documents" class="syn-list"></ul></div><article id="knowledge-document" class="syn-document-body" hidden></article></div>
       </div>
@@ -263,7 +263,6 @@
 
     <div id="sessions" class="syn-view" data-app-view-panel="sessions" role="region" aria-labelledby="sessions-title" hidden>
       <div class="syn-panel">
-        <h2 id="sessions-title">会话</h2>
         <div class="syn-view-head"><h2 id="sessions-title">会话</h2><p class="syn-hint">只读显示最近 30 天的 DSH 会话和 AI 查询记录。</p></div>
         <div class="session-tabs" role="tablist"><button type="button" id="session-tab-dsh" class="syn-tab" aria-selected="true">DSH 会话</button><button type="button" id="session-tab-ai" class="syn-tab" aria-selected="false">AI 查询记录</button></div>
         <p id="sessions-status" class="syn-hint" role="status">正在读取历史…</p><ul id="session-list" class="syn-list"></ul><article id="session-detail" class="syn-panel" hidden></article>

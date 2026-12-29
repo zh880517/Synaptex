@@ -61,7 +61,7 @@ test('真实 stdio 代理按启动目录选最近登记，冷启动共享后台�
     await client.connect(new StdioClientTransport({ ...stdio, args: [stdio.args[0]!, target], cwd,
       env: { SYNAPTEX_PORT: String(config.server.port) } }));
     const tools = await client.listTools();
-    assert.deepEqual(tools.tools.map(tool => tool.name), ['synaptex_answer']);
+    assert.deepEqual(tools.tools.map(tool => tool.name), ['synaptex_answer', 'synaptex_project_configure']);
     assert.ok(tools.tools[0]?.inputSchema.properties?.source);
     return (extra = {}) => client.callTool({ name: 'synaptex_answer', arguments: { query: 'FormulaLookup', ...extra } });
   }

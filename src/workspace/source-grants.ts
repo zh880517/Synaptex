@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { serializeConfig, writeConfigAtomic } from '../settings/config-store.js';
-import type { DocumentSource } from './knowledge-config.js';
+import { documentSources, readKnowledgeConfig, type DocumentSource } from './knowledge-config.js';
 import { workspacePathKey } from './store.js';
 import type { WorkspaceConfigStore } from './config-store.js';
 
@@ -58,17 +58,33 @@ export class SourceGrants {
   redirect(previousRoot: string, nextRoot: string): void {
     if (!this.dataDir || workspacePathKey(previousRoot) === workspacePathKey(nextRoot)) return;
     const granted = this.read(previousRoot);
+    const previousConfig = readKnowledgeConfig(previousRoot);
+    const nextConfig = readKnowledgeConfig(nextRoot);
+    const previousSources = previousConfig === undefined ? [] : documentSources(previousConfig);
+    const nextSources = nextConfig === undefined ? [] : documentSources(nextConfig);
+    // 授权摘要绑定工作区根路径，重定向时必须根据目标配置重新计算摘要。
+    // 来源 ID 和过滤规则作为来源身份，避免把旧目录的任意授权复制给新来源。
+    const migrated = nextSources
+      .filter(next => {
+        const previous = previousSources.find(old => old.id === next.id
+          && old.root === next.root
+          && JSON.stringify(old.include) === JSON.stringify(next.include)
+          && JSON.stringify(old.exclude) === JSON.stringify(next.exclude)
+          && (old.sync ?? 'watch') === (next.sync ?? 'watch'));
+        return previous !== undefined && granted.includes(this.key(previousRoot, previous));
+      })
+      .map(source => this.key(nextRoot, source));
     if (this.config) {
-      if (granted.length) {
+      if (migrated.length) {
         const previousKey = workspacePathKey(previousRoot);
         const nextKey = workspacePathKey(nextRoot);
         this.config.update(document => ({
           ...document,
-          grants: { ...document.grants, [nextKey]: granted, [previousKey]: document.grants[previousKey] ?? granted },
+          grants: { ...document.grants, [nextKey]: migrated, [previousKey]: document.grants[previousKey] ?? granted },
         }));
       }
       return;
     }
-    if (granted.length) writeConfigAtomic(this.file(nextRoot), serializeConfig(granted));
+    if (migrated.length) writeConfigAtomic(this.file(nextRoot), serializeConfig(migrated));
   }
 }

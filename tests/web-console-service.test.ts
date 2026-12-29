@@ -137,6 +137,7 @@ describe('Web 控制台真实服务端到端（T5）', () => {
     assert.equal(overview.body.server.port, started.service.port);
     assert.equal(overview.body.dataDir, started.service.dataDir);
     assert.equal(overview.body.version, PACKAGE_VERSION);
+    assert.equal(overview.body.sessions.supported, true);
   });
 
   it('I2 PUT llm：落盘 + 内存密钥状态 + 热应用重建 + 磁盘无 canary', async () => {

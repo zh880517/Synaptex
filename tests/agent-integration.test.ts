@@ -468,3 +468,34 @@ test('网页浏览只列本层普通目录，按名称筛选，禁止链接与�
   assert.equal(picks, 0);
   assert.equal(existsSync(path.join(root, '.synaptex')), false);
 });
+
+test('项目重定向三步流程保留项目 ID、旧路径别名和外部来源授权', async t => {
+  const { root, data, post, documents } = await setup(t);
+  const target = makeTempDir('redirect-target-', data);
+  const external = makeTempDir('redirect-external-', data);
+  writeFileSync(path.join(external, 'guide.md'), '# Guide\n\nExternal');
+  const source = { id: 'external', name: '外部文档', root: external, include: ['**/*.md'], exclude: [] };
+  for (const workspace of [root, target]) {
+    mkdirSync(path.join(workspace, '.synaptex'));
+    writeFileSync(path.join(workspace, '.synaptex/config.json'), JSON.stringify({ version: 2, sources: [source] }));
+  }
+  const project = await post('add', { path: root });
+  documents.grants.update(root, [source], source);
+  assert.equal(documents.grants.allowed(root, source), true);
+
+  const preview = await post('redirect-preview', { id: project.id, path: target });
+  assert.equal(preview.id, project.id);
+  const confirmed = await post('redirect-confirm', {
+    id: project.id, path: target, token: preview.token, digest: preview.digest, configDigest: preview.configDigest,
+  });
+  assert.equal(confirmed.ok, true);
+  const redirected = await post('redirect', {
+    id: project.id, path: target, token: preview.token, digest: preview.digest, configDigest: preview.configDigest,
+  });
+  assert.equal(redirected.id, project.id);
+  assert.equal(redirected.path, target);
+  assert.deepEqual(redirected.aliases, [root]);
+  assert.equal(documents.grants.allowed(target, source), true);
+  assert.equal(existsSync(path.join(root, '.synaptex/config.json')), true);
+  assert.equal(existsSync(path.join(target, '.synaptex/config.json')), true);
+});

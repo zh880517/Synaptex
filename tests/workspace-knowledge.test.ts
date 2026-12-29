@@ -175,6 +175,13 @@ test('服务台工作区搜索与预览：拒绝跨库和过期指针，预览�
     const hit = result.results[0]!;
     assert.ok(hit.sectionId);
     assert.deepEqual(await (await fetch(api)).json(), { workspaces: [a.root] });
+    const listed = await (await fetch(api + '?workspace=' + encodeURIComponent(a.root))).json() as {
+      workspaces: string[]; documents: { uri: string; source: string; title: string; sections: number }[];
+    };
+    assert.deepEqual(listed.workspaces, [a.root]);
+    assert.deepEqual(listed.documents.map(item => ({ source: item.source, title: item.title, sections: item.sections })), [
+      { source: 'workspace', title: 'DamageFormula', sections: 2 },
+    ]);
     const preview = await (await post('preview', a.root, hit)).json() as { path: string; nodes: unknown[] };
     assert.deepEqual(Object.keys(preview).sort(), ['nodes', 'path']);
     assert.equal(preview.path, 'docs/battle.md');

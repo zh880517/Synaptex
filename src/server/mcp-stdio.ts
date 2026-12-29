@@ -11,6 +11,7 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { dataDir } from '../config.js';
 import { Projects, projectForDirectory } from '../integration/agents.js';
 import { createProjectMcpServer } from '../mcp.js';
+import { configureProject, type ProjectConfigureRequest } from '../workspace/project-configure.js';
 import { packageVersion } from '../package-version.js';
 import { localService } from '../service/instance-lock.js';
 import { isLoopbackHost } from '../service/endpoint.js';
@@ -101,6 +102,35 @@ async function serviceUrl(): Promise<string> {
 
 let starting: Promise<string> | undefined;
 let binding: Awaited<ReturnType<typeof resolveProject>>;
+async function projectManagement(input: ProjectConfigureRequest): Promise<unknown> {
+  const current = await resolveProject();
+  binding ??= current;
+  if (!binding || !current || current.id !== binding.id || current.path !== binding.path) {
+    throw new Error('工作区登记已变化，请从项目目录重新启动客户端。');
+  }
+  const operation = input.operation ?? input.action ?? 'state';
+  if (managed && operation.startsWith('redirect')) {
+    const response = await fetch(target + '/api/projects/' + operation, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-synaptex-request': '1', origin: target },
+      body: JSON.stringify({ ...input, id: current.id }),
+      signal: lifetime.signal,
+    });
+    const body = await response.text();
+    if (!response.ok) throw new Error(body.slice(0, 300) || '项目管理操作失败');
+    return body ? JSON.parse(body) as Record<string, unknown> : {};
+  }
+  if (operation.startsWith('redirect')) {
+    if (!projects) throw new Error('项目登记不可用');
+    return await projects.action(operation, { ...input, id: current.id }, 'http://127.0.0.1');
+  }
+  return configureProject(current.path, input, {
+    details: () => ({
+      project: { id: current.id, path: current.path, currentPath: current.currentPath, aliases: current.aliases ?? [], name: current.name },
+      mcp: { bound: true, tools: ['synaptex_answer', 'synaptex_project_configure'] },
+    }),
+  });
+}
 const server = createProjectMcpServer(async (input, signal, chat) => {
   const current = await resolveProject();
   binding ??= current;
@@ -130,7 +160,7 @@ const server = createProjectMcpServer(async (input, signal, chat) => {
   } finally {
     await client.close();
   }
-});
+}, projectManagement, projectManagement);
 
 function close() {
   lifetime.abort();

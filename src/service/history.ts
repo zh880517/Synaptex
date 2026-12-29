@@ -137,8 +137,11 @@ export function createHistoryStore(dataDir: string, now: () => number = Date.now
       return added;
     },
     list(kind, limit) {
-      cleanup();
-      const selected = kind === undefined ? items : items.filter(item => item.kind === kind);
+      // GET /api/sessions 是只读接口。过期行由启动清理、每日维护和写入路径清理，
+      // 读取时只在内存中过滤，避免页面加载改变 history.json。
+      const cutoff = now() - HISTORY_RETENTION_MS;
+      const selected = (kind === undefined ? items : items.filter(item => item.kind === kind))
+        .filter(item => item.createdAt >= cutoff);
       return selected.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, limitOf(limit));
     },
     cleanup,

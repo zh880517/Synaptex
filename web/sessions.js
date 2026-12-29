@@ -4,6 +4,32 @@ import { byId, el, clear } from './ui.js';
 let kind = 'dsh';
 let items = [];
 
+function displayValue(value) {
+  if (Array.isArray(value)) return value.length ? JSON.stringify(value) : '无';
+  if (value === undefined || value === null || value === '') return '无';
+  return String(value);
+}
+
+function appendDetail(detail, item) {
+  const fields = [
+    ['问题', item.query],
+    ['回答', item.answer],
+    ['检索摘要', item.summary],
+    ['引用', item.citations],
+    ['来源', item.sources],
+    ['耗时', item.latencyMs === undefined ? undefined : String(item.latencyMs) + ' ms'],
+    ['状态', item.status],
+    ['项目', item.project],
+    ['创建时间', item.createdAt || item.time],
+  ];
+  const list = el('dl', 'syn-kv');
+  for (const [label, value] of fields) {
+    if (value === undefined || value === null || value === '') continue;
+    list.append(el('dt', null, label), el('dd', null, displayValue(value)));
+  }
+  detail.append(list);
+}
+
 function renderSessions() {
   const list = byId('session-list');
   clear(list);
@@ -15,8 +41,7 @@ function renderSessions() {
     button.addEventListener('click', () => {
       const detail = byId('session-detail'); clear(detail); detail.hidden = false;
       detail.append(el('h3', null, item.title || item.query || '记录详情'));
-      detail.append(el('p', 'syn-hint', item.createdAt || item.time || ''));
-      detail.append(el('pre', 'syn-code-block', JSON.stringify(item, null, 2)));
+      appendDetail(detail, item);
     });
     const row = el('li', 'syn-list-item'); row.append(button, el('p', 'syn-hint', item.createdAt || item.time || '')); list.append(row);
   }

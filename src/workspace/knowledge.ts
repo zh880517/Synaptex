@@ -79,6 +79,11 @@ export class WorkspaceKnowledge {
     return (await this.open(root))?.document(uri, sectionId);
   }
 
+  /** 只列出当前授权且已同步到工作区索引的文档。 */
+  async documents(root: string) {
+    return (await this.open(root))?.documents() ?? [];
+  }
+
   /** 显式同步重新核对清单和正文，沿用检索时的共享连接与监听器。 */
   async synchronize(root: string) {
     const entry = await this.open(root, true);
@@ -247,6 +252,24 @@ class WorkspaceIndex {
     if (!matchesDocument(source, relative)) return;
     if (id && !this.store.getSections(uri, source.id, row.origin)?.some(item => item.sectionId === id)) return;
     return { path: this.config.version === 1 ? relative : source.id + '/' + relative, content: row.content };
+  }
+
+  /** 返回当前索引内仍属于已配置来源的文档摘要，不直接暴露磁盘路径。 */
+  documents() {
+    return this.mounts.flatMap(source => this.store.listDocumentUris(source.id).flatMap(uri => {
+      const row = this.store.getDocument(uri, source.id);
+      if (!row || row.origin !== source.client.origin) return [];
+      const sections = this.store.getSections(uri, source.id, row.origin) ?? [];
+      return [{
+        uri,
+        source: source.id,
+        title: sections[0]?.heading ?? uri,
+        sections: sections.length,
+        path: this.config.version === 1
+          ? decodeURIComponent(uri.slice(('markdown://' + source.id + '/').length))
+          : source.id + '/' + decodeURIComponent(uri.slice(('markdown://' + source.id + '/').length)),
+      }];
+    }));
   }
 
   close(): void {

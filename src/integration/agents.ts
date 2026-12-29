@@ -12,6 +12,7 @@ import { validateWorkspaceInput, workspacePathKey } from '../workspace/store.js'
 import { pickFolder, type FolderPicker } from './folder-picker.js';
 import { connectProjectAgent, mcpConnection, projectAgents } from './project-files.js';
 import { WorkspaceConfigStore, type WorkspaceProjectConfig } from '../workspace/config-store.js';
+import { SourceGrants } from '../workspace/source-grants.js';
 
 const name = z.string().trim().max(80).refine(value => !/[\u0000-\u001f]/.test(value));
 const project = z.object({
@@ -205,6 +206,7 @@ export class Projects {
   private readonly file: string;
   private readonly dataDir: string;
   private readonly workspaceConfig?: WorkspaceConfigStore;
+  private readonly grants: SourceGrants;
   private picking = false;
   private selection?: {
     id: unknown; token: string; path: string; expires: number;
@@ -221,6 +223,7 @@ export class Projects {
     this.dataDir = dir;
     this.workspaceConfig = workspaceConfig;
     this.file = workspaceConfig?.file ?? path.join(dir, 'projects.json');
+    this.grants = new SourceGrants(dir, workspaceConfig);
   }
 
   private configStore(): WorkspaceConfigStore | undefined {
@@ -349,7 +352,7 @@ export class Projects {
       if (!item) invalid('工作区未注册。');
       if (action === 'rename') item.name = displayName(body.name, item.path);
       if (action === 'remove') {
-        documents?.grants.update(item.path, []);
+        (documents?.grants ?? this.grants).update(item.path, []);
         documents?.release(item.path);
       }
       this.save(action === 'remove' ? projects.filter(p => p !== item) : projects);
@@ -406,7 +409,7 @@ export class Projects {
       item.path = target;
       item.currentPath = target;
       item.aliases = [...new Set([...(item.aliases ?? []), old])];
-      documents?.grants.redirect(old, target);
+      (documents?.grants ?? this.grants).redirect(old, target);
       this.save(projects);
       this.redirectSelection = undefined;
       return { ...item, redirectedFrom: old, redirect: { previousPath: old, path: target } };
