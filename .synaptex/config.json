@@ -1,5 +1,5 @@
 {
   "version": 1,
   "include": ["docs/knowledge/**/*.md"],
-  "exclude": ["docs/development/**"]
+  "exclude": ["docs/evaluation/**"]
 }

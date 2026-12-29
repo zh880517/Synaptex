@@ -120,12 +120,12 @@ test('本仓库只同步知识库成稿，扩大文档根目录时仍显式排�
   assert.ok(config.version === 1);
   assert.ok(matchesDocument(config, 'docs/knowledge/workspace-documents.md'));
   assert.ok(matchesDocument(config, 'docs/knowledge/topics/setup.md'));
-  for (const other of ['README.md', 'docs/README.md', 'docs/plans.md', 'docs/development/testing-safety.md']) {
+  for (const other of ['README.md', 'docs/README.md', 'docs/plans.md', 'docs/evaluation/plans/backlog.md']) {
     assert.equal(matchesDocument(config, other), false, other);
   }
   const wider = { ...config, include: ['docs/**/*.md'] };
-  assert.equal(mayContainDocument(wider, 'docs/development'), false);
-  assert.equal(matchesDocument(wider, 'docs/development/plans/backlog.md'), false);
+  assert.equal(mayContainDocument(wider, 'docs/evaluation'), false);
+  assert.equal(matchesDocument(wider, 'docs/evaluation/plans/backlog.md'), false);
 });
 
 test('多个来源要求唯一 ID、严格路径与明确的收录范围', t => {

@@ -139,7 +139,7 @@ const server = createProjectMcpServer(async (input, signal, chat) => {
     throw new Error('工作区登记已变化，请从项目目录重新启动客户端。');
   }
   const client = new Client({ name: 'synaptex-stdio', version: packageVersion() });
-  const abort = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(300_000)]);
+  const abort = AbortSignal.any([signal, lifetime.signal]);
   try {
     // 每次调用重新读取实际端口，服务重启后不复用旧地址，也不重放失败的提问。
     const origin = await (starting ??= serviceUrl().finally(() => { starting = undefined; }));
@@ -153,7 +153,7 @@ const server = createProjectMcpServer(async (input, signal, chat) => {
     const result = await client.callTool({
       name: 'synaptex_answer', arguments: { ...input, workspace: input.workspace ?? binding.path },
       ...(chat && { _meta: chat }),
-    }, CallToolResultSchema, { signal: abort, timeout: 300_000 });
+    }, CallToolResultSchema, { signal: abort });
     return CallToolResultSchema.parse(result);
   } catch {
     throw new Error('无法调用本机 Synaptex 服务，请检查服务状态、端口和工作区登记后重试。');

@@ -369,7 +369,7 @@ describe('T7 独立验收：迁移落地与服务入口', () => {
     assert.match(release, /dist\/src\/server\/main\.js/, '发布计划文本应指向服务入口');
 
     // 文档面：用户入口和旧命令迁移章节存在，AGENTS 与新入口一致。
-    const architecture = readText(path.join(WORKSPACE_ROOT, 'docs', 'development', 'architecture.md'));
+    const architecture = readText(path.join(WORKSPACE_ROOT, 'docs', 'knowledge', 'architecture.md'));
     assert.match(architecture, /## 用户入口与内部维护/);
     assert.match(architecture, /### 旧命令迁移/);
     assert.match(architecture, /`npm run serve`/);

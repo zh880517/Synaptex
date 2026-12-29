@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   createCodeGraphDetector,
+  DEFAULT_STATUS_TIMEOUT_MS,
   isCodeGraphIndexStale,
   locateCodeGraphCli,
   parseCodeGraphStatus,
@@ -67,7 +68,7 @@ const FAKE_CLI: CodeGraphCommand = { command: 'codegraph', args: [] };
 
 describe('T4 CodeGraph 检测：status/sync/缓存', () => {
   it('大型项目可覆盖 CLI 检测时限，保留问答预算上限，异常值沿用默认', async () => {
-    for (const [value, expected] of [['20000', 20000], ['30001', 5000], ['0', 5000], ['bad', 5000]] as const) {
+    for (const [value, expected] of [['20000', 20000], ['30001', DEFAULT_STATUS_TIMEOUT_MS], ['0', DEFAULT_STATUS_TIMEOUT_MS], ['bad', DEFAULT_STATUS_TIMEOUT_MS]] as const) {
       const { run, calls } = recording(() => ok(status()));
       const detector = createCodeGraphDetector({ env: { SYNAPTEX_CODEGRAPH_STATUS_TIMEOUT_MS: value },
         locate: () => FAKE_CLI, run });
@@ -95,7 +96,7 @@ describe('T4 CodeGraph 检测：status/sync/缓存', () => {
     assert.equal(calls.length, 0);
   });
 
-  it('可用：字段 cliVersion/indexState/checkedAt，status 5s 超时，不调用 sync/init', async () => {
+  it('可用：字段 cliVersion/indexState/checkedAt，status 15s 超时，不调用 sync/init', async () => {
     let now = 1000;
     const { run, calls } = recording(() => ok(status()));
     const detector = createCodeGraphDetector({
@@ -111,7 +112,7 @@ describe('T4 CodeGraph 检测：status/sync/缓存', () => {
     assert.equal(result.checkedAt, 1000);
     assert.equal(result.lastError, undefined);
     assert.deepEqual(calls.map((call) => call.args), [['status', '--json', WS]]);
-    assert.equal(calls[0]?.options.timeoutMs, 5_000);
+    assert.equal(calls[0]?.options.timeoutMs, 15_000);
     assert.equal(calls.some((call) => call.args.some((arg) => arg === 'init')), false, '永不调用 init');
     now = 2000;
     const cached = detector.getCached(WS);

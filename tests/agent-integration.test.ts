@@ -414,7 +414,7 @@ test('手动添加与更换内部来源支持相对路径，保留原收录排�
   const { root, post } = await setup(t);
   const { id } = await post('add', { path: root });
   mkdirSync(path.join(root, '.synaptex'));
-  const scope = { include: ['docs/knowledge/**/*.md'], exclude: ['docs/development/**'] };
+  const scope = { include: ['docs/knowledge/**/*.md'], exclude: ['docs/evaluation/**'] };
   writeFileSync(path.join(root, '.synaptex/config.json'), JSON.stringify({ version: 1, ...scope }));
   for (const dir of ['docs/knowledge', '更多 文档', '替换']) {
     mkdirSync(path.join(root, dir), { recursive: true });

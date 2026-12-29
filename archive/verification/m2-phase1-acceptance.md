@@ -1,8 +1,10 @@
 # 桌面与集成风险清单
 
+> 归档状态：M2 验收已完成。本文保留验收前登记的风险编号、手工项目和原始分类，表格中的状态描述属于验收前记录。
+
 ## 1. 适用范围
 
-保留初次验收的风险编号和分类，供 `tests/acceptance-record.test.ts` 核对。分类反映登记时的状态。当前行为见[运行架构](../architecture.md)。
+保留初次验收的风险编号和分类，供 `tests/acceptance-record.test.ts` 核对。分类反映登记时的状态。当前行为见[运行架构](../../docs/knowledge/architecture.md)。
 
 ## 2. 手工检查
 
@@ -21,7 +23,7 @@
 
 ## 3. 验证边界
 
-自动化部署测试的覆盖范围见[部署验证](deployment-acceptance.md)。仅使用模拟服务的结果不能代替真实环境验收。
+自动化部署测试的覆盖范围见[部署验证](../../docs/evaluation/verification/deployment-acceptance.md)。仅使用模拟服务的结果不能代替真实环境验收。
 
 ## 4. 残余风险公开清单（24 条 R + 8 条 M + 裁决项）
 

@@ -26,7 +26,7 @@ Windows x64 独立服务版使用 `Synaptex-Setup.exe`。从可信的发布渠�
 | 要解决的问题 | 仓库指南 |
 | --- | --- |
 | 首次安装、自动更新、版本回退和卸载 | [运行环境与部署](docs/knowledge/node-runtime.md) |
-| 构建测试版、配置发布签名和发布通道 | [Windows 发布指南](docs/development/windows-exe.md) |
+| 构建测试版、配置发布签名和发布通道 | [Windows 发布指南](docs/knowledge/windows-exe.md) |
 | 工作区登记、MCP 地址与 CodeGraph | [项目接入](docs/knowledge/project-access.md) |
 | 选择文档、监听、排除规则与预览 | [工作区文档](docs/knowledge/workspace-documents.md) |
 | 全局 Markdown、OpenViking 与多源检索 | [知识源与范围](docs/knowledge/knowledge-sources.md) |
@@ -36,7 +36,7 @@ Windows x64 独立服务版使用 `Synaptex-Setup.exe`。从可信的发布渠�
 | 服务台知识库、会话历史与项目自动化 | [服务台浏览与项目自动化](docs/knowledge/console-project-automation.md) |
 | 调用 HTTP 搜索和预览 | [接口用法](docs/knowledge/http.md) |
 
-本仓库只同步 `docs/knowledge/`。设计、计划、测试与验收记录归入 [开发资料](docs/development/README.md)，不参与工作区知识检索。安装包随附[部署手册](deploy/README.md)。
+本仓库只同步 `docs/knowledge/`。已经确认的产品行为、功能说明、系统架构和代码架构写入知识目录，未完成计划和当前验收保留在[评测任务](docs/evaluation/README.md)，不参与工作区知识检索。已完成的原始记录放在仓库根目录的 `archive/verification/`。安装包随附[部署手册](deploy/README.md)。
 
 ## 数据目录
 
@@ -46,17 +46,17 @@ Windows 独立服务版使用 `%ProgramData%\Synaptex`。源码运行可用 `SYN
 
 正式独立服务版在[设置 → 关于与更新](http://127.0.0.1:4318/settings#updates)管理稳定版、预览版和版本回退。默认每 6 小时检查，按组件下载并等待空闲后安装。新后台启动或健康检查失败时尝试恢复旧版。
 
-本机测试版不连接发布源，切换到正式版或更换签名公钥需安装完整签名包。仍使用旧宿主 `SynaptexService.exe` 的机器请按[旧服务迁移说明](docs/development/windows-exe.md#更新现有-windows-服务)操作。
+本机测试版不连接发布源，切换到正式版或更换签名公钥需安装完整签名包。仍使用旧宿主 `SynaptexService.exe` 的机器请按[旧服务迁移说明](docs/knowledge/windows-exe.md#更新现有-windows-服务)操作。
 
 使用 `deploy/status.ps1` 确认安装位置，再用 `deploy/update.ps1 -Package <新版包路径>` 更新。自定义安装位置时一并传入 `-InstallDir`。备份位置、回滚与卸载选项见[部署手册](deploy/README.md)。
 
 ## 源码开发
 
-依次运行 `npm ci`、`npm run build` 和 `npm run serve`。服务入口为 `dist/src/server/main.js`，包内无用户可执行入口。构建、测试和升级回归见[维护指南](docs/development/maintenance.md)。内部使用许可及第三方声明见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
+依次运行 `npm ci`、`npm run build` 和 `npm run serve`。服务入口为 `dist/src/server/main.js`，包内无用户可执行入口。构建、测试和升级回归见[维护指南](docs/knowledge/maintenance.md)。内部使用许可及第三方声明见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
 
 ## 测试与探针安全
 
-临时文件仅限仓库 `.tmp/`。测试通过 `makeTempDir` 和 `cleanupTempDir` 管理目录，探针统一用 `scripts/cli-probe.mjs`。只读审查角色不得执行写入或删除探针。详见 [AGENTS.md](AGENTS.md) 和[安全规程](docs/development/testing-safety.md)。
+临时文件仅限仓库 `.tmp/`。测试通过 `makeTempDir` 和 `cleanupTempDir` 管理目录，探针统一用 `scripts/cli-probe.mjs`。只读审查角色不得执行写入或删除探针。详见 [AGENTS.md](AGENTS.md) 和[安全规程](docs/knowledge/testing-safety.md)。
 
 ## 内部维护命令
 

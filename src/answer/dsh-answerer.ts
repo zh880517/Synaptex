@@ -7,7 +7,7 @@ import { ToolState } from './tool-state.js';
 import {
   DEFAULT_ANSWER, DEFAULT_SECTION_TEXT_LIMIT, DEFAULT_PROMPT_CHAR_LIMIT, DEFAULT_MAX_ANSWER_CHARS,
   DEFAULT_TOOL_TIMEOUT_MS, DEEP_ANSWER_TIMEOUT_CAP_MS, WORKSPACE_ANSWER_TIMEOUT_MS,
-  WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS, WORKSPACE_TOOL_TIMEOUT_MS,
+  UNLIMITED_WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS, UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS,
 } from './defaults.js';
 import { DshRuntimeManager } from './dsh-runtime.js';
 import { runDshSession } from './dsh-session.js';
@@ -19,6 +19,8 @@ export {
   DEFAULT_SECTION_TEXT_LIMIT, DEFAULT_PROMPT_CHAR_LIMIT, DEFAULT_MAX_ANSWER_CHARS,
   DEFAULT_TOOL_TIMEOUT_MS, DEEP_ANSWER_TIMEOUT_CAP_MS, SEARCH_TOPK_CAP, WORKSPACE_ANSWER_TIMEOUT_MS,
   WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS, WORKSPACE_TOOL_TIMEOUT_MS,
+  UNLIMITED_WORKSPACE_BUDGET,
+  UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS,
 } from './defaults.js';
 export {
   buildPrompt, buildWorkspacePrompt, buildSystemPrompt, buildWorkspaceSystemPrompt,
@@ -56,9 +58,11 @@ export interface DshAnswererOptions {
   promptCharLimit?: number;
   /** 答案总字符预算（解析阶段生效）；缺省 900。 */
   maxAnswerChars?: number;
+  /** workspace 答案字符上限；缺省不设上限。 */
+  workspaceMaxAnswerChars?: number;
   /** 是否在 fast/deep system prompt 追加自条件化多跳指令；缺省 true。 */
   multiHopPrompt?: boolean;
-  /** workspace 分支整体超时（毫秒）；缺省 55000（测试可注入小值）。 */
+  /** workspace 分支整体超时（毫秒）；缺省不设截止时间，测试可注入小值。 */
   workspaceTimeoutMs?: number;
   /** workspace 分支单工具超时（毫秒）；缺省 8000。 */
   workspaceToolTimeoutMs?: number;
@@ -88,6 +92,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
   private readonly sectionTextLimit: number;
   private readonly promptCharLimit: number;
   private readonly maxAnswerChars: number;
+  private readonly workspaceMaxAnswerChars: number | undefined;
   private readonly multiHopPrompt: boolean;
   private readonly workspaceTimeoutMs: number;
   private readonly workspaceToolTimeoutMs: number;
@@ -116,9 +121,10 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
     this.sectionTextLimit = options.sectionTextLimit ?? DEFAULT_SECTION_TEXT_LIMIT;
     this.promptCharLimit = options.promptCharLimit ?? DEFAULT_PROMPT_CHAR_LIMIT;
     this.maxAnswerChars = options.maxAnswerChars ?? DEFAULT_MAX_ANSWER_CHARS;
+    this.workspaceMaxAnswerChars = options.workspaceMaxAnswerChars;
     this.multiHopPrompt = options.multiHopPrompt ?? DEFAULT_ANSWER.multiHopPrompt;
     this.workspaceTimeoutMs = options.workspaceTimeoutMs ?? WORKSPACE_ANSWER_TIMEOUT_MS;
-    this.workspaceToolTimeoutMs = options.workspaceToolTimeoutMs ?? WORKSPACE_TOOL_TIMEOUT_MS;
+    this.workspaceToolTimeoutMs = options.workspaceToolTimeoutMs ?? UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS;
   }
 
   async answer(query: string, sections: readonly AnswerSection[], context?: SearchContext): Promise<AnswerDigest> {
@@ -144,7 +150,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
 
   /**
    * workspace 分支（plan §7 / plan.md §3.6）：统一带工具流程；不解析 JSON、不做 citation 校验；
-   * 返回 trim 后按 maxAnswerChars 截断的纯文本；空文本/失败抛错由上层转为 KB 回退。
+   * 返回 trim 后的纯文本，默认不截断；空文本/失败抛错由上层转为 KB 回退。
    */
   async answerWorkspace(input: WorkspaceDshInput): Promise<string> {
     const seeds = input.seeds ?? input.sections ?? [];
@@ -152,8 +158,8 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
     // CR-11：kbEnabled 仅当确实带本次请求的 kbContext 才生效（无 context 时不注册/不声称 KB 可用）。
     const kbEnabled = input.kbEnabled === true && kbContext !== undefined;
     if (input.documentGateway && !kbEnabled) throw new Error('文档工作区缺少检索上下文');
-    const state = new ToolState(WORKSPACE_BUDGET, { ...WORKSPACE_BUDGET_EXTRAS });
-    const maxAnswerChars = normalizeLimit(input.maxAnswerChars ?? this.maxAnswerChars, DEFAULT_MAX_ANSWER_CHARS);
+    const state = new ToolState(UNLIMITED_WORKSPACE_BUDGET, { ...WORKSPACE_BUDGET_EXTRAS }, { unlimited: true });
+    const maxAnswerChars = input.maxAnswerChars ?? this.workspaceMaxAnswerChars;
     const externalTimeoutMs = typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
       ? Math.max(1, Math.floor(input.timeoutMs))
       : undefined;
@@ -183,13 +189,14 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
         documentsOnly: !!input.documentGateway && !input.useProjectCode,
         codegraphAvailable: input.codeGraphAvailable === true, maxAnswerChars,
         sectionTextLimit: this.sectionTextLimit, promptCharLimit: this.promptCharLimit,
+        budget: UNLIMITED_WORKSPACE_BUDGET,
       }),
     };
     const lastText = await this.conversations.run(input, turn.setup, turn.prompt, deadlineMs, this.log,
       chat => runDshSession(runtime, turn, chat));
     this.log(`workspace tool usage ${JSON.stringify(state.snapshot())}`);
     const text = lastText.trim();
-    return text.length > maxAnswerChars ? text.slice(0, maxAnswerChars) : text;
+    return maxAnswerChars === undefined || text.length <= maxAnswerChars ? text : text.slice(0, maxAnswerChars);
   }
 
   async dispose(): Promise<void> {
@@ -201,7 +208,8 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
   private async acquireRuntime(deadlineMs: number) {
     // 旧快照排空超时后，迟到的检索或代码检测仍可能尝试进入生成阶段。
     if (this.disposed) throw new Error('DSH answerer disposed');
-    const runtime = await this.runtime.get(Math.max(1, deadlineMs - Date.now()));
+    const remaining = Number.isFinite(deadlineMs) ? Math.max(1, deadlineMs - Date.now()) : undefined;
+    const runtime = await this.runtime.get(remaining);
     if (this.disposed) throw new Error('DSH answerer disposed');
     return runtime;
   }

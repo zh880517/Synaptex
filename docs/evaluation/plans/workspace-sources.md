@@ -1,6 +1,6 @@
 # 外部知识源接入与正式切换任务
 
-开发验收见[工作区检索回归](../verification/workspace-doc-quality.md)。以下只保留正式切换前后的检查，私有路径、原文和测试题留在本机。
+开发验收见[工作区检索回归历史报告](../../../archive/verification/workspace-doc-quality.md)。以下只保留正式切换前后的检查，私有路径、原文和测试题留在本机。
 
 ## 上线前
 

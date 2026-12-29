@@ -301,10 +301,11 @@ export async function scanWorkspaceText(options: {
   platform?: NodeJS.Platform;
 }): Promise<CodeGrepResult> {
   const workspaceAbs = workspaceAbsOf(options.workspace, options.platform);
-  const deadline = options.deadline ?? Date.now() + GREP_TOOL_TIMEOUT_MS;
-  const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+  const deadline = options.deadline ?? (Number.isFinite(GREP_TOOL_TIMEOUT_MS)
+    ? Date.now() + GREP_TOOL_TIMEOUT_MS : Number.POSITIVE_INFINITY);
+  const signal = Number.isFinite(deadline) ? AbortSignal.timeout(Math.max(1, deadline - Date.now())) : undefined;
   function checkBudget() {
-    if (signal.aborted || Date.now() >= deadline) throw new Error('code_grep 超时');
+    if (signal?.aborted || (Number.isFinite(deadline) && Date.now() >= deadline)) throw new Error('code_grep 超时');
   }
 
   async function* files(absolute: string): AsyncGenerator<string> {
@@ -329,7 +330,7 @@ export async function scanWorkspaceText(options: {
   const matches: GrepMatch[] = [];
   for await (const absolute of files(options.targetAbsolute)) {
     checkBudget();
-    const buffer = await readFile(absolute, { signal }).catch(() => undefined);
+    const buffer = await (signal === undefined ? readFile(absolute) : readFile(absolute, { signal })).catch(() => undefined);
     checkBudget();
     if (!buffer || isBinary(buffer)) continue;
     const relative = path.relative(workspaceAbs, absolute).split(path.sep).join('/');
@@ -404,7 +405,9 @@ export function createGrepBackend(options: GrepBackendOptions = {}): GrepBackend
       let lastError = 'grep 后端全部失败';
       // 统一 deadline（CR-9）：所有后端共享同一预算；超时/预算耗尽立即停止后端链，不再 fallthrough。
       const startedAt = Date.now();
-      const deadline = Math.min(startedAt + Math.max(1, timeoutMs), deadlineMs ?? Infinity);
+      const deadline = Number.isFinite(timeoutMs)
+        ? Math.min(startedAt + Math.max(1, timeoutMs), deadlineMs ?? Infinity)
+        : (deadlineMs ?? Infinity);
       const remaining = (): number => deadline - Date.now();
       const timeoutFailure = (label?: string): ToolOutcome => ({
         ok: false,

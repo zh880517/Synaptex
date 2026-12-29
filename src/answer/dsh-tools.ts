@@ -229,6 +229,7 @@ export function cachedSearchPayload(result: string): string {
 class ToolTimeoutError extends Error {}
 
 async function withToolTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  if (!Number.isFinite(timeoutMs)) return promise;
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([

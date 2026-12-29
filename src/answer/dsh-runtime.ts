@@ -48,6 +48,7 @@ export class DshRuntimeManager {
 }
 
 export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  if (!Number.isFinite(timeoutMs)) return promise;
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([

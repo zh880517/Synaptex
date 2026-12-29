@@ -30,6 +30,7 @@ import type {
 import { WorkspacesStore, WorkspaceInputError } from '../src/workspace/store.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 import { readFileSync } from 'node:fs';
+import { WORKSPACE_ANSWER_TIMEOUT_MS } from '../src/answer/defaults.js';
 
 const EMPTY_DIGEST: AnswerDigest = { points: [], citations: [], chars: 0, tokensEstimate: 0 };
 
@@ -659,10 +660,8 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
       }
     }
     assert.ok(prompt.includes('DSH 相关说明'), '应明确不输出 DSH 相关说明');
-    assert.match(prompt, /最多 12 次调用/);
-    assert.match(prompt, /knowledge_search 4/);
-    assert.match(prompt, /codegraph_search 4/);
-    assert.match(prompt, /code_grep 3/);
+    assert.match(prompt, /工具调用次数不设上限/);
+    assert.doesNotMatch(prompt, /最多 12 次调用/);
     assert.ok(buildWorkspacePrompt({ query: 'q', seeds: [], kbEnabled: false, codegraphAvailable: false }).includes('没有 KB 可用'));
   });
 
@@ -672,6 +671,16 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
     const text = await answerer.answerWorkspace(fakeDshInput({ maxAnswerChars: 10 }));
     assert.equal(text, 'welcome to');
     assert.equal(text.length, 10);
+  });
+
+  it('workspace 默认不截断答案，也不在 prompt 中设置答案字数上限', async () => {
+    const answer = 'x'.repeat(1200);
+    const harness = makeDshHarness({ text: answer });
+    const answerer = makeDshAnswerer({ harness, gateway: noGateway, sections });
+    const text = await answerer.answerWorkspace(fakeDshInput({ maxAnswerChars: undefined }));
+    assert.equal(text, answer);
+    assert.equal(harness.state.followupText.includes('答案正文不超过'), false);
+    assert.equal(WORKSPACE_ANSWER_TIMEOUT_MS, Number.POSITIVE_INFINITY);
   });
 
   it('空文本 → 抛错（含 assistant 文本），供上层回退', async () => {
@@ -723,7 +732,7 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
     await answerer.dispose();
   });
 
-  it('knowledge_search 闭包使用本次请求 kbContext；工具预算单项耗尽返回 BUDGET_EXCEEDED', async () => {
+  it('knowledge_search 闭包使用本次请求 kbContext；工作区工具调用次数不设上限', async () => {
     const contexts: Array<SearchContext | undefined> = [];
     const gw: GatewayRunner = {
       async search(query, _topK, context): Promise<SearchResponse> {
@@ -750,12 +759,11 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
       const result = await grepTool.execute({ pattern: 'x' });
       assert.equal(JSON.parse(result as string).matches.length, 0);
     }
-    const blocked = JSON.parse(await grepTool.execute({ pattern: 'x' }) as string) as Record<string, string>;
-    assert.equal(blocked.error, 'BUDGET_EXCEEDED');
-    assert.equal(blocked.instruction, '不要再调用工具；立刻用已获得内容输出最终答案正文。');
+    const fourth = JSON.parse(await grepTool.execute({ pattern: 'x' }) as string) as { matches?: unknown[] };
+    assert.equal(fourth.matches?.length, 0);
   });
 
-  it('整体超时（workspaceTimeoutMs 注入小值）→ reject，不等待 55s', async () => {
+  it('整体超时（workspaceTimeoutMs 注入小值）→ reject', async () => {
     const harness = makeDshHarness({ neverIdle: true });
     const answerer = makeDshAnswerer({ harness, gateway: noGateway, sections, workspaceTimeoutMs: 20 });
     const started = Date.now();

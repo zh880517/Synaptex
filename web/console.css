@@ -50,6 +50,9 @@
 }
 
 body[data-page] [hidden] { display: none !important; }
+body[data-page] *,
+body[data-page] *::before,
+body[data-page] *::after { box-sizing: border-box; }
 body[data-page] svg {
   width: 19px;
   height: 19px;
@@ -446,15 +449,55 @@ body[data-page="settings"] .syn-view-head h2 {
   display: none;
 }
 
-.knowledge-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
-.knowledge-toolbar select { min-width: 220px; }
-.knowledge-layout { display: grid; grid-template-columns: minmax(240px, .8fr) minmax(0, 1.5fr); gap: 20px; }
+.knowledge-toolbar {
+  display: grid;
+  grid-template-columns: auto minmax(180px, 1fr) auto minmax(180px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.knowledge-toolbar :is(select, input) {
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.knowledge-toolbar select { width: 100%; min-width: 0; }
+.knowledge-toolbar input { width: 100%; min-width: 0; }
+.knowledge-toolbar :is(select, input):focus {
+  outline: none;
+  box-shadow: var(--focus);
+  border-color: var(--accent);
+}
+.knowledge-toolbar .syn-btn { flex: 0 0 auto; }
+.knowledge-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, .8fr) minmax(0, 1.5fr);
+  gap: 20px;
+}
+.knowledge-layout > * { min-width: 0; }
 .syn-list { list-style: none; padding: 0; margin: 0; }
 .syn-list-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .syn-list-item .syn-hint { margin: 4px 0 0; }
-.syn-document-link { border: 0; background: none; color: var(--accent); padding: 0; cursor: pointer; text-align: left; font: inherit; }
+.syn-document-link {
+  display: inline-block;
+  max-width: 100%;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
 .syn-document-link:hover { text-decoration: underline; }
-@media (max-width: 860px) { .knowledge-layout { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .knowledge-layout { grid-template-columns: 1fr; } }
 
 .syn-search-form {
   display: flex;
@@ -552,9 +595,12 @@ body[data-page="settings"] .syn-search-result h3 {
 #service-document, .syn-document-link { scroll-margin-top: 76px; }
 .syn-document-body {
   margin: 26px auto;
+  width: 100%;
   max-width: 780px;
+  min-width: 0;
   line-height: 1.8;
   font-size: 15px;
+  overflow-wrap: anywhere;
 }
 body[data-page="settings"] .syn-document-body :is(h1,h2,h3,h4,h5,h6) {
   display: block;
@@ -582,6 +628,17 @@ body[data-page="settings"] .syn-document-body :is(h1,h2,h3,h4,h5,h6) {
 .syn-document-body table { display: block; overflow: auto; border-collapse: collapse; font-size: 14px; }
 .syn-document-body :is(th, td) { padding: 6px 12px; border: 1px solid var(--border); text-align: left; }
 .syn-document-body th { background: var(--surface-2); }
+
+.session-tabs {
+  display: flex;
+  gap: 18px;
+  min-width: 0;
+  margin: 0 0 16px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+}
+
+.session-tabs .syn-tab { flex: 0 0 auto; }
 
 .syn-visually-hidden {
   position: absolute;
@@ -1082,6 +1139,9 @@ body[data-page] .syn-theme-switch svg { width: 16px; height: 16px; }
   #settings-open { margin: 0; padding: 0 7px; gap: 4px; }
   .syn-topbar, .syn-topbar-left, .syn-topbar-brand { gap: 5px; }
   .syn-topbar-right { gap: 0; }
+  #workspace-manage { display: none; }
+  .knowledge-toolbar { grid-template-columns: auto minmax(0, 1fr); }
+  .knowledge-toolbar > button { grid-column: 2; justify-self: start; }
   .syn-topbar-icon { width: 32px; }
   .syn-settings-dialog-head { padding: 14px; gap: 8px; flex-wrap: wrap; }
   .syn-settings-dialog-head .syn-hint { display: none; }

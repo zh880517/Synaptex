@@ -77,16 +77,18 @@ export const defaultCommandRunner: CommandRunner = (command, args, options) => n
     resolve({ stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: null, timedOut: false });
     return;
   }
-  timer = setTimeout(() => {
-    timedOut = true;
-    try {
-      child?.kill();
-    } catch {
-      // 进程可能已退出。
-    }
-    finish(null);
-  }, Math.max(1, options.timeoutMs));
-  timer.unref?.();
+  if (Number.isFinite(options.timeoutMs)) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child?.kill();
+      } catch {
+        // 进程可能已退出。
+      }
+      finish(null);
+    }, Math.max(1, options.timeoutMs));
+    timer.unref?.();
+  }
   child.stdout?.on('data', (chunk: Buffer) => {
     if (stdout.length < MAX_CAPTURE_BYTES) stdout += chunk.toString('utf8');
   });
@@ -486,6 +488,18 @@ async function runWithTimeout(
   args: readonly string[],
   timeoutMs: number,
 ): Promise<CommandResult> {
+  if (!Number.isFinite(timeoutMs)) {
+    try {
+      return normalizeRawResult(await runner(command, args, { timeoutMs }));
+    } catch (error) {
+      return {
+        stdout: '',
+        stderr: error instanceof Error ? error.message : String(error),
+        exitCode: null,
+        timedOut: false,
+      };
+    }
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let raceTimedOut = false;
   const timeout = new Promise<CommandResult>((resolve) => {

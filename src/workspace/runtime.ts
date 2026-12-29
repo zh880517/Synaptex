@@ -14,6 +14,7 @@ import {
   type CommandRunner,
 } from './detect.js';
 import { createGrepBackend, type GrepBackend } from './grep.js';
+import { UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS } from '../answer/defaults.js';
 import { WORKSPACES_FILE_NAME, WorkspacesStore } from './store.js';
 import type { WorkspaceConfigStore } from './config-store.js';
 
@@ -42,6 +43,8 @@ export interface WorkspaceRuntimeOptions {
   detector?: CodeGraphDetector;
   codeGraphBackend?: CodeGraphBackend;
   grepBackend?: GrepBackend;
+  /** 正式工作区 DSH 使用不设单工具超时的后端，测试默认保留有限超时。 */
+  unboundedTools?: boolean;
   /** 服务正式装配时与项目登记、授权共用同一份工作区配置。 */
   workspaceConfig?: WorkspaceConfigStore;
 }
@@ -73,6 +76,7 @@ export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): Worksp
   const codeGraph = options.codeGraphBackend ?? createCodeGraphBackend({
     detector,
     ...(options.commandRunner === undefined ? {} : { run: options.commandRunner }),
+    ...(options.unboundedTools ? { timeoutMs: UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS } : {}),
     ...(options.log === undefined ? {} : { log: options.log }),
   });
 
@@ -81,6 +85,7 @@ export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): Worksp
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...(options.exists === undefined ? {} : { exists: options.exists }),
+    ...(options.unboundedTools ? { timeoutMs: UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS } : {}),
     ...(options.log === undefined ? {} : { log: options.log }),
   });
 

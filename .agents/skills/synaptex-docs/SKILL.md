@@ -12,7 +12,7 @@ description: 在本仓库功能开发或修复结束时，依据代码和测试�
 - 读取工作区根的 `.synaptex/config.json`（如有），确认目标符合 include 且未被 exclude 排除。没有配置时优先维护 `docs/knowledge/` 内的主题文档。不要为写文档擅自开启索引或扩大范围。
 - 搜索同义标题、接口和选项。已有主题就在原处更新，合并过时或重复说明。跨主题只补短链接。计划、提交日志和测试流水不重复写入知识正文。
 - 从读者视角想出几种真实问法，包括一个不使用代码标识符的问法和一个容易混淆的相邻概念。由这些问题决定需要哪些事实，不把问法清单写进文档。
-- 本仓库只收录 `docs/knowledge/**/*.md`。工程规程、设计与阶段计划、验收与评测分别放在 `docs/development/`、`docs/development/plans/`、`docs/development/verification/`。任务完成后删除对应计划，未决事项归入 `plans/backlog.md`。新主题在根 README 的文档导航中补链接。
+- 本仓库只收录 `docs/knowledge/**/*.md`。已确认的产品行为、系统架构和代码架构写入 `docs/knowledge/`，未完成计划、验收与评测分别放在 `docs/evaluation/`、`docs/evaluation/plans/`、`docs/evaluation/verification/`。任务完成后删除对应计划，未决事项归入 `plans/backlog.md`，原始历史记录移到仓库根目录 `archive/verification/`。新主题在根 README 的文档导航中补链接。
 
 ## 写成能单独引用的章节
 

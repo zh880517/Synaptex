@@ -49,7 +49,7 @@ export interface WorkspaceAnswerServiceDeps {
   topKDefault?: number;
   log?: (line: string) => void;
   now?: () => number;
-  /** 整体答案超时（毫秒）；缺省 55000（测试可注入小值）。 */
+  /** 整体答案超时（毫秒）；生产缺省不设截止时间，测试可注入小值。 */
   timeoutMs?: number;
 }
 
@@ -70,7 +70,8 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     this.now = deps.now ?? (() => Date.now());
     this.cache = new WorkspaceAnswerCache(this.now);
     const requested = deps.timeoutMs;
-    this.timeoutMs = typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+    this.timeoutMs = typeof requested === 'number'
+      && (requested === Number.POSITIVE_INFINITY || (Number.isFinite(requested) && requested > 0))
       ? Math.floor(requested)
       : WORKSPACE_ANSWER_TIMEOUT_MS;
   }
@@ -260,12 +261,12 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       );
       const trimmed = typeof text === 'string' ? text.trim() : '';
       if (trimmed !== '') {
-        const max = this.deps.maxAnswerChars ?? DEFAULT_ANSWER.maxAnswerChars;
+        const max = this.deps.maxAnswerChars ?? Number.POSITIVE_INFINITY;
         if (revision && key && evidence?.complete(useProjectCode) && trimmed.length < max
           && (useProjectCode || /\.md#[^\s）)]+/i.test(trimmed))) {
           this.cache.put(revision, key, trimmed, evidence);
         }
-        return success(trimmed.slice(0, max));
+        return success(max === Number.POSITIVE_INFINITY ? trimmed : trimmed.slice(0, max));
       }
       this.log(`[workspace] DSH returned empty answer for ${workspace}; fallback KB results=${results.length}`);
     } catch (error) {
@@ -298,6 +299,7 @@ class WorkspaceDeadlineError extends Error {}
 
 /** 给某个 await 施加剩余预算；到点 reject（调用方统一转 KB 回退，不泄漏 DSH 文案）。 */
 async function withWorkspaceTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  if (!Number.isFinite(timeoutMs)) return promise;
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([

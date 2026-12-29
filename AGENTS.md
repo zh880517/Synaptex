@@ -7,6 +7,15 @@ Node `>=24.9.0 <25 || >=26.0.0 <27`（推荐系统 Node 26.x，无需并行安�
 
 每次功能开发或修复完成后，按项目 Skill [synaptex-docs](.agents/skills/synaptex-docs/SKILL.md) 核对、更新并验证可检索的项目文档。在提交前完成这一步。纯内部改动没有新的读者决策时，无需制造文档变动。
 
+## 文档目录规则
+
+`docs/` 只保留 `knowledge/` 和 `evaluation/` 两个目录。
+
+- `docs/knowledge/` 只收录已经确认的产品行为、功能说明、系统架构、代码架构、接口契约和维护约束。该目录由 `.synaptex/config.json` 收录进项目知识库，供 AI 理解项目和定位代码时检索。
+- `docs/evaluation/` 只保留未完成、待处理、待重跑或仍需跟踪的计划和验收事项。`plans/` 放任务，`verification/` 放当前验收与评测。
+- 已完成的原始验收和实验记录移到仓库根目录 `archive/verification/`，不进入知识库。稳定结论先提炼到 `docs/knowledge/`，再归档原始记录。
+- 同一主题需要同时说明产品行为和实现依据时，产品行为写进 `docs/knowledge/`，评测目录只保留未决事项或复测记录，并链接到知识正文。不要把未决计划、验收前状态和历史实验数据写进知识库。
+
 ## 门禁命令
 
 ```powershell
@@ -44,4 +53,4 @@ node dist/src/cli.js index | search <q> | answer <q> | mcp | dsh-check
 * 删除前先 `Resolve-Path` 并打印绝对路径，确认位于仓库内；路径参数用 `-LiteralPath`。
 * 递归删除只允许针对 `<repo>/.tmp/**` 的、由本次运行创建并已断言过的目录。
 
-事故记录（时间线、根因、证据路径、残余风险）见 [docs/development/testing-safety.md](docs/development/testing-safety.md)。
+事故记录（时间线、根因、证据路径、残余风险）见 [docs/knowledge/testing-safety.md](docs/knowledge/testing-safety.md)。

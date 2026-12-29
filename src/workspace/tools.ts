@@ -50,6 +50,7 @@ export function codeToolError(message: string): string {
 class ToolTimeout extends Error {}
 
 async function withToolTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (!Number.isFinite(timeoutMs)) return promise;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([

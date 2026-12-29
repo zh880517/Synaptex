@@ -1,10 +1,10 @@
 // 以 parseSections 的原始标题定位证据。多跳题要求同时找到所有标注章节。
 // 仅用于检索后的评测，题型与证据不参与分词、建边、召回或排序。
-const architecture = 'docs/development/architecture.md';
-const acceptance = 'docs/development/verification/deployment-acceptance.md';
-const quality = 'docs/development/verification/quality-evaluation.md';
-const retrieval = 'docs/development/verification/retrieval-experiments.md';
-const safety = 'docs/development/testing-safety.md';
+const architecture = 'docs/knowledge/architecture.md';
+const acceptance = 'docs/evaluation/verification/deployment-acceptance.md';
+const quality = 'docs/evaluation/verification/quality-evaluation.md';
+const retrieval = 'docs/evaluation/verification/retrieval-experiments.md';
+const safety = 'docs/knowledge/testing-safety.md';
 const operations = 'docs/knowledge/operations.md';
 
 export const engineCases: Array<{

@@ -33,10 +33,13 @@ export const DEFAULT_ANSWER = Object.freeze({
   }),
 } satisfies AnswerConfig);
 
-/** workspace 分支整体答案超时 / 单工具超时 / 检测超时 / sync 超时（固定值）。 */
-export const WORKSPACE_ANSWER_TIMEOUT_MS = 55_000;
+/** workspace 分支整体答案和正式工作区工具默认不设截止时间。 */
+export const WORKSPACE_ANSWER_TIMEOUT_MS = Number.POSITIVE_INFINITY;
 export const WORKSPACE_TOOL_TIMEOUT_MS = 8_000;
-export const WORKSPACE_STATUS_TIMEOUT_MS = 5_000;
+// CodeGraph status opens the project database. Large indexes can take several
+// seconds on Windows before returning JSON, so a short timeout falsely hides a
+// healthy code index from DSH.
+export const WORKSPACE_STATUS_TIMEOUT_MS = 15_000;
 export const WORKSPACE_SYNC_TIMEOUT_MS = 20_000;
 
 /** deep 模式总超时上限：工具多轮调用不能把单请求拖过 15s。 */
@@ -62,3 +65,11 @@ export const WORKSPACE_BUDGET_EXTRAS = Object.freeze({
   codegraphRead: 4,
   codeGrep: 3,
 });
+
+/** 工作区 DSH 的默认工具策略。调用次数和单次等待均不设上限。 */
+export const UNLIMITED_WORKSPACE_BUDGET: AnswerBudget = Object.freeze({
+  maxToolCalls: Number.POSITIVE_INFINITY,
+  maxSearchCalls: Number.POSITIVE_INFINITY,
+  maxExpandCalls: Number.POSITIVE_INFINITY,
+});
+export const UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS = Number.POSITIVE_INFINITY;

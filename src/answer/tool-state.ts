@@ -7,10 +7,15 @@ export interface ToolStateExtras {
   codeGrep?: number;
 }
 
+export interface ToolStateOptions {
+  unlimited?: boolean;
+}
+
 /** 单次 answer 请求内的工具预算、section 缓存与 search 结果缓存。 */
 export class ToolState {
   private readonly budget: AnswerBudget;
   private readonly extras: ToolStateExtras | undefined;
+  private readonly unlimited: boolean;
   private toolCalls = 0;
   private searchCalls = 0;
   private expandCalls = 0;
@@ -21,13 +26,14 @@ export class ToolState {
   private readonly sectionCache = new Map<string, string>();
   private readonly searchCache = new Map<string, string>();
 
-  constructor(budget: AnswerBudget, extras?: ToolStateExtras) {
+  constructor(budget: AnswerBudget, extras?: ToolStateExtras, options: ToolStateOptions = {}) {
     this.budget = budget;
     this.extras = extras;
+    this.unlimited = options.unlimited === true;
   }
 
   allowToolCall(): { ok: true } | { ok: false; reason: string } {
-    if (this.toolCalls >= this.budget.maxToolCalls) {
+    if (!this.unlimited && this.toolCalls >= this.budget.maxToolCalls) {
       return { ok: false, reason: `tool call budget exceeded (${this.budget.maxToolCalls})` };
     }
     this.toolCalls += 1;
@@ -37,7 +43,7 @@ export class ToolState {
   allowSearch(): { ok: true } | { ok: false; reason: string } {
     const gate = this.allowToolCall();
     if (!gate.ok) return gate;
-    if (this.searchCalls >= this.budget.maxSearchCalls) {
+    if (!this.unlimited && this.searchCalls >= this.budget.maxSearchCalls) {
       return { ok: false, reason: `search budget exceeded (${this.budget.maxSearchCalls})` };
     }
     this.searchCalls += 1;
@@ -47,7 +53,7 @@ export class ToolState {
   allowExpand(): { ok: true } | { ok: false; reason: string } {
     const gate = this.allowToolCall();
     if (!gate.ok) return gate;
-    if (this.expandCalls >= this.budget.maxExpandCalls) {
+    if (!this.unlimited && this.expandCalls >= this.budget.maxExpandCalls) {
       return { ok: false, reason: `expand budget exceeded (${this.budget.maxExpandCalls})` };
     }
     this.expandCalls += 1;
@@ -58,7 +64,7 @@ export class ToolState {
     const gate = this.allowToolCall();
     if (!gate.ok) return gate;
     const max = this.extras?.codegraphSearch;
-    if (max !== undefined && this.codegraphSearchCalls >= max) {
+    if (!this.unlimited && max !== undefined && this.codegraphSearchCalls >= max) {
       return { ok: false, reason: `codegraph_search budget exceeded (${max})` };
     }
     this.codegraphSearchCalls += 1;
@@ -69,7 +75,7 @@ export class ToolState {
     const gate = this.allowToolCall();
     if (!gate.ok) return gate;
     const max = this.extras?.codegraphRead;
-    if (max !== undefined && this.codegraphReadCalls >= max) {
+    if (!this.unlimited && max !== undefined && this.codegraphReadCalls >= max) {
       return { ok: false, reason: `codegraph_read budget exceeded (${max})` };
     }
     this.codegraphReadCalls += 1;
@@ -80,7 +86,7 @@ export class ToolState {
     const gate = this.allowToolCall();
     if (!gate.ok) return gate;
     const max = this.extras?.codeGrep;
-    if (max !== undefined && this.codeGrepCalls >= max) {
+    if (!this.unlimited && max !== undefined && this.codeGrepCalls >= max) {
       return { ok: false, reason: `code_grep budget exceeded (${max})` };
     }
     this.codeGrepCalls += 1;

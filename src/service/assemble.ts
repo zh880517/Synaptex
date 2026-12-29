@@ -115,7 +115,6 @@ function buildWorkspaceRunner(
     grepBackend: workspace.grep,
     dsh,
     useDsh: answer.useDsh,
-    maxAnswerChars: answer.maxAnswerChars,
     topKDefault: answer.candidateTopK,
     log,
   });

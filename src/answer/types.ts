@@ -27,7 +27,7 @@ export interface WorkspaceDshInput {
   codeGraphBackend?: CodeGraphBackend;
   grepBackend?: GrepBackend;
   maxAnswerChars?: number;
-  /** 可选：调用方剩余预算（毫秒）；与实例 workspaceTimeoutMs 取 min（工作区整体 deadline）。 */
+  /** 可选：调用方剩余预算（毫秒）；省略时工作区生成不设整体截止时间。 */
   timeoutMs?: number;
   /** 兼容字段（= seeds）。 */
   sections?: readonly AnswerSection[];
