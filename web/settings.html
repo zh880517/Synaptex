@@ -475,19 +475,10 @@
             <ul id="logs-warnings" class="syn-flash" hidden></ul>
 
             <details class="syn-details">
-              <summary>诊断路径与托盘日志</summary>
+              <summary>诊断路径</summary>
               <dl id="logs-kv" class="syn-kv"></dl>
               <p class="syn-hint">进程日志不含 HTTP 访问记录和部分直接写入 stderr 的诊断信息。</p>
-              <h3>托盘日志文件（只读尾部）</h3>
-              <table class="syn-table">
-                <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>操作</th></tr></thead>
-                <tbody id="logs-file-rows"></tbody>
-              </table>
-              <p id="logs-file-note" class="syn-hint">
-                只读最后 64KB / 最多 200 行；托盘每次重启会<strong>截断</strong>
-                <code>service.out.log</code> / <code>service.err.log</code>，所以重启后旧内容不可恢复。
-              </p>
-              <ul id="logs-file-tail" class="syn-log-tail"></ul>
+              <p class="syn-hint">进程日志不含 HTTP 访问记录和部分直接写入 stderr 的诊断信息。</p>
             </details>
           </section>
 

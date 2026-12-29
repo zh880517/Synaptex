@@ -13,7 +13,7 @@ Node `>=24.9.0 <25 || >=26.0.0 <27`（推荐系统 Node 26.x，无需并行安�
 npm run build        # tsc → dist/
 npm test             # build + node --test "dist/tests/**/*.test.js"（Node 24.9+ / 26）
 node scripts/cli-probe.mjs --self-test   # 探针路径守卫自检（不创建/不删除）
-npm run serve        # 服务入口 = node dist/src/server/main.js（托盘宿主 T8 交付后直接启动宿主）
+npm run serve        # 服务入口 = node dist/src/server/main.js
 
 # 内部维护命令（非用户入口；只在"开发/维护"语境使用，不得写进安装/升级/发布说明）
 node dist/src/cli.js index | search <q> | answer <q> | mcp | dsh-check

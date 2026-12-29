@@ -16,7 +16,6 @@ import type {
   BackupViewItem,
   ConfigExportView,
   LogsBufferView,
-  LogsFileView,
 } from '../service/diagnostics.js';
 import type { WorkspacesSettings } from '../workspace/settings.js';
 import type { WorkspaceKnowledge } from '../workspace/knowledge.js';
@@ -39,13 +38,11 @@ export interface HttpExportSnapshot {
 }
 
 /**
- * P4：日志 + 导出的**只读窄接口**（路由只需要「缓冲视图 / 文件尾部视图 / 配置导出」）。
+ * P4：日志 + 导出的**只读窄接口**（路由只需要进程内缓冲、配置导出和备份）。
  * 真实 `Diagnostics`（`src/service/diagnostics.ts`）结构兼容，可直接传入。
  */
 export interface HttpLogs {
   logs(options?: { limit?: unknown }): LogsBufferView;
-  /** 非法 `name` → `SettingsError{EINVALID}` → 400。 */
-  fileLog(input: { name: unknown; limit?: unknown }): LogsFileView;
   /** P4-B：脱敏配置导出；`!exists`/语法错 → `EUNAVAILABLE`(503)，>1MiB → `EINVALID`(400)。 */
   exportConfig(snapshot: HttpExportSnapshot): ConfigExportView;
   /** P4-C：备份列表（裸数组、倒序、≤200）。 */
@@ -81,7 +78,7 @@ export interface HttpConsoleDeps {
    */
   readonly rebuildMonitor?: HttpRebuildMonitor;
   /**
-   * P4：日志（只读：缓冲视图 + 托盘日志文件尾部）。**可选**：缺省时 `GET /api/logs` 返回 503 `EUNAVAILABLE`。
+   * P4：进程内日志缓冲。**可选**：缺省时 `GET /api/logs` 返回 503 `EUNAVAILABLE`。
    */
   readonly logs?: HttpLogs;
   /** `<dataDir>` 绝对路径（overview 展示 + 路径入口）。 */

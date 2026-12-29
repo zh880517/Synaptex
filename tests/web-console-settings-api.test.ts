@@ -682,7 +682,6 @@ describe('设置 / 索引 API 契约（T5）', () => {
         config: path.join(DATA_DIR, 'config.json'),
         index: path.join(DATA_DIR, 'index.db'),
         dshProfile: path.join(DATA_DIR, 'dsh-profile'),
-        logs: path.join(DATA_DIR, 'logs'),
       },
       config: { digest: 'digest-config', valid: true, invalid: [] },
       llm: {
@@ -711,7 +710,6 @@ describe('设置 / 索引 API 契约（T5）', () => {
         feedback: { count: 2, negative: 1, withQuery: 2 },
       },
       sessions: { supported: false, reason: 'coming in Phase 3' },
-      tray: { supported: false, reason: '托盘宿主为独立进程，服务侧不可探测（T8 后如需真实状态再扩展）' },
     });
   });
 

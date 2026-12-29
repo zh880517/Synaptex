@@ -383,8 +383,6 @@ async function verifyWorkspaceAndLogs({ page, dataDir, shot }) {
   assert.equal(await page.isVisible('#logs-error'), false);
   assert.match(await page.textContent('#logs-lines'), /long-log/);
   await page.click('#logs summary');
-  await page.locator('#logs-file-rows').waitFor();
-  assert.equal(await page.locator('#logs-file-rows button:enabled').count(), 0);
 }
 
 async function verifyStorageAndDirectLink({ context, url }) {

@@ -131,6 +131,19 @@ function parseJson(text: string): unknown {
   return value;
 }
 
+/**
+ * Windows 独立版由 `Synaptex.exe mcp` 提供 stdio 入口。后台在旧宿主或
+ * 开发模式下可能没有 `SYNAPTEX_WINDOWS_EXE`，但项目配置仍是有效的独立版条目。
+ * 这里只按固定启动参数识别，不接受 URL、cwd 或额外的启停字段。
+ */
+function isStandaloneWindowsEntry(entry: Record<string, unknown>): boolean {
+  if (process.platform !== 'win32' || entry.url !== undefined || entry.cwd !== undefined
+    || (entry.type !== undefined && entry.type !== 'stdio') || entry.enabled === false || entry.disabled === true
+    || typeof entry.command !== 'string' || !Array.isArray(entry.args) || entry.args.length !== 1
+    || entry.args[0] !== 'mcp') return false;
+  return path.win32.basename(entry.command).toLowerCase() === 'synaptex.exe';
+}
+
 function connected(text: string | undefined, codex: boolean, { url, stdio }: Connection): Transport | undefined {
   if (text === undefined) return;
   const doc = codex ? parseToml(text) : parseJson(text);
@@ -149,6 +162,7 @@ function connected(text: string | undefined, codex: boolean, { url, stdio }: Con
       && (entry.type === undefined || entry.type === 'stdio')
       && Array.isArray(entry.args) && entry.args.length === stdio.args.length
       && entry.args.every((arg, i) => arg === stdio.args[i])) return 'stdio';
+    if (isStandaloneWindowsEntry(entry)) return 'stdio';
     if (stdio.args.length === 1 && stdio.args[0] === 'mcp' && typeof entry.command === 'string'
       && path.win32.basename(entry.command).toLowerCase() === 'node.exe'
       && (entry.type === undefined || entry.type === 'stdio')

@@ -40,7 +40,6 @@ sealed partial class Synaptex : ServiceBase {
 
     [STAThread]
     static int Main(string[] args) {
-        if (args.Length == 1 && args[0] == "tray") return RunTray();
         if ((args.Length==0 && Environment.UserInteractive) || (args.Length>0 && (args[0]=="install" || args[0]=="uninstall"))) {
             var installed = String.Equals(Assembly.GetExecutingAssembly().Location, Target, StringComparison.OrdinalIgnoreCase);
             if (args.Length==0 && installed) {

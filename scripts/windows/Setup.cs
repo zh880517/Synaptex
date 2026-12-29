@@ -13,7 +13,6 @@ sealed partial class Synaptex {
     const string Registration = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Synaptex";
     static readonly string Install = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Synaptex");
     static readonly string Target = Path.Combine(Install,"Synaptex.exe");
-    static readonly string TrayShortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Synaptex.lnk");
 
     static void Sc(string args) {
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"sc.exe"),args) {
@@ -30,32 +29,6 @@ sealed partial class Synaptex {
             throw new IOException("Unexpected link: "+path);
     }
 
-    static void InstallTrayShortcut() {
-        var startup = Path.GetDirectoryName(TrayShortcut);
-        if (String.IsNullOrWhiteSpace(startup)) throw new IOException("Cannot resolve Startup folder");
-        Directory.CreateDirectory(startup);
-        var shellType = Type.GetTypeFromProgID("WScript.Shell");
-        if (shellType == null) throw new IOException("WScript.Shell unavailable");
-        dynamic shell = Activator.CreateInstance(shellType);
-        dynamic shortcut = shell.CreateShortcut(TrayShortcut);
-        shortcut.TargetPath = Target;
-        shortcut.Arguments = "tray";
-        shortcut.WorkingDirectory = Install;
-        shortcut.Description = "Synaptex 托盘";
-        shortcut.Save();
-    }
-
-    static void RemoveTrayShortcut() {
-        if (!File.Exists(TrayShortcut)) return;
-        var shellType = Type.GetTypeFromProgID("WScript.Shell");
-        if (shellType == null) return;
-        dynamic shell = Activator.CreateInstance(shellType);
-        dynamic shortcut = shell.CreateShortcut(TrayShortcut);
-        var target = (string)shortcut.TargetPath;
-        var args = ((string)shortcut.Arguments ?? "").Trim();
-        if (String.Equals(Path.GetFullPath(target), Path.GetFullPath(Target), StringComparison.OrdinalIgnoreCase)
-            && String.Equals(args, "tray", StringComparison.OrdinalIgnoreCase)) File.Delete(TrayShortcut);
-    }
     static void StartChecked() {
         using (var svc = new ServiceController("Synaptex")) {
             svc.Start();
@@ -108,7 +81,6 @@ sealed partial class Synaptex {
                     MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes) return 2;
                 StopInstalled();
                 Sc("delete Synaptex");
-                RemoveTrayShortcut();
                 Registry.LocalMachine.DeleteSubKeyTree(Registration,false);
                 string obsolete=Path.Combine(Install,"uninstalled-"+Guid.NewGuid().ToString("N")+".exe");
                 File.Move(Target,obsolete);
@@ -150,7 +122,6 @@ sealed partial class Synaptex {
                     key.SetValue("UninstallString","\""+Target+"\" uninstall");
                     key.SetValue("DisplayIcon",Target);
                 }
-                InstallTrayShortcut();
             } catch {
                 if (created) {
                     StopInstalled();

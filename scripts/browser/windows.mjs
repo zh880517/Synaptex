@@ -26,8 +26,6 @@ try {
   execFileSync('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'deploy/install.ps1',
     '-Package', path.join(sandbox, pack.filename), '-InstallDir', install,
-    '-StartMenuDir', path.join(sandbox, 'start'), '-StartupDir', path.join(sandbox, 'startup'),
-    '-DesktopDir', path.join(sandbox, 'desktop'), '-DesktopShortcut', '-Autostart',
   ], options);
   const pkg = path.join(install, 'node_modules', '@synaptex', 'cli');
   assert.ok(existsSync(path.join(pkg, 'dist/src/server/main.js')));

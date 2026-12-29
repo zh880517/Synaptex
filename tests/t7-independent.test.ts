@@ -141,8 +141,8 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
     const files = readPackage().files ?? [];
     assert.deepEqual(
       [...files].sort(),
-      ['!dist/tests', '!tray-host/*.ps1', '!tray-host/*.vbs', 'CHANGELOG.md', 'deploy', 'LICENSE', 'NOTICE', 'README.md', 'dist', 'profiles', 'tray-host', 'web'].sort(),
-      'files 必须包含原生托盘排除规则和发布白名单',
+      ['!dist/tests', 'CHANGELOG.md', 'deploy', 'LICENSE', 'NOTICE', 'README.md', 'dist', 'profiles', 'web'].sort(),
+      'files 必须包含发布白名单',
     );
     for (const entry of files) {
       assert.doesNotMatch(entry, /^(?:src|tests|scripts|docs|\.github)(?:\/|$)/, `files 不得含 ${entry}`);

@@ -162,7 +162,7 @@ function alreadyRunning(
   const port = payload?.port || options.port;
   const url = payload?.url || formatServiceUrl(host, port);
   return new ServiceAlreadyRunningError(
-    `服务启动失败：Synaptex 已在运行（pid=${pid}，${url}）。原因：锁文件 ${file} 由活动进程持有。请先退出该实例（托盘退出或结束该进程）后再启动。`,
+    `服务启动失败：Synaptex 已在运行（pid=${pid}，${url}）。原因：锁文件 ${file} 由活动进程持有。请先结束该进程后再启动。`,
     { pid, lockFile: file },
   );
 }

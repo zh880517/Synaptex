@@ -12,7 +12,7 @@
  * 因为无 sections 时 answer 关闭）；`ensure()` 语义不变 —— 重建仍 500 `EINDEX`。
  *
  * 安全边界：只写 `makeTempDir()` 的 `<repo>/.tmp/tests/**`；gateway 用记录型替身（不触网）、
- * 不 boot DSH、不写用户目录、不启动托盘。
+ * 不 boot DSH、不写用户目录、不启动额外宿主。
  */
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';

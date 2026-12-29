@@ -8,7 +8,7 @@
  * 安全边界：所有 `dataDir` 严格位于 `<repo>/.tmp/tests`；不读真实 home/tmp。
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { readdirSync, writeFileSync } from 'node:fs';
 import type { IncomingHttpHeaders } from 'node:http';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -98,7 +98,7 @@ function json(res: Response): any {
   return res.body === '' ? undefined : JSON.parse(res.body);
 }
 
-const LOG_KEYS = ['dropped', 'files', 'limit', 'lines', 'source', 'total', 'truncated', 'warnings'];
+const LOG_KEYS = ['dropped', 'limit', 'lines', 'source', 'total', 'truncated', 'warnings'];
 
 describe('P4-D 服务级 e2e：日志缓冲与文件尾部', () => {
   it('S1 service.logs.snapshot() 含「Synaptex 已启动」（tee 生效）', async () => {
@@ -122,7 +122,6 @@ describe('P4-D 服务级 e2e：日志缓冲与文件尾部', () => {
       const body = json(res);
       assert.deepEqual(Object.keys(body).sort(), LOG_KEYS);
       assert.equal(body.source, 'buffer');
-      assert.equal(body.files.length, 3);
       assert.ok(
         body.lines.some((line: any) => String(line.message).includes('Synaptex 已启动')),
         JSON.stringify(body.lines.map((line: any) => line.message)),
@@ -182,41 +181,8 @@ describe('P4-D 服务级 e2e：日志缓冲与文件尾部', () => {
       await ctx.close();
     }
   });
-
-  it('S6 真实 logs/service.out.log（8 行）→ source=file 回 8 行', async () => {
-    const ctx = await startCtx();
-    try {
-      const logsDir = path.join(ctx.dir, 'logs');
-      mkdirSync(logsDir, { recursive: true });
-      const lines = Array.from({ length: 8 }, (_, index) => `svc-line-${index}`);
-      writeFileSync(path.join(logsDir, 'service.out.log'), `${lines.join('\n')}\n`, 'utf8');
-      const res = await get(ctx.url, '/api/logs?source=file&name=service.out.log');
-      assert.equal(res.status, 200, res.body);
-      const body = json(res);
-      assert.equal(body.source, 'file');
-      assert.equal(body.exists, true);
-      assert.deepEqual(body.lines, lines);
-      assert.equal(body.truncated, false);
-    } finally {
-      await ctx.close();
-    }
-  });
-
-  it('S7 logs/ 不存在 → 200 + 三文件 exists:false，且目录仍不存在（不创建）', async () => {
-    const ctx = await startCtx();
-    try {
-      const logsDir = path.join(ctx.dir, 'logs');
-      assert.equal(existsSync(logsDir), false);
-      const res = await get(ctx.url, '/api/logs');
-      const body = json(res);
-      assert.deepEqual(body.files.map((file: any) => file.exists), [false, false, false]);
-      assert.deepEqual(body.warnings, []);
-      assert.equal(existsSync(logsDir), false, '诊断面不得创建 logs/');
-    } finally {
-      await ctx.close();
-    }
-  });
 });
+
 
 describe('P4-D 服务级 e2e：导出与备份（真实 config.json / .bak-*）', () => {
   it('S8 真实 config.json（headers.Authorization=CANARY）→ 导出 200 且不含 CANARY', async () => {
@@ -284,7 +250,6 @@ describe('P4-D 服务级 e2e：导出与备份（真实 config.json / .bak-*）'
       writeFileSync(path.join(ctx.dir, 'config.json.bak-20261209120000'), Buffer.from('{}\n', 'utf8'));
       const before = readdirSync(ctx.dir).sort();
       await get(ctx.url, '/api/logs');
-      await get(ctx.url, '/api/logs?source=file&name=tray.log');
       await get(ctx.url, '/api/settings/export?what=config');
       await get(ctx.url, '/api/settings/backups');
       await get(ctx.url, '/api/settings/backups/download?name=config.json.bak-20261209120000');
@@ -300,9 +265,9 @@ describe('P4-D 服务级 e2e：导出与备份（真实 config.json / .bak-*）'
       const overview = json(await get(ctx.url, '/api/settings/overview'));
       assert.deepEqual(Object.keys(overview).sort(), [
         'config', 'dataDir', 'index', 'llm', 'openviking', 'paths', 'server',
-        'sessions', 'stats', 'tray', 'uptimeMs', 'version',
+        'sessions', 'stats', 'uptimeMs', 'version',
       ]);
-      assert.deepEqual(Object.keys(overview.paths).sort(), ['config', 'dshProfile', 'index', 'logs']);
+      assert.deepEqual(Object.keys(overview.paths).sort(), ['config', 'dshProfile', 'index']);
       const status = json(await get(ctx.url, '/api/index/rebuild/status'));
       assert.deepEqual(Object.keys(status).sort(), [
         'currentSource', 'elapsedMs', 'errors', 'finishedAt', 'ok', 'phase', 'progress',

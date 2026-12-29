@@ -1106,10 +1106,9 @@ body[data-page] .syn-theme-switch svg { width: 16px; height: 16px; }
   .syn-theme-switch label { flex: 1; }
 }
 
-/* ---- 日志面板（P4-D）：环形缓冲尾部 / 托盘文件尾部 ---- */
+/* ---- 日志面板（P4-D）：环形缓冲尾部 ---- */
 
-.syn-log-list,
-.syn-log-tail {
+.syn-log-list {
   list-style: none;
   margin: 0 0 18px;
   padding: 8px 10px;
@@ -1123,8 +1122,7 @@ body[data-page] .syn-theme-switch svg { width: 16px; height: 16px; }
   line-height: 1.55;
 }
 
-.syn-log-list:empty,
-.syn-log-tail:empty {
+.syn-log-list:empty {
   display: none;
 }
 

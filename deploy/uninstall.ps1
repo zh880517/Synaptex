@@ -1,11 +1,10 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  卸载本机当前用户安装的 Synaptex（停止托盘/服务、移除本安装的快捷方式与安装目录）。
+  卸载本机当前用户安装的 Synaptex（停止服务并移除安装目录）。
 
 .DESCRIPTION
   默认保留数据目录（配置、DPAPI 密钥、索引）与更新备份；-PurgeData 才删除数据目录。
-  只删除指向本安装托盘启动器的快捷方式；同名但不属于本安装的文件只警告、不删除。
   退出码：0 成功；1 失败。
 
 .PARAMETER PurgeData
@@ -18,10 +17,7 @@
 param(
     [string]$InstallDir,
     [string]$DataDir,
-    [switch]$PurgeData,
-    [string]$StartMenuDir,
-    [string]$StartupDir,
-    [string]$DesktopDir
+    [switch]$PurgeData
 )
 
 Set-StrictMode -Version 2.0
@@ -34,44 +30,21 @@ function Invoke-SynaptexUninstallMain {
     param(
         [string]$InstallDir,
         [string]$DataDir,
-        [switch]$PurgeData,
-        [string]$StartMenuDir,
-        [string]$StartupDir,
-        [string]$DesktopDir
+        [switch]$PurgeData
     )
 
     try {
         $target = Resolve-SynaptexInstallDir -InstallDir $InstallDir
         $marker = Get-SynaptexInstallMarker -InstallDir $target
-        $paths = Get-SynaptexInstallPaths -InstallDir $target
         $dataFull = Resolve-SynaptexDataDir -DataDir $DataDir
         Assert-SynaptexLayout $target $dataFull -RequireDataOwner:$PurgeData
         Write-Host ('卸载 Synaptex ' + $marker.Version + '：' + $target)
 
         $state = Stop-SynaptexInstalledRuntime -InstallDir $target -DataDir $dataFull
         if ($state.WasRunning) {
-            Write-Host ('已停止运行中的 Synaptex：托盘 PID [' + ($state.TrayPids -join ',') +
-                ']，服务 PID [' + ($state.ServicePids -join ',') + ']')
+            Write-Host ('已停止运行中的 Synaptex：服务 PID [' + ($state.ServicePids -join ',') + ']')
         } else {
-            Write-Host '未发现运行中的 Synaptex 托盘/服务。'
-        }
-        if (-not (Test-Path -LiteralPath $paths.TrayExe -PathType Leaf)) {
-            Write-Host ('提示：原生托盘宿主已不存在，无法核验快捷方式归属，将跳过快捷方式删除：' + $paths.TrayExe) -ForegroundColor Yellow
-        } else {
-            $kinds = @(
-                @{ Kind = 'StartMenu'; Dir = $StartMenuDir },
-                @{ Kind = 'Desktop'; Dir = $DesktopDir },
-                @{ Kind = 'Startup'; Dir = $StartupDir }
-            )
-            foreach ($item in $kinds) {
-                $dir = Resolve-SynaptexShortcutDir -Path $item.Dir -Kind $item.Kind
-                $shortcutPath = Get-SynaptexShortcutPath -Kind $item.Kind -Dir $dir
-                if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
-                    if (Remove-SynaptexShortcut -ShortcutPath $shortcutPath -TargetPath $paths.TrayExe) {
-                        Write-Host ('已删除快捷方式：' + $shortcutPath)
-                    }
-                }
-            }
+            Write-Host '未发现运行中的 Synaptex 服务。'
         }
 
         Remove-SynaptexOwnedInstallDir -InstallDir $target
@@ -97,6 +70,5 @@ function Invoke-SynaptexUninstallMain {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    exit (Invoke-SynaptexUninstallMain -InstallDir $InstallDir -DataDir $DataDir -PurgeData:$PurgeData `
-        -StartMenuDir $StartMenuDir -StartupDir $StartupDir -DesktopDir $DesktopDir)
+    exit (Invoke-SynaptexUninstallMain -InstallDir $InstallDir -DataDir $DataDir -PurgeData:$PurgeData)
 }

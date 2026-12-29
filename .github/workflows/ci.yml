@@ -150,10 +150,6 @@ jobs:
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
-      - name: Deployment and tray behavior
-        env:
-          NODE_OPTIONS: --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci-reporter.mjs --test-reporter-destination=stdout
-        run: node --test dist/tests/deploy-tools.test.js dist/tests/tray-host.test.js dist/tests/tray-host-independent.test.js dist/tests/server-entry.test.js dist/tests/package-surface.test.js
       - name: Verify packed entry and web assets
         run: npm run release:check
       - name: Install tgz and exercise installed console in Chromium

@@ -1,5 +1,5 @@
 /**
- * 服务进程入口：`node dist/src/server/main.js`（`npm run serve` / 托盘宿主）。
+ * 服务进程入口：`node dist/src/server/main.js`（`npm run serve`）。
  *
  * 只做 env 解析（SYNAPTEX_HOME / SYNAPTEX_PORT）→ `startService` → 等 SIGINT/SIGTERM →
  * 退出码；不解析 CLI 参数、不组装业务对象。

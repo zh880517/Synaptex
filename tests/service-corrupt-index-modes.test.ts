@@ -9,7 +9,7 @@
  *       两者都没锁「重建失败不得把用户那份坏库替换成空库/截断文件」。这类改写对用户是数据损失。
  *
  * 安全边界：只写 `makeTempDir()` 的 `<repo>/.tmp/tests/**`；gateway/answer 用替身（不触网、不 boot DSH）；
- * 不写用户目录、不启动托盘。
+ * 不写用户目录、不启动额外宿主。
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

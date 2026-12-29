@@ -2,13 +2,13 @@
 
 面向 **Windows 10/11** 的当前用户级工具：不需要管理员权限、不写注册表、不请求提权。目标是让“拿一个 `npm pack` 生成的 `.tgz` 就能安装、升级、健康检查和卸载”。
 
-> 入口分工：`deploy\install.ps1` / `update.ps1` / `uninstall.ps1` / `status.ps1` 是产品部署工具；`tray-host\install.ps1` 只是**从源码仓库运行时**的开机自启快捷方式开关，不是安装器。
+> 入口分工：`deploy\install.ps1`、`update.ps1`、`uninstall.ps1` 和 `status.ps1` 是产品部署工具。
 
 ## 前置条件
 
 * Windows 10/11，PowerShell 5.1（系统自带 `powershell.exe`）或更高。
-* **Node.js 26.x** 或 **24.x（至少 24.9.0）**，安装一套即可。安装、更新和托盘使用系统 `PATH` 中优先找到的 `node.exe`。确保 `npm.cmd` 可用。
-* 发布包 `.tgz`（干净检出后依次执行 `npm ci`、`npm run build`、`npm test`、`node scripts/cli-probe.mjs --self-test`、`npm run release:check`，通过后再用 `npm pack` 产生，文件名形如 `synaptex-cli-0.2.0.tgz`）。包内已含 `dist/`、`profiles/`、`web/`、`tray-host/`、`deploy/`。
+* **Node.js 26.x** 或 **24.x（至少 24.9.0）**，安装一套即可。安装和更新使用系统 `PATH` 中优先找到的 `node.exe`。确保 `npm.cmd` 可用。
+* 发布包 `.tgz`（干净检出后依次执行 `npm ci`、`npm run build`、`npm test`、`node scripts/cli-probe.mjs --self-test`、`npm run release:check`，通过后再用 `npm pack` 产生，文件名形如 `synaptex-cli-0.2.0.tgz`）。包内已含 `dist/`、`profiles/`、`web/` 和 `deploy/`。
 * 安装/更新暂存会调用 `npm install --omit=dev`，需要能访问 npm registry（或已有可用缓存/镜像）；**健康检查不访问外网**，只连本机回环端口。
 
 ## 安装
@@ -21,24 +21,22 @@
 $pkg = (Resolve-Path .\synaptex-cli-0.2.0.tgz).Path
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Package $pkg
 
-# 可选：指定安装目录 / 桌面快捷方式 / 开机自启（自启默认关闭）
+# 可选：指定安装目录
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Package $pkg `
-  -InstallDir "$env:LOCALAPPDATA\Programs\Synaptex" -DesktopShortcut -Autostart
+  -InstallDir "$env:LOCALAPPDATA\Programs\Synaptex"
 ```
 
 `install.ps1` 做这些事：
 
 1. 校验 Node 版本、npm、发布包与目标目录（目标已存在则拒绝，除非用 `update.ps1`）。
 2. 在 `<InstallDir 的父目录>\.synaptex-staging-<名>-<随机>` 里 `npm install --omit=dev --no-save <tgz>` 安装运行依赖。
-3. 校验包布局（`dist/src/server/main.js`、`profiles/`、`web/`、`tray-host/`、`deploy/`）并做**隔离数据目录**的真实健康检查：启动服务 → `GET /health` 200 → `POST /api/shutdown` 202 → 进程退出码 0。失败会清理 staging，不会留下半安装目录。
+3. 校验包布局（`dist/src/server/main.js`、`profiles/`、`web/`、`deploy/`）并做**隔离数据目录**的真实健康检查：启动服务 → `GET /health` 200 → `POST /api/shutdown` 202 → 进程退出码 0。失败会清理 staging，不会留下半安装目录。
 4. 把 staging 移入安装目录，写 `synaptex-install.json`（版本、包名、sha256、时间、安装者；是卸载/更新认领目录的唯一标记）。
-5. 创建开始菜单快捷方式 `Synaptex.lnk`（`-DesktopShortcut` 加桌面同名快捷方式；`-Autostart` 加启动文件夹 `Synaptex 托盘.lnk`）。快捷方式目标固定为 `<安装目录>\node_modules\@synaptex\cli\tray-host\SynaptexTray.exe`。
+5. 把 staging 原子移入安装目录并写入安装标记。
 
 默认值：`InstallDir = %LOCALAPPDATA%\Programs\Synaptex`；数据目录与产品一致：`SYNAPTEX_HOME` > `%APPDATA%\Synaptex` > `~/.synaptex`。
 
 安装和更新在健康检查后将暂存目录原子改名为目标。若 Windows 仍短暂占用文件，最多重试四次，合计等待一秒。目标已存在时立即停止，避免嵌套安装或覆盖。持续报错时请检查目录权限和文件占用，再查阅安装日志。
-
-安装器使用同目录的临时 ASCII 文件名写入快捷方式，再以 Unicode 路径放到固定位置。非中文系统仍使用 `Synaptex 托盘.lnk`。状态和卸载按实际目标与参数核对归属，同名的其他快捷方式不会被接管。
 
 安装后的布局：
 
@@ -46,12 +44,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Pa
 <InstallDir>\
   synaptex-install.json                 # 本工具写入的安装标记
   package.json                          # 部署壳（实际 payload 在 node_modules）
-  node_modules\@synaptex\cli\           # dist / profiles / web / tray-host / deploy
+  node_modules\@synaptex\cli\           # dist / profiles / web / deploy
 ```
 
 ### 首次配置
 
-安装器**不写任何密钥**，也不覆盖已有数据目录/配置。从开始菜单启动 Synaptex（托盘图标出现）后，单击图标或右键「打开管理页」到 `http://127.0.0.1:4318/settings`：
+安装器**不写任何密钥**，也不覆盖已有数据目录/配置。启动 Synaptex 服务后打开 `http://127.0.0.1:4318/settings`：
 
 1. 在「设置 → LLM 设置」填 LLM HTTP 接口、模型、密钥 → 测试连接 → 保存（密钥经 DPAPI 保存，不回显）。
 2. 在「设置 → 知识源」确认源、测试连接、保存；需要时点「重建索引」。
@@ -69,7 +67,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\status.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\status.ps1 -InstallDir "D:\Apps\Synaptex"
 ```
 
-只读输出：版本/安装时间/发布包 sha256、文件布局、三个快捷方式是否存在且指向本安装、数据目录、服务和托盘的运行态。未安装或标记损坏时退出码 1。
+只读输出：版本/安装时间/发布包 sha256、文件布局、数据目录和服务运行态。未安装或标记损坏时退出码 1。
 
 ## 更新
 
@@ -77,7 +75,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\status.ps1 -Ins
 $newPkg = (Resolve-Path .\synaptex-cli-0.2.0.tgz).Path
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\update.ps1 -Package $newPkg
 
-# 非默认安装目录 / 自定义数据目录（托盘运行时的数据目录必须传对）：
+# 非默认安装目录 / 自定义数据目录：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\update.ps1 -Package $newPkg `
   -InstallDir "D:\Apps\Synaptex" -DataDir "D:\SynaptexData"
 ```
@@ -85,14 +83,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\update.ps1 -Pac
 更新流程（`update.ps1`，退出码 0 成功 / 1 失败）：
 
 1. **预检**：校验当前安装标记；在新 staging 里安装新版依赖并用**隔离数据目录**真实启停（同安装的健康检查）。版本必须与当前安装不同。
-2. **停服**前校验安装入口绝对路径、进程创建时间、数据目录锁、回环地址和监听 PID。证据不一致时中止，请核对目录并手动退出旧实例。匹配后先停本安装托盘，再请求服务优雅退出。等待 15 秒后仍未退出，只有再次核验通过才允许强制停止。
-更新流程（update.ps1，退出码 0 成功 / 1 失败）：
+2. **停服**前校验安装入口绝对路径、进程创建时间、数据目录锁、回环地址和监听 PID。证据不一致时中止，请核对目录并手动退出旧实例。匹配后请求服务优雅退出。等待 15 秒后仍未退出，只有再次核验通过才允许强制停止。
+更新流程（`update.ps1`，退出码 0 成功 / 1 失败）：
 
 1. **预检**：校验当前安装标记；在新 staging 里安装新版依赖并用隔离数据目录真实启停。版本必须与当前安装不同。
-2. **停服**：校验安装入口、进程创建时间、数据目录锁、回环地址和监听 PID，匹配后停止本安装托盘并请求服务优雅退出。
+2. **停服**：校验安装入口、进程创建时间、数据目录锁、回环地址和监听 PID，匹配后请求服务优雅退出。
 3. **原位替换**：新版 staging 移入安装目录，用实际数据目录启动做健康检查。更新不会在安装目录或其父目录创建备份。本次更新不创建备份。
 4. **失败处理**：替换或健康检查失败时返回退出码 1，不自动恢复旧安装，也不创建失败现场目录。更新前如需副本，请手动备份服务数据和安装包。
-5. **成功**：打印版本变化。更新前正在运行的托盘或服务不会自动重启，请从开始菜单重新启动。
+5. **成功**：打印版本变化。更新前正在运行的服务不会自动重启，请重新启动服务。
 
 更新后不会保留安装备份。旧程序不得直接打开已迁移到 v3 的数据库。
 
@@ -106,13 +104,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\uninstall.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\uninstall.ps1 -PurgeData
 ```
 
-卸载步骤：校验安装标记 → 停托盘/服务（同更新的进程归属校验）→ 只删除指向本安装原生托盘 EXE 的固定文件名快捷方式（同名但非本安装的文件只警告不删）→ 删除安装目录 → 默认保留数据目录并打印其路径。`-PurgeData` 才删除数据目录；更新流程不会创建备份。
+卸载步骤：校验安装标记 → 停服务（同更新的进程归属校验）→ 删除安装目录 → 默认保留数据目录并打印其路径。`-PurgeData` 才删除数据目录；更新流程不会创建备份。
 
 ## 安全边界与测试注入
 
-* **只写当前用户目录**：安装目录/暂存/快捷方式/数据目录；不写 `HKCU`/`HKLM`、不调用 `reg add`、不请求管理员。
-* **归属校验**：安装目录必须有 `synaptex-install.json`（`schemaVersion=1`、`product=synaptex`）才被更新/卸载认领；快捷方式读回必须指向本安装的 `SynaptexTray.exe` 且无参数才允许覆盖/删除。
-* **不按名杀进程**：托盘只停本安装绝对 `SynaptexTray.exe` 的进程；服务停服走 `/api/shutdown`，强杀前 CIM 复核 PID 的命令行仍指向服务入口。
+* **只写当前用户目录**：安装目录/暂存/数据目录；不写 `HKCU`/`HKLM`、不调用 `reg add`、不请求管理员。
+* **归属校验**：安装目录必须有 `synaptex-install.json`（`schemaVersion=1`、`product=synaptex`）才被更新/卸载认领。
+* **不按名杀进程**：服务停服走 `/api/shutdown`，强杀前 CIM 复核 PID 的命令行仍指向服务入口。
 * **数据目录前置校验拒绝磁盘根**，且 `update.ps1` 拒绝安装目录与数据目录互相包含。清理 staging 只删除 `<安装父目录>\.synaptex-staging-*` / `.synaptex-work-*` 直接子目录。
-* 测试/排障可注入：`-StartMenuDir`、`-StartupDir`、`-DesktopDir`（install/status/uninstall）；`-DataDir`（update/uninstall）。日常使用不用传；默认由 `[Environment]::GetFolderPath(...)` 获取。
-* 被自动化测试/验收证明的范围见 `tests/deploy-tools.test.ts` 与仓库根 `docs/development/verification/deployment-acceptance.md`；“真实桌面托盘点击、真实 LLM/OpenViking、重启后自启”等仍属人工验收，不由脚本安装成功推断。
+* 测试/排障可注入：`-DataDir`（update/uninstall）。日常使用不用传；默认由 `[Environment]::GetFolderPath(...)` 获取。
+* 被自动化测试/验收证明的范围见 `tests/deploy-tools.test.ts` 与仓库根 `docs/development/verification/deployment-acceptance.md`；真实 LLM/OpenViking 等仍属人工验收，不由脚本安装成功推断。

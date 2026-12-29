@@ -43,7 +43,6 @@ import type { SettingsService } from '../settings/service.js';
 import { createSourcesSettings } from '../settings/sources.js';
 import type { SourcesSettings } from '../settings/sources.js';
 import { createDiagnostics } from './diagnostics.js';
-import type { DiagnosticsFs } from './diagnostics.js';
 import { createLogBuffer, teeLog } from './log-buffer.js';
 import type { LogBuffer } from './log-buffer.js';
 import type { AppConfig, GatewayRunner, LlmConfig } from '../types.js';
@@ -116,10 +115,7 @@ export interface StartServiceOptions {
    * 缺省：`<dataDir>/index-history.json` + node fs + 系统时钟 + 50 条；构造期零 IO。
    */
   rebuildMonitor?: RebuildMonitorInjection;
-  /**
-   * P4：日志缓冲与只读诊断门面的注入项（缓冲上限 / 只读 fs / 尾部字节上限）。
-   * 缺省：500 条 256KB + node fs + 64KB；构造期零 IO。
-   */
+  /** P4：日志缓冲的注入项。缺省为 500 条、256KB。 */
   diagnostics?: DiagnosticsInjection;
   /**
    * T6/T7：workspace 运行期装配注入项（测试用 fake detector/commandRunner/store 等）。
@@ -130,9 +126,7 @@ export interface StartServiceOptions {
 
 /** `StartServiceOptions.diagnostics` 的形状（`dataDir` 由服务提供，这里只给可选覆盖）。 */
 export interface DiagnosticsInjection {
-  fs?: DiagnosticsFs;
   logBuffer?: { maxEntries?: number; maxBytes?: number };
-  fileTailBytes?: number;
 }
 
 /** `StartServiceOptions.rebuildMonitor` 的形状（`dataDir` 由服务提供，这里只给可选覆盖）。 */
@@ -278,15 +272,8 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
   const info = teeLog(logBuffer, 'info', options.info ?? ((message: string) => console.log(message)));
   const error = teeLog(logBuffer, 'error', options.error ?? ((message: string) => console.error(message)));
   const dir = path.resolve(options.dataDir ?? dataDir());
-  // 只读诊断门面（日志文件尾部）：构造期零 IO，只做 path 拼接与越界守卫。
-  const diagnostics = createDiagnostics({
-    dataDir: dir,
-    buffer: logBuffer,
-    ...(options.diagnostics?.fs === undefined ? {} : { fs: options.diagnostics.fs }),
-    ...(options.diagnostics?.fileTailBytes === undefined
-      ? {}
-      : { fileTailBytes: options.diagnostics.fileTailBytes }),
-  });
+  // 只读诊断门面（进程内日志、配置导出与备份）。
+  const diagnostics = createDiagnostics({ dataDir: dir, buffer: logBuffer });
 
   try {
     mkdirSync(dir, { recursive: true });

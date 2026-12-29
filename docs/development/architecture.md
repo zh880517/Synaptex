@@ -2,7 +2,7 @@
 
 ## 用户入口与内部维护
 
-Windows 独立服务版由系统服务管理内置 Node 进程，托盘版由当前用户的托盘程序管理 Node 进程。HTTP、Web 和项目 MCP 共用检索与回答组件。源码开发用 `npm run serve` 启动 `dist/src/server/main.js`。HTTP 服务只监听本机回环地址，系统没有独立的用户认证层。
+Windows 独立服务版由系统服务管理内置 Node 进程。HTTP、Web 和项目 MCP 共用检索与回答组件。源码开发用 `npm run serve` 启动 `dist/src/server/main.js`。HTTP 服务只监听本机回环地址，系统没有独立的用户认证层。
 
 ### Windows 服务在线更新
 
@@ -20,7 +20,7 @@ Windows 独立服务版由系统服务管理内置 Node 进程，托盘版由当
 
 Windows 独立服务版的客户端启动 `Synaptex.exe mcp`。宿主验证命名管道的服务进程身份，把每条连接的工作目录和消息通过私有标准流传给共享后台。`src/server/windows-pipe.ts` 按连接创建 SDK 传输，逐次复核项目 ID 和路径并取最新服务快照。HTTP MCP 返回 410，控制台保留 HTTP。详见[独立版构建与升级](windows-exe.md)。
 
-托盘版和开发环境默认按 `command` 和 `args` 启动包内的 `dist/src/server/mcp-stdio.js`。代理按启动目录选最近的已登记项目，首次调用后固定 ID 与路径，逐次复核。用户安装按数据目录读取服务锁，只用监听成功后发布的本机地址，必要时拉起共享服务。旧 Windows 服务宿主仍可通过本机 HTTP 提问。
+开发环境默认按 `command` 和 `args` 启动包内的 `dist/src/server/mcp-stdio.js`。代理按启动目录选最近的已登记项目，首次调用后固定 ID 与路径，逐次复核。用户安装按数据目录读取服务锁，只用监听成功后发布的本机地址，必要时拉起共享服务。旧 Windows 服务宿主仍可通过本机 HTTP 提问。
 
 `src/integration/agents.ts` 管理服务数据目录 `workspace-config.json` 中的 ID、名称、根路径、知识库组映射和外部目录授权摘要。启用 HTTP MCP 时，`POST /mcp/<工作区ID>` 为每次请求创建无状态传输和工具实例。项目 MCP 只提供 `synaptex_answer`，接受 `query`、可选的 `source`、`topK` 和兼容字段 `workspace`，后者必须匹配绑定目录。移出登记后旧地址失效。
 
@@ -81,28 +81,6 @@ Windows 独立服务版的客户端启动 `Synaptex.exe mcp`。宿主验证命�
 `workspace.ts` 先核对授权、同步文档、检索并检查 CodeGraph。文档工作区有有效聊天标识时，`workspace-cache.ts` 按聊天、工作区、来源、候选数和查证模式查找短期答案。命中前重跑历史只读代码查询并比较结果摘要。文档快照通过 `AbortSignal` 失效，复核期间失效时在原截止时间内重取一次证据。
 
 `dsh-continuity.ts` 只复用同范围的空闲会话。识别为追问或前五条候选与历史有共同文档时，先检查上下文占用，再复核历史代码结果。工具声明保持一致，每轮替换执行函数、检索范围、预算与截止时间。并发请求独立执行。普通问答、缺少线程标识、证据变化、超限或生成失败时不续用该轮会话。
-
-## Windows 托盘宿主
-
-### 文件与职责
-
-`tray-host/synaptex-tray.vbs` 无控制台启动 PowerShell 宿主，`synaptex-tray.ps1` 管理图标、菜单和服务子进程。`deploy/` 负责安装、更新、状态检查和卸载。
-
-### 启动、健康与单实例
-
-托盘互斥量防止重复创建图标。服务以数据目录为单位维护实例锁。启动时结合服务入口、端口和 `/health` 检查运行状态，端口冲突时不静默换端口。
-
-### attach、退出、重启与崩溃
-
-托盘附着到外部服务时不接管进程。自管服务退出或重启时先请求优雅停止。意外崩溃按 1、2、5 秒退避，60 秒窗口最多自动重启三次。
-
-### 日志与安全边界
-
-托盘事件写入 `tray.log`，服务标准输出和错误分别写入 `service.out.log`、`service.err.log`。诊断页只读限定文件的尾部。分享日志前核对其中的查询和本机路径。
-
-### 已知限制
-
-Windows 托盘依赖桌面会话。无桌面环境可以验证服务和安装包，菜单、气泡、重新登录后的启动行为需在桌面上另行验证。
 
 ## 诊断和发布
 

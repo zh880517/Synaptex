@@ -64,7 +64,6 @@ async function start(options: {
   });
   const logs = {
     logs: () => ({ lines: [], total: 0, truncated: false, maxEntries: 500, maxBytes: 256 * 1024 }),
-    fileLog: () => ({ file: 'service.log', exists: false, lines: [], truncated: false }),
     exportConfig: () => ({ name: 'config.json', text: '{"version":1}\n' }),
     backups: () => [],
     backupFile: () => ({ name: 'none', bytes: Buffer.from('') }),

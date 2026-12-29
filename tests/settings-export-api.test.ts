@@ -371,7 +371,6 @@ describe('P4-B /api/settings/export A（F3/F4 补测）：重复 what / 体积 /
     const port = await startServer(makeDeps({
       logs: {
         logs: () => { throw new Error('unused'); },
-        fileLog: () => { throw new Error('unused'); },
         exportConfig: () => { throw new Error('boom-range-error'); },
         backups: () => [],
         backupFile: () => { throw new Error('unused'); },
@@ -543,10 +542,7 @@ describe('P4-C /api/settings/backups/download D：字节保真与守卫', () => 
   it('D6 >1MiB → 400 EINVALID', async () => {
     const big = 1024 * 1024 + 1;
     const fs: DiagnosticsFs = {
-      readdir: () => undefined,
       lstat: () => ({ isFile: true, isDirectory: false, isSymbolicLink: false, size: big }),
-      realpath: (file) => path.resolve(file),
-      openTail: () => undefined,
       readFile: () => Buffer.alloc(0),
       statFile: () => ({ mtimeMs: 1, size: big }),
     };
@@ -558,10 +554,7 @@ describe('P4-C /api/settings/backups/download D：字节保真与守卫', () => 
 
   it('D7 读失败（readFile 抛）→ 503 EUNAVAILABLE', async () => {
     const fs: DiagnosticsFs = {
-      readdir: () => undefined,
       lstat: () => ({ isFile: true, isDirectory: false, isSymbolicLink: false, size: 10 }),
-      realpath: (file) => path.resolve(file),
-      openTail: () => undefined,
       readFile: () => {
         throw new Error('EACCES');
       },
@@ -631,10 +624,7 @@ describe('P4-C /api/settings/backups/download D：字节保真与守卫', () => 
 
   it('D13 statFile 抛 → 回退 lstat 体积判定（10B 仍 200，不 500）', async () => {
     const fs: DiagnosticsFs = {
-      readdir: () => undefined,
       lstat: () => ({ isFile: true, isDirectory: false, isSymbolicLink: false, size: 10 }),
-      realpath: (file) => path.resolve(file),
-      openTail: () => undefined,
       readFile: () => Buffer.alloc(10, 0x41),
       statFile: () => {
         throw new Error('stat EACCES');

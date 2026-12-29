@@ -3,7 +3,7 @@
  *
  * 这里是对 `@modelcontextprotocol/sdk` 传输实现的**唯一**耦合点（禁依赖规则好审）：
  * - 无状态（`sessionIdGenerator: undefined`）：不产生 `Mcp-Session-Id`、不做 session 校验，
- *   面向 DSH 单客户端/托盘宿主场景；
+ *   面向 DSH 单客户端场景；
  * - JSON 响应模式（`enableJsonResponse: true`）：POST 直接回 `application/json`，不开 SSE 流、
  *   不 arm keep-alive 定时器，测试可直接断言 `content-type` 与响应体；
  * - **每请求必须新建 transport**（SDK 硬约束）：无 session 的 transport 复用第二次会直接抛

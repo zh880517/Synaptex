@@ -6,11 +6,7 @@
  *   宕机卡 5–10s；只有 `?probe=1` 才借 `sources.test()` 真实探测一次。
  * - `openviking` / `index` 两段都来自 `sources.view()`（T4 已做脱敏、孤儿行与告警），本层不再拼一份。
  * - `stats` 段对索引库只读调用做 try/catch 兜底：库被其它进程锁住时退化为稳定零值，不让整页 500。
- * - `paths` 是**展示用**绝对路径（与落盘约定同源）：index.db 名字与 `src/service/index-store.ts`
- *   的 `indexPath()` 一致；dsh profile 目录 import T3 的 `RUNTIME_PROFILE_DIR_NAME`（唯一事实源）；
- *   `logs` 在 HEAD 无单一常量（spec §8 规定 `<dataDir>/logs/tray.log`），本文件定义并在 §17.6
- *   注明「T8 必须复用同一常量/路径」。这里不 import `src/service/index-store.ts`，避免 HTTP 层
- *   把 `node:sqlite` 句柄拖进每个 server。
+ * - `paths` 是展示用绝对路径，与配置、索引和运行时 profile 的落盘约定保持一致。
  */
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
@@ -29,13 +25,8 @@ import type { HttpServerOptions } from './types.js';
 
 /** `<dataDir>/index.db`（与 `src/service/index-store.ts` 的 `indexPath()` 同源）。 */
 const INDEX_FILE_NAME = 'index.db';
-/** `<dataDir>/logs/`（HEAD 无事实源；T8 托盘必须复用同一常量/路径）。 */
-const LOGS_DIR_NAME = 'logs';
-
 /** `GET /api/sessions` 的固定文案（Phase 3 才有数据源）。 */
 export const SESSIONS_REASON = 'coming in Phase 3';
-/** 托盘状态不可从服务侧探测（Q7：不假装有数据）。 */
-export const TRAY_REASON = '托盘宿主为独立进程，服务侧不可探测（T8 后如需真实状态再扩展）';
 
 /** `?probe=1` 探测异常时的固定文案（F5：不回显 `err.message`，详情只进服务日志）。 */
 export const PROBE_FAILED_MESSAGE = '探测失败（详情见服务日志）';
@@ -45,7 +36,7 @@ export interface SettingsOverview {
   uptimeMs: number;
   server: { host: string; port: number; url: string };
   dataDir: string;
-  paths: { config: string; index: string; dshProfile: string; logs: string };
+  paths: { config: string; index: string; dshProfile: string };
   config: { digest: string; valid: boolean; invalid: readonly FieldError[] };
   llm: {
     model: string;
@@ -86,7 +77,6 @@ export interface SettingsOverview {
     feedback: { count: number; negative: number; withQuery: number };
   };
   sessions: { supported: false; reason: string };
-  tray: { supported: false; reason: string };
 }
 
 export interface BuildOverviewInput {
@@ -191,7 +181,6 @@ export async function buildSettingsOverview(input: BuildOverviewInput): Promise<
       config: path.join(deps.dataDir, CONFIG_FILE_NAME),
       index: path.join(deps.dataDir, INDEX_FILE_NAME),
       dshProfile: path.join(deps.dataDir, RUNTIME_PROFILE_DIR_NAME),
-      logs: path.join(deps.dataDir, LOGS_DIR_NAME),
     },
     config: {
       digest: snapshot.digest,
@@ -226,7 +215,6 @@ export async function buildSettingsOverview(input: BuildOverviewInput): Promise<
     },
     stats: collectStats(options),
     sessions: { supported: false, reason: SESSIONS_REASON },
-    tray: { supported: false, reason: TRAY_REASON },
   };
 
   if (probe) overview.openviking.connectivity = await probeConnectivity(deps, view);

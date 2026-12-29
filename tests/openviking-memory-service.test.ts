@@ -353,7 +353,7 @@ describe('P2 记忆查询：真实 startService 端到端', () => {
       const overview = await getJson(ctx.url, '/api/settings/overview');
       assert.equal(overview.status, 200, overview.text);
       assert.deepEqual(Object.keys(overview.body), [
-        'version', 'uptimeMs', 'server', 'dataDir', 'paths', 'config', 'llm', 'openviking', 'index', 'stats', 'sessions', 'tray',
+        'version', 'uptimeMs', 'server', 'dataDir', 'paths', 'config', 'llm', 'openviking', 'index', 'stats', 'sessions',
       ], 'overview 键集不得因 P2 变化');
 
       const endpoint = await registerProjectMcp(ctx.url, ctx.dir);

@@ -4,7 +4,7 @@
  * 三条件（顺序执行，第一条不过就 403，**不读 body**）：
  *   ① `Content-Type` 以 `application/json` 开头（允许 `; charset=utf-8`）；
  *   ② `X-Synaptex-Request: 1`（自定义头 → 跨站 fetch 必须过预检，而本服务永不应答预检）；
- *   ③ `Origin` 缺省（curl/托盘）放行；存在时必须是同端口的 `http` 回环源
+ *   ③ `Origin` 缺省（curl/本机客户端）放行；存在时必须是同端口的 `http` 回环源
  *      （`127.0.0.1` / `localhost` / `[::1]`，端口 == 本连接 `socket.localPort`）。
  *
  * 既有 3 个 POST（/api/search、/api/answer、/api/feedback）的代码路径完全不经过本模块，

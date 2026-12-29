@@ -44,7 +44,7 @@ pwsh -NoProfile -File scripts/windows/build.ps1 -CodeGraph <codegraph包目录> 
 
 ## 更新现有 Windows 服务
 
-已使用 `Synaptex.exe` 的系统服务可直接运行新安装包。旧宿主 `SynaptexService.exe` 需先通过下方脚本迁移。脚本只适用于安装在 Program Files 的既有 Synaptex 系统服务，要求使用 `NT SERVICE\Synaptex` 账户和受保护的 ProgramData 数据目录。当前用户托盘部署仍走原部署脚本。在管理员 PowerShell 7 中使用核对过的发布文件和对应的 SHA-256。Windows 发布者签名会改变安装包的文件哈希，验证时以签名完成后的文件为准。升级原位替换，不创建安装备份，失败不会自动恢复旧文件。
+已使用 `Synaptex.exe` 的系统服务可直接运行新安装包。旧宿主 `SynaptexService.exe` 需先通过下方脚本迁移。脚本只适用于安装在 Program Files 的既有 Synaptex 系统服务，要求使用 `NT SERVICE\Synaptex` 账户和受保护的 ProgramData 数据目录。在管理员 PowerShell 7 中使用核对过的发布文件和对应的 SHA-256。Windows 发布者签名会改变安装包的文件哈希，验证时以签名完成后的文件为准。升级原位替换，不创建安装备份，失败不会自动恢复旧文件。
 
 ```powershell
 pwsh -NoProfile -File scripts/windows/upgrade.ps1 -Exe <EXE绝对路径> -Sha256 <构建输出的哈希>
@@ -57,8 +57,3 @@ pwsh -NoProfile -File scripts/windows/upgrade.ps1 -Exe <EXE绝对路径> -Sha256
 原 Node 代理或 HTTP 项目配置需通过控制台迁移后重启客户端。服务端拒绝 HTTP MCP，网页和管理 API 继续使用本机 HTTP。服务宿主通过私有标准流将独立连接转交给同一后台，客户端用命名管道连接并核对服务进程 ID。工作目录决定初始项目，后续请求复核登记和服务快照。
 
 从已登记的本仓库执行 `node tests/windows-installed.mjs`，验证默认端口的旧 HTTP 地址已停用、根目录和子目录可以并发连接、跨项目查询被拒绝。测试程序需要 Node，启动的 MCP 客户端只使用 EXE。真实回答还需另行配置模型与工作区文档。
-
-
-## 托盘模式与系统服务
-
-Synaptex.exe tray 是用户会话入口。它启动时只检查并连接 Synaptex Windows 服务，使用系统托盘图标打开 http://127.0.0.1:4318/settings 或退出托盘。安装器在当前用户 Startup 文件夹创建 Synaptex.lnk，卸载时验证目标和参数后删除。服务仍由系统自动启动，MCP 客户端继续使用 Synaptex.exe mcp。

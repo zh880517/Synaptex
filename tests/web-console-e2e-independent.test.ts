@@ -526,7 +526,6 @@ describe('T5 独立端到端（真实 startService）', () => {
         config: path.join(started.dir, 'config.json'),
         index: path.join(started.dir, 'index.db'),
         dshProfile: path.join(started.dir, 'dsh-profile'),
-        logs: path.join(started.dir, 'logs'),
       });
 
       assert.equal(body.config.digest, started.service.settings.snapshot().digest);
@@ -563,8 +562,6 @@ describe('T5 独立端到端（真实 startService）', () => {
       });
 
       assert.deepEqual(body.sessions, { supported: false, reason: 'coming in Phase 3' });
-      assert.equal(body.tray.supported, false);
-      assert.equal(typeof body.tray.reason, 'string');
       assert.equal('connectivity' in body.openviking, false, '默认不得探测/伪造连通性');
       assert.equal(body.stats.retrieval.count, 0);
       assert.deepEqual(Object.keys(body.stats.feedback).sort(), ['count', 'negative', 'withQuery']);

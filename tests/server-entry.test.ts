@@ -1,6 +1,6 @@
 /**
  * 服务入口真实行为测试（spawn `dist/src/server/main.js`）：
- * T7 起用户 CLI 下线，服务入口收敛为 `src/server/main.ts`（`npm run serve` / 托盘宿主）。
+ * T7 起用户 CLI 下线，服务入口收敛为 `src/server/main.ts`（`npm run serve`）。
  * 本用例锁住：启动 banner、`/health` 200、「按 Ctrl+C 停止」提示、退出后端口释放。
  *
  * 端口通过临时 dataDir 里的 config.json 指定（服务入口只读 `config.server.port`，

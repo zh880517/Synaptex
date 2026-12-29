@@ -155,7 +155,7 @@ HTTP：
 | `GET/HEAD /api/updates` | 检查安装类型、更新策略、候选版本和历史。`enabled: false` 表示没有在线更新管理器。`enabled: true, configured: false` 表示管理器可用但没有发布源。 |
 | `POST /api/updates` | 需要控制台写请求头。传 `{"action":"check"}` 检查更新，`download` 下载已发现的版本，`install` 按需下载并排队安装。`rollback` 需要在 `value` 中传 `history` 返回的版本 ID。`settings` 需要在 `value` 中同时传入 `channel`（stable 或 preview）、`hours`（1–168）及布尔值 `check`、`download`、`install`。 |
 | `GET /api/stats?since=` | 只读汇总检索量 / p50 / p95 / degraded / 反馈计数；`since` 可选（Unix ms 或 ISO 8601，含边界），无索引返回稳定零值 |
-| `GET/HEAD /api/logs?source=buffer\|file&name=` | 运行日志尾部（缓冲 8 键；文件模式固定 3 个托盘日志名、≤64KB/≤200 行；只读、无需 CSRF） |
+| `GET/HEAD /api/logs?source=buffer` | 运行日志尾部（缓冲 8 键；只读、无需 CSRF） |
 | `GET/HEAD /api/settings/export?what=config` | 脱敏 `config.json` 导出（`attachment`；不含 `secrets/llm.bin` 与 `ovcli.conf`；不落盘） |
 | `GET/HEAD /api/settings/backups` | 已有 `config.json.bak-*` 列表（裸数组、倒序、≤200、无路径/内容） |
 | `GET/HEAD /api/settings/backups/download?name=` | 单个备份**原样字节**下载（名单成员 + 路径 + ≤1MiB 守卫） |
@@ -173,7 +173,7 @@ HTTP：
 
 `/api/answer` 与 MCP `synaptex_answer` **不接联邦**（答案/citation 仍以 KB 为准；MCP 工具面已收窄为仅 `synaptex_answer`）。
 
-默认 stdio 代理根据启动目录绑定项目。Windows 独立服务版使用本机命名管道，项目 HTTP MCP 地址和旧全局地址均返回 410。托盘版和源码运行仍支持 `POST /mcp/<工作区ID>`，旧全局地址返回 410。
+默认 stdio 代理根据启动目录绑定项目。Windows 独立服务版使用本机命名管道，项目 HTTP MCP 地址和旧全局地址均返回 410。源码运行仍支持 `POST /mcp/<工作区ID>`，旧全局地址返回 410。
 
 调用 `synaptex_answer` 只需传 `query`，可选 `topK` 和 `source`。兼容同一根目录的 `workspace`，拒绝其他路径和 `project`、`scopes`、`mode`。宿主可在请求的 `_meta` 中提供 `threadId` 和 `sessionId`，用来隔离缓存和对话。项目访问权限仍由工作区登记和来源授权决定。
 

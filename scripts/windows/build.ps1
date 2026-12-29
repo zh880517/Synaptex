@@ -65,7 +65,7 @@ try {
         if ($LASTEXITCODE) { throw 'Signing failed' }
     } finally { $env:SYNAPTEX_SIGNING_KEY=$null }
     $ids = Join-Path $stage 'BuildIds.cs'
-    & $csc /nologo /utf8output /codepage:65001 /optimize+ /target:exe /platform:x64 /r:System.ServiceProcess.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll "/out:$out" "/resource:$runtime,runtime" "/resource:$app,app" "/resource:$worker,host" "/resource:$stage\manifest.json,manifest" "/resource:$stage\manifest.sig,signature" $ids "$PSScriptRoot\Synaptex.cs" "$PSScriptRoot\Release.cs" "$PSScriptRoot\Activation.cs" "$PSScriptRoot\Setup.cs" "$PSScriptRoot\Tray.cs"
+    & $csc /nologo /utf8output /codepage:65001 /optimize+ /target:exe /platform:x64 /r:System.ServiceProcess.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll "/out:$out" "/resource:$runtime,runtime" "/resource:$app,app" "/resource:$worker,host" "/resource:$stage\manifest.json,manifest" "/resource:$stage\manifest.sig,signature" $ids "$PSScriptRoot\Synaptex.cs" "$PSScriptRoot\Release.cs" "$PSScriptRoot\Activation.cs" "$PSScriptRoot\Setup.cs"
     if ($LASTEXITCODE) {throw 'EXE compilation failed'}
     Copy-Item -LiteralPath $out -Destination "$stage\Synaptex-Setup.exe" -Force
     Get-FileHash -LiteralPath $out

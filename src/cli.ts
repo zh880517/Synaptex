@@ -27,7 +27,7 @@ import type {
 } from './types.js';
 
 const USAGE = `用法: node dist/src/cli.js <命令> [参数...]
-（内部维护入口，非用户产品面；用户入口见托盘宿主 / Web 控制台 / POST /mcp）
+（内部维护入口，非用户产品面；用户入口见 Web 控制台 / POST /mcp）
 
 命令:
   index              从已配置的知识源增量构建/刷新本地章节索引

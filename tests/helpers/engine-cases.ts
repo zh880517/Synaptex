@@ -73,8 +73,8 @@ export const engineCases: Array<{
     expected: [[architecture, 'CodeGraph 检测缓存']],
   },
   {
-    kind: 'semantic', query: '为什么存中文名的开始菜单入口会报找不到文件，如何绕过机器字符集的限制？',
-    expected: [[acceptance, '快捷方式修正复验']],
+    kind: 'semantic', query: 'Windows 安装包如何验证服务健康、更新回滚和卸载数据保留？',
+    expected: [[acceptance, 'Windows 真实安装和服务']],
   },
   {
     kind: 'semantic', query: '哪种切词方法可以同时找到两个汉字的短词、数字和带符号的文件名？实测六题命中了几道？',
@@ -139,7 +139,7 @@ export const engineCases: Array<{
     kind: 'absent', query: '按用户查看检索耗时的 Grafana 仪表盘编号是多少？', expected: [],
   },
   {
-    kind: 'absent', query: '托盘服务崩溃后发送告警邮件使用的 SMTP 主机名和端口是什么？', expected: [],
+    kind: 'absent', query: '服务崩溃后发送告警邮件使用的 SMTP 主机名和端口是什么？', expected: [],
   },
   {
     kind: 'absent', query: '下载配置备份的二维码有效期默认几分钟？', expected: [],

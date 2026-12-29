@@ -38,7 +38,6 @@ function renderStatus() {
     appendKvCode(dl, '配置', view.paths.config, { copy: true });
     appendKvCode(dl, '索引库', view.paths.index, { copy: true });
     appendKvCode(dl, 'DSH profile', view.paths.dshProfile, { copy: true });
-    appendKvCode(dl, '日志目录', view.paths.logs, { copy: true });
   }
   var llm = view.llm || {};
   appendKv(
@@ -78,7 +77,6 @@ function renderStatus() {
       + '（negative ' + String(feedback.negative === undefined ? 0 : feedback.negative) + '）'
   );
   if (view.sessions) appendKv(dl, '会话页', '未实现：' + String(view.sessions.reason || ''));
-  if (view.tray) appendKv(dl, '托盘', '不可探测：' + String(view.tray.reason || ''));
 
   var invalid = byId('status-invalid');
   var configOk = byId('status-config-ok');

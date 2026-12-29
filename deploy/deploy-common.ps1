@@ -4,14 +4,14 @@
   Synaptex 本地部署/更新工具的共享函数（Windows PowerShell 5.1 兼容）。
 
 .DESCRIPTION
-  由 deploy\*.ps1 和 tray-host\install.ps1 点源（dot-source）加载，测试也可直接调用函数。
+  由 deploy\*.ps1 点源（dot-source）加载，测试也可直接调用函数。
   不在这里执行安装/更新动作，也不在加载期写任何文件。
 
   约定：
   * 安装布局：<InstallDir>\node_modules\@synaptex\cli\... + <InstallDir>\synaptex-install.json。
   * 安装标记是「本工具管理的目录」的唯一凭据；删除前必须校验它是 schemaVersion=1/product=synaptex。
   * 临时 staging/work 目录只在安装目录的同级创建，名字固定前缀，清理前校验父目录与前缀。
-  * 所有进程停止/删除快捷方式/删除目录动作都有显式路径与归属校验，绝不按名字批量操作。
+  * 所有进程停止/删除目录动作都有显式路径与归属校验，绝不按名字批量操作。
 #>
 
 Set-StrictMode -Version 2.0
@@ -134,37 +134,6 @@ function Resolve-SynaptexDataDir {
     throw '无法解析数据目录（SYNAPTEX_HOME / APPDATA / 用户目录均不可用）。'
 }
 
-function Resolve-SynaptexShortcutDir {
-    [CmdletBinding()]
-    param(
-        [string]$Path,
-        [Parameter(Mandatory = $true)][ValidateSet('StartMenu', 'Desktop', 'Startup')][string]$Kind
-    )
-
-    if (-not [string]::IsNullOrWhiteSpace($Path)) {
-        return (Assert-SynaptexAbsolutePath -Path $Path -Label ($Kind + ' 目录'))
-    }
-    $folder = 'Programs'
-    if ($Kind -eq 'Desktop') { $folder = 'DesktopDirectory' }
-    if ($Kind -eq 'Startup') { $folder = 'Startup' }
-    $resolved = [Environment]::GetFolderPath($folder)
-    if ([string]::IsNullOrWhiteSpace($resolved)) {
-        throw ('无法解析 ' + $Kind + ' 目录，请显式传入对应 -' + $Kind + 'Dir。')
-    }
-    return (Get-SynaptexNormalizedFullPath -Path $resolved)
-}
-
-function Get-SynaptexShortcutPath {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][ValidateSet('StartMenu', 'Desktop', 'Startup')][string]$Kind,
-        [Parameter(Mandatory = $true)][string]$Dir
-    )
-
-    $name = if ($Kind -eq 'Startup') { 'Synaptex 托盘.lnk' } else { 'Synaptex.lnk' }
-    return (Join-Path (Get-SynaptexNormalizedFullPath -Path $Dir) $name)
-}
-
 function Get-SynaptexSha256 {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -285,7 +254,6 @@ function Test-SynaptexPackageRoot {
         'profiles\synaptex\package.json',
         'web\index.html',
         'web\settings.html',
-        'tray-host\SynaptexTray.exe',
         'deploy\install.ps1',
         'deploy\update.ps1',
         'deploy\uninstall.ps1',
@@ -295,8 +263,6 @@ function Test-SynaptexPackageRoot {
     foreach ($rel in $required) {
         $full = Join-Path $root $rel
         if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
-            if ($rel -eq 'tray-host\SynaptexTray.exe' -and
-                (Test-Path -LiteralPath (Join-Path $root 'scripts\windows\TrayHost.cs') -PathType Leaf)) { continue }
             throw ('发布包内容不完整：缺少 ' + $rel + '（' + $root + '）。请用当前仓库重新 npm pack。')
         }
     }
@@ -631,166 +597,6 @@ function Test-SynaptexRuntimeHealth {
 }
 
 # ---------------------------------------------------------------------------
-# 快捷方式（只管理指向本安装原生托盘 EXE 的固定文件名）
-# ---------------------------------------------------------------------------
-
-function Get-SynaptexShortcutDetails {
-    [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$ShortcutPath)
-
-    # WScript.Shell 按系统代码页处理 .lnk 文件名。非 ASCII 时用 Shell 的 Unicode 接口只读打开。
-    if ($ShortcutPath -match '[^\x00-\x7F]') {
-        $desktop = New-Object -ComObject Shell.Application
-        try {
-            $folder = $desktop.NameSpace([IO.Path]::GetDirectoryName($ShortcutPath))
-            $item = $folder.ParseName([IO.Path]::GetFileName($ShortcutPath))
-            $link = $item.GetLink
-            return [pscustomobject]@{
-                TargetPath = [string]$link.Path
-                Arguments = [string]$link.Arguments
-                WorkingDirectory = [string]$link.WorkingDirectory
-            }
-        } finally {
-            try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($desktop) } catch { }
-        }
-    }
-
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $shortcut = $shell.CreateShortcut($ShortcutPath)
-        return [pscustomobject]@{
-            TargetPath = [string]$shortcut.TargetPath
-            Arguments = [string]$shortcut.Arguments
-            WorkingDirectory = [string]$shortcut.WorkingDirectory
-        }
-    } finally {
-        try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { }
-    }
-}
-
-function Test-SynaptexShortcutOwned {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][string]$ShortcutPath,
-        [string]$TargetPath,
-        [string]$VbsPath
-    )
-
-    $legacyWscript = [string]::IsNullOrWhiteSpace($TargetPath) -and -not [string]::IsNullOrWhiteSpace($VbsPath)
-    if ($legacyWscript) { $TargetPath = $VbsPath }
-
-    if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return $false }
-    try { $details = Get-SynaptexShortcutDetails -ShortcutPath $ShortcutPath } catch { return $false }
-    try {
-        $actual = [System.IO.Path]::GetFullPath([string]$details.TargetPath)
-        $expected = [System.IO.Path]::GetFullPath($TargetPath)
-        if ($legacyWscript) {
-            $arguments = ([string]$details.Arguments).Trim()
-            if ($arguments.StartsWith('"') -and $arguments.EndsWith('"') -and $arguments.Length -ge 2) {
-                $arguments = $arguments.Substring(1, $arguments.Length - 2).Trim()
-            }
-            return ([System.IO.Path]::GetFileName($details.TargetPath) -ieq 'wscript.exe' -and
-                [System.IO.Path]::GetFullPath($arguments) -ieq $expected)
-        }
-        return ($actual -ieq $expected -and [string]::IsNullOrWhiteSpace([string]$details.Arguments))
-    } catch {
-        return $false
-    }
-}
-
-function New-SynaptexShortcut {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][string]$ShortcutPath,
-        [string]$TargetPath,
-        [string]$VbsPath,
-        [Parameter(Mandatory = $true)][string]$WorkingDirectory,
-        [Parameter(Mandatory = $true)][string]$Description
-    )
-
-    $legacyWscript = [string]::IsNullOrWhiteSpace($TargetPath) -and -not [string]::IsNullOrWhiteSpace($VbsPath)
-    if ($legacyWscript) { $TargetPath = $VbsPath }
-    $targetFull = [System.IO.Path]::GetFullPath($TargetPath)
-    if (-not (Test-Path -LiteralPath $targetFull -PathType Leaf)) {
-        throw ('找不到托盘宿主：' + $targetFull)
-    }
-    $shortcutTarget = $targetFull
-    $shortcutArguments = ''
-    $shortcutIcon = $targetFull + ',0'
-    if ($legacyWscript) {
-        $shortcutTarget = Join-Path $env:SystemRoot 'System32\wscript.exe'
-        $shortcutArguments = '"' + $targetFull + '"'
-        $shortcutIcon = $shortcutTarget + ',0'
-    }
-    $existing = Test-Path -LiteralPath $ShortcutPath
-    if ($existing) {
-        $owned = if ($legacyWscript) {
-            Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $targetFull
-        } else {
-            Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -TargetPath $targetFull
-        }
-        if (-not $owned) {
-            throw ('已有同名快捷方式但不指向本安装（拒绝覆盖）：' + $ShortcutPath)
-        }
-    }
-    $parent = [System.IO.Path]::GetDirectoryName($ShortcutPath)
-    [void][System.IO.Directory]::CreateDirectory($parent)
-    # COM 只写 ASCII 文件名，再用 Unicode 文件 API 移到约定的固定路径。
-    $pending = Join-Path $parent ('.synaptex-' + [guid]::NewGuid().ToString('N') + '.lnk')
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $shortcut = $shell.CreateShortcut($pending)
-        $shortcut.TargetPath = $shortcutTarget
-        $shortcut.Arguments = $shortcutArguments
-        $shortcut.WorkingDirectory = [System.IO.Path]::GetFullPath($WorkingDirectory)
-        $shortcut.Description = $Description
-        $shortcut.IconLocation = $shortcutIcon
-        [void]$shortcut.Save()
-        if ($existing) {
-            $owned = if ($legacyWscript) {
-                Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $targetFull
-            } else {
-                Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -TargetPath $targetFull
-            }
-            if (-not $owned) {
-                throw ('快捷方式归属已改变：' + $ShortcutPath)
-            }
-            [IO.File]::Replace($pending, $ShortcutPath, [System.Management.Automation.Language.NullString]::Value)
-        } else {
-            [IO.File]::Move($pending, $ShortcutPath)
-        }
-    } finally {
-        if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) }
-        try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { }
-    }
-}
-
-function Remove-SynaptexShortcut {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][string]$ShortcutPath,
-        [string]$TargetPath,
-        [string]$VbsPath
-    )
-
-    $legacyWscript = [string]::IsNullOrWhiteSpace($TargetPath) -and -not [string]::IsNullOrWhiteSpace($VbsPath)
-    if ($legacyWscript) { $TargetPath = $VbsPath }
-
-    if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return $false }
-    $owned = if ($legacyWscript) {
-        Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -VbsPath $TargetPath
-    } else {
-        Test-SynaptexShortcutOwned -ShortcutPath $ShortcutPath -TargetPath $TargetPath
-    }
-    if (-not $owned) {
-        Write-Host ('跳过快捷方式（不是指向当前安装的托盘启动器，拒绝删除）：' + $ShortcutPath) -ForegroundColor Yellow
-        return $false
-    }
-    Remove-Item -LiteralPath $ShortcutPath -Force -ErrorAction Stop
-    return $true
-}
-
-# ---------------------------------------------------------------------------
 # 安装进程探测 / 停服（更新与卸载共用）
 # ---------------------------------------------------------------------------
 
@@ -804,37 +610,7 @@ function Get-SynaptexInstallPaths {
         InstallDir = $full
         PackageRoot = $packageRoot
         Entry = (Join-Path $packageRoot 'dist\src\server\main.js')
-        TrayExe = (Join-Path $packageRoot 'tray-host\SynaptexTray.exe')
     }
-}
-
-function Start-SynaptexTrayHost {
-    [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$InstallDir)
-
-    $paths = Get-SynaptexInstallPaths -InstallDir $InstallDir
-    if (-not (Test-Path -LiteralPath $paths.TrayExe -PathType Leaf)) {
-        throw ('原生托盘宿主不存在：' + $paths.TrayExe)
-    }
-    return Start-Process -FilePath $paths.TrayExe `
-        -WorkingDirectory $paths.PackageRoot -WindowStyle Hidden -PassThru
-}
-
-function Get-SynaptexTrayProcesses {
-    [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$InstallDir)
-
-    $paths = Get-SynaptexInstallPaths -InstallDir $InstallDir
-    $result = @()
-    $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
-    foreach ($p in $all) {
-        $cmd = [string]$p.CommandLine
-        if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
-        if ($cmd -notmatch ('(?i)^"?' + [regex]::Escape($paths.TrayExe) + '"?\s*$')) { continue }
-        if ([string]$p.Name -ine 'SynaptexTray.exe') { continue }
-        $result += $p
-    }
-    return $result
 }
 
 function Get-SynaptexLockInfo {
@@ -875,7 +651,6 @@ function Get-SynaptexServiceProcesses {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$InstallDir,
-        [int[]]$TrayPids = @(),
         $LockInfo = $null
     )
 
@@ -883,9 +658,6 @@ function Get-SynaptexServiceProcesses {
     $nodeProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop)
     foreach ($p in $nodeProcesses) {
         if (Test-SynaptexNodeCommandForInstall $p $InstallDir) { $result += $p }
-        elseif ($TrayPids -contains [int]$p.ParentProcessId) {
-            throw '托盘子进程缺少可核验的绝对服务入口，请手动退出旧托盘'
-        }
     }
     return $result
 }
@@ -935,14 +707,10 @@ function Stop-SynaptexInstalledRuntime {
     )
 
     $lockInfo = Get-SynaptexLockInfo -DataDir $DataDir
-    $trayProcesses = @(Get-SynaptexTrayProcesses -InstallDir $InstallDir)
-    $trayPids = @($trayProcesses | ForEach-Object { [int]$_.ProcessId })
-    $serviceProcesses = @(Get-SynaptexServiceProcesses -InstallDir $InstallDir -TrayPids $trayPids -LockInfo $lockInfo)
+    $serviceProcesses = @(Get-SynaptexServiceProcesses -InstallDir $InstallDir -LockInfo $lockInfo)
     $servicePids = @($serviceProcesses | ForEach-Object { [int]$_.ProcessId })
     $result = [pscustomobject]@{
-        WasRunning = ($trayPids.Count -gt 0 -or $servicePids.Count -gt 0)
-        WasTrayRunning = ($trayPids.Count -gt 0)
-        TrayPids = $trayPids
+        WasRunning = ($servicePids.Count -gt 0)
         ServicePids = $servicePids
         ForcedStop = $false
     }
@@ -954,18 +722,6 @@ function Stop-SynaptexInstalledRuntime {
     }
     if (-not $result.WasRunning) { return $result }
 
-
-    foreach ($p in $trayProcesses) {
-        $trayPid = [int]$p.ProcessId
-        Write-Host ('停止托盘宿主 PID ' + $trayPid + '（' + $p.Name + '）')
-        Assert-SynaptexProcess $p
-        Stop-Process -Id $trayPid -Force -ErrorAction Stop
-        $deadline = (Get-Date).AddSeconds(5)
-        while ((Get-Date) -lt $deadline) {
-            if ($null -eq (Get-Process -Id $trayPid -ErrorAction SilentlyContinue)) { break }
-            Start-Sleep -Milliseconds 100
-        }
-    }
 
     if ($servicePids.Count -eq 0) { return $result }
 

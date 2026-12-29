@@ -6,7 +6,7 @@
 
 * 新增 Windows x64 独立服务版，单个 `Synaptex.exe` 内置 Node、DSH 和 CodeGraph。已有系统服务可原地升级。MCP 客户端通过 stdio 和本机命名管道连接后台，旧 HTTP MCP 地址返回 410。请在概览迁移旧配置后重新打开客户端。
 
-* MCP 默认使用 stdio，按客户端启动目录自动匹配最近的已登记工作区，多个客户端共享后台。托盘版保留项目 HTTP 地址。
+* MCP 默认使用 stdio，按客户端启动目录自动匹配最近的已登记工作区，多个客户端共享后台。
 
 * 更新 `synaptex_answer` 的调用说明，已有信息足够时跳过重复查询。文档工作区可按聊天短期复用等价问题的答案，相关追问可沿用 DSH 会话。切换工作区、文档快照失效或代码证据变化时重新查证。单轮输入峰值超过 400,000 个 token 后不再保留该会话。
 
@@ -26,20 +26,20 @@
 * 控制台拆为原生 ES 模块，发布检查逐个验证静态依赖。新增 Windows PowerShell 5.1 安装包和浏览器回归，覆盖 HTTP、MCP、双主题及设置冲突。
 * 内嵌 DSH 复用运行时，每轮独立分配工具预算。修复启动悬挂、创建超时后未释放、过期实例重新启动和清理阻塞，工作区工具超时保持纯文本回答要求。
 * 修复抽取式摘要丢失代码符号、负号和数字。加入 80 题离线评测、FTS5 和多跳对照，默认召回和回答策略保持不变。
-* Windows 安装和更新在切换暂存目录时会短暂重试文件占用错误，拒绝覆盖已有目标。修复非中文系统无法保存中文自启快捷方式的问题，源码托盘与部署脚本共用快捷方式归属检查。
+* Windows 安装和更新在切换暂存目录时会短暂重试文件占用错误，拒绝覆盖已有目标。
 
 ## 0.2.0 (2026-12-21)
 
 ### Added — 本地部署与更新工具（2026-12-21）
 
-* Windows 用户级部署工具随包交付：`deploy/install.ps1`（在 staging 安装 npm 运行依赖、用隔离数据目录做真实健康检查、写安装标记、创建开始菜单/可选桌面与自启快捷方式）；`deploy/update.ps1`（staging 预检 → 停托盘/服务 → 备份旧安装与数据 → 替换 → 实际数据健康检查 → 失败自动回滚）；`deploy/status.ps1`（只读状态/快捷方式归属/运行态）；`deploy/uninstall.ps1`（默认保留数据，`-PurgeData` 才删）；`deploy/README.md`（操作与安全边界）。
-* `package.json#files` 与 `scripts/release.mjs` 白名单新增 `tray-host`、`deploy`：npm 包开始携带托盘四件套与部署脚本；T9 的 R-61「`tray-host/` 不随 npm 包发布」在本版本废止（下方历史里程碑中的旧口径由本节覆盖）。
-* 新增 `tests/deploy-tools.test.ts`（9 例）：脚本 BOM / PowerShell 5.1 解析 / 安全边界静态契约，以及 Windows 下点源函数行为（路径与根目录守卫、数据目录优先级、快捷方式归属/拒绝覆盖与删除、发布包布局校验、真实健康检查退出码 0）。
+* Windows 用户级部署工具随包交付：`deploy/install.ps1`（在 staging 安装 npm 运行依赖、用隔离数据目录做真实健康检查、写安装标记）；`deploy/update.ps1`（staging 预检 → 停服务 → 备份旧安装与数据 → 替换 → 实际数据健康检查 → 失败自动回滚）；`deploy/status.ps1`（只读状态和运行态）；`deploy/uninstall.ps1`（默认保留数据，`-PurgeData` 才删）；`deploy/README.md`（操作与安全边界）。
+* `package.json#files` 与 `scripts/release.mjs` 白名单新增 `deploy`，npm 包开始携带部署脚本。
+* 新增 `tests/deploy-tools.test.ts`（9 例）：脚本 BOM / PowerShell 5.1 解析 / 安全边界静态契约，以及 Windows 下点源函数行为（路径与根目录守卫、数据目录优先级、发布包布局校验、真实健康检查退出码 0）。
 * 新增 `docs/deployment-acceptance.md`：记录 2026-12-21 本机部署/更新/回滚/卸载验收证据与仍需人工/密钥的项。
 
 ### Fixed
 
-* `POST /api/shutdown` 后入口顶层 `await` 未决、进程以退出码 **13** 结束：`StartServiceOptions` 新增 `onShutdownRequested`；`main.ts` 通过 `waitForShutdownSignals(..., { register })` 把 HTTP 关闭请求与 SIGINT/SIGTERM 汇入同一关闭路径（重复触发只关闭一次）。`/api/shutdown` 现为 202 后优雅退出码 **0**（Node 24.24.0 / 26.13.1 均验证；回归见 `tests/server-entry.test.ts`、`tests/server-shutdown.test.ts`、`tests/tray-host-independent.test.ts`）。
+* `POST /api/shutdown` 后入口顶层 `await` 未决、进程以退出码 **13** 结束：`StartServiceOptions` 新增 `onShutdownRequested`；`main.ts` 通过 `waitForShutdownSignals(..., { register })` 把 HTTP 关闭请求与 SIGINT/SIGTERM 汇入同一关闭路径（重复触发只关闭一次）。`/api/shutdown` 现为 202 后优雅退出码 **0**（Node 24.24.0 / 26.13.1 均验证；回归见 `tests/server-entry.test.ts`、`tests/server-shutdown.test.ts`）。
 * `npm test` 的 `node --test dist/tests` 在目标运行时 Node 24.24.0 下被当作模块路径而失败（`Cannot find module ...dist\tests`）：`package.json#scripts.test` 改为显式 `node --test "dist/tests/**/*.test.js"`（Node 24.24.0 与 26 均通过；Docker/CI 的 Node 24.x 不再断在测试入口）。
 * workspace 单一 deadline 竞态：等待超时改用专用 `WorkspaceDeadlineError` 并置 `deadlineExceeded`；KB/CodeGraph 阶段超时后即使 `Date.now()` 整数毫秒让 `remaining()` 仍显示 >0，也不再误入下一阶段/DSH（新增确定性回归用例：`tests/answer-workspace.test.ts`「预算到点但时钟仍显示 remaining>0」）。
 * MCP `serverInfo.version` 硬编码 `0.1.0`：抽出 `src/package-version.ts` 作为 HTTP 概览与 `createMcpServer` 的唯一版本读取点，0.2.0 握手现在回 `0.2.0`；`tests/mcp-http-independent.test.ts` 改为对照 `packageVersion()`（不再写死旧版本）。
@@ -47,7 +47,7 @@
 ### Changed
 
 * 版本 **0.2.0**：原 `Unreleased` 的 M1.1～M2 Phase 2 与工作区代码增强记录整体折入本版本，CHANGELOG 不再留 Unreleased 段。
-* 文档与发布面同步：README 安装/升级/回滚/发布改为部署/更新工具优先；架构 §13/§20 与 `tray-host/README.md` 改为「随 npm 包发布」；`AGENTS.md` 门禁命令更新为测试 glob。
+* 文档与发布面同步：README 安装/升级/回滚/发布改为部署/更新工具优先；架构与 `AGENTS.md` 门禁命令同步更新。
 
 ### Added
 
@@ -63,7 +63,7 @@
 * citation 默认从“结构校验”升级为“启发式过滤”；strict 不再是全量 LLM 校验，而是三档分流。
 * 管理页 `/settings` 改为服务台壳：顶部栏左侧品牌 + 折叠，右侧搜索（功能跳转）/ 状态 / 设置；左侧可收起服务入口（概览 / 检索 / 会话）在主区切换，检索入口提供快速检索并保留完整检索页链接。状态与设置打开非全屏弹框（弹框内部左侧为设置分区，含 MCP 接入）。URL hash 可直达设置分区，panel 内锚点自动归到所属分区。
 * MCP 接入分区新增 Agent 接入方式：手动接入提示词（复制给任意 Agent 自接入）+ 本机 DSH / Claude Code / Codex 目录只读检测；检测到目录后显示“接入”向导，提供 YAML / JSON / TOML 配置片段与复制按钮，不自动改写外部工具配置。
-* 清理服务台残留：移除 DOM 中隐藏的旧顶部导航与「打开会话占位页」按钮，会话占位内容直接放在服务台 `#sessions` 视图；删除独立 `web/sessions.html`，`/sessions` 改为 302 跳转 `/settings#sessions`；检索页会话入口与托盘会话菜单同步指向新视图。
+* 清理服务台残留：移除 DOM 中隐藏的旧顶部导航与「打开会话占位页」按钮，会话占位内容直接放在服务台 `#sessions` 视图；删除独立 `web/sessions.html`，`/sessions` 改为 302 跳转 `/settings#sessions`。
 * 服务台去掉每个视图重复的“服务台”全局页头；MCP 接入从左侧服务导航移入“状态与设置”弹框，成为第 6 个设置分区（`#mcp` 可直达，首次打开时加载检测），服务入口收敛为概览 / 检索 / 会话，命令面板与概览文案同步。
 
 ### Known limits
@@ -198,7 +198,7 @@ Engram 实验移除（2026-12-07，`b3b1b01` 之后）：
 
 ### Added
 
-M2 Phase 1：常驻服务 + Web 控制台 + HTTP MCP + 托盘（2026-12-07 ~ 2026-12-08）：
+M2 Phase 1：常驻服务 + Web 控制台 + HTTP MCP（2026-12-07 ~ 2026-12-08）：
 
 * **单进程常驻服务**（T1）：`startService()` 是唯一装配路径（config → 单实例锁 → 运行时 DSH profile → 密钥注入 → IndexStore → Gateway（单层联邦）→ AnswerService → Settings → HTTP → listen），`close()` 幂等且按序释放；`src/http.ts` 拆为 `src/server/**`（路由/静态/错误映射）。
 * **Settings 服务**（T2）：统一配置模型（LLM / sources / answer）+ 校验 / 备份 / 原子写 / 热应用；启动与热应用共用 `assembleComponents()` 一条构造路径。
@@ -206,11 +206,10 @@ M2 Phase 1：常驻服务 + Web 控制台 + HTTP MCP + 托盘（2026-12-07 ~ 202
 * **OpenViking 源配置**（T4）：单源旧配置兼容 + 多 `sources[]` 新增/编辑/删除/启停、测试连接（`/health` + `fs/ls`）、热应用、按 source 重建索引与计数展示；损坏 `index.db` 时视图降级为 warning 而不是 500。
 * **Web 控制台**（T5）：`/settings` 四区块（服务状态 / LLM / OpenViking 源 / 日志路径）、`/sessions` 占位、`/` 检索页保留；统一导航与样式；写接口 CSRF 三条件（Content-Type / `X-Synaptex-Request` / 同端口回环 Origin）；静态服务扩展名白名单 + `WEB_ROOT` 前缀断言。
 * **HTTP MCP**（T6）：`POST /mcp` Streamable HTTP（无状态、JSON 响应、无 `Mcp-Session-Id`），复用 `synaptex_search` / `synaptex_answer` / `synaptex_expand`，工具在进程内执行；stdio 仅内部兼容。
-* **Windows 原生托盘宿主**（T8）：`tray-host/` 四件套（VBS 无控制台启动 + PowerShell `NotifyIcon` + `install.ps1` 自启 + README）；`Global\SynaptexTray` 单实例、attach 只读托管、优雅退出、崩溃退避重启（1/2/5s，60s 内最多 3 次）；**不随 npm 包发布**（R-61）。
 
 ### Changed
 
-* **无用户 CLI**（T7）：删除 npm `bin` 与 `synaptex` 可执行入口；命令集 8 → 5（`index` / `search` / `answer` / `mcp` / `dsh-check` 降为**内部维护命令**，`node dist/src/cli.js <cmd>`）；用户入口 = 托盘 + Web 控制台 + `POST /mcp`；`package.json` 删 `bin` / `scripts.check` / `scripts.start`、保留并新增 `serve`。
+* **无用户 CLI**（T7）：删除 npm `bin` 与 `synaptex` 可执行入口；命令集 8 → 5（`index` / `search` / `answer` / `mcp` / `dsh-check` 降为**内部维护命令**，`node dist/src/cli.js <cmd>`）；用户入口 = Web 控制台 + `POST /mcp`；`package.json` 删 `bin` / `scripts.check` / `scripts.start`、保留并新增 `serve`。
 * 服务入口收敛为 `node dist/src/server/main.js`（`npm run serve`）；CI 安装冒烟改为「服务入口存在 + 无 `.bin/synaptex` + `/health` 200 + SIGTERM 退出 0 + 端口可重绑」。
 * 删除死导出 `buildClientForSource`（`src/service/assemble.ts`，T9/R-38），`createOpenVikingClient` 仍是唯一实现。
 
@@ -223,9 +222,7 @@ M2 Phase 1：常驻服务 + Web 控制台 + HTTP MCP + 托盘（2026-12-07 ~ 202
 
 ### Known limits
 
-* `tray-host/` 不随 npm 包发布（随仓库使用）；publish、CI 首跑、Node 24 本机验证仍 blocked/partial（见 `docs/development-plan.md` §6.4）。
 * 24 条已登记残余风险 + 8 条手工验收项（其中 R-13 已有 T3 手工证据、其余 7 条待人工）见 `docs/m2-phase1-acceptance.md` §4 与 `docs/architecture.md` 各节「已知限制」。
-* 托盘使用系统默认图标、日志不轮转（T9 裁决：不做，记残余）。
 * CLI 仍是第二套装配序列（`src/cli.ts` 的 `search`/`answer`/`mcp`），内部维护面、不进产品面（T9 裁决 D-T9-2：记残余）。
 
 ### Added
@@ -279,9 +276,9 @@ P3 · 索引重建进度/历史（Phase 2，2026-12-09）：
 P4 · 日志与备份导出（Phase 2，2026-12-09）：
 
 * `src/service/log-buffer.ts`：进程内环形缓冲（**500 条 / 256KB**，单条 ≤300 字符，FIFO 丢旧 + `dropped` 可见，深拷贝 `snapshot`、视图 ≤200 条/64KB）；`startService` 的 `info/error` **唯一 tee 点**（缓冲异常不影响原 logger，原 logger 异常照常上抛）；`redactLogText` 覆盖 URL userinfo/`sk-`/`api_key=`/`Authorization` 整段（含 Basic/Digest/短 Bearer）+ 控制字符清洗，**不采集栈**。
-* `src/service/diagnostics.ts`：只读诊断门面（`logs`/`fileLog`/`exportConfig`/`backups`/`backupFile`）+ 极窄 `DiagnosticsFs`；日志目录以 `realpath(dataDir)` 为根锚定（符号链接/junction/非目录一律拒绝）、`O_NOFOLLOW` + `fstat` 复核、有界尾读（≤64KB/≤200 行、丢半行）、不存在 200 空且**不创建目录**。
-* HTTP（只读、无需 CSRF）：`GET/HEAD /api/logs`（`source=buffer|file`，8 键，`limit` 钳位）；`GET/HEAD /api/settings/export?what=config`（深层脱敏、`attachment`、**不落盘**，不含 `secrets/llm.bin` 与 `ovcli.conf`）；`GET/HEAD /api/settings/backups`（裸数组，倒序、≤200、无 path/内容）；`GET/HEAD /api/settings/backups/download?name=`（原样字节，名单成员 + 路径 + ≤1MiB 守卫）。
-* 管理页 `/settings` 的 `#logs` 面板：缓冲日志尾部（刷新/来源口径/`dropped`）、3 个托盘日志文件只读尾部、配置导出下载、备份列表/下载（`<a download>` 直连）、日志/备份**两路独立错误态**与空态；`#status` 提供入口链接。
+* `src/service/diagnostics.ts`：只读诊断门面（`logs`/`exportConfig`/`backups`/`backupFile`）+ 极窄 `DiagnosticsFs`；配置和备份读取都受数据目录根锚定与有界大小守卫保护。
+* HTTP（只读、无需 CSRF）：`GET/HEAD /api/logs`（进程缓冲，8 键，`limit` 钳位）；`GET/HEAD /api/settings/export?what=config`（深层脱敏、`attachment`、**不落盘**，不含 `secrets/llm.bin` 与 `ovcli.conf`）；`GET/HEAD /api/settings/backups`（裸数组，倒序、≤200、无 path/内容）；`GET/HEAD /api/settings/backups/download?name=`（原样字节，名单成员 + 路径 + ≤1MiB 守卫）。
+* 管理页 `/settings` 的 `#logs` 面板：缓冲日志尾部（刷新/来源口径/`dropped`）、配置导出下载、备份列表/下载（`<a download>` 直连）、日志/备份**两路独立错误态**与空态；`#status` 提供入口链接。
 * 测试：P4 六个文件 **183 例** + 独立测试 **11 例**（真实 `startService`/真实磁盘/坏文件/`node:vm` 真跑错误合并），全量 **1445 / 95 文件**；`npm pack` **162 项 / ≈346173 B**。
 
 ### Changed
@@ -290,7 +287,7 @@ P4 · 日志与备份导出（Phase 2，2026-12-09）：
 
 ### Known limits
 
-* P4：旁路日志（HTTP 访问日志、请求级 500、快照降级、MCP 内部、DSH boot）不进缓冲；`level` 是写入通道不是严重度；托盘日志每次启动截断；备份下载为原样字节（可能含连接凭据，页面提示勿外发）；无浏览器自动化；日志/备份文件读取存在极小 `lstat→open/read` 竞态窗口（日志侧已根锚定收窄）；**不做**配置导入与 `<dataDir>` 整包备份/回滚（backlog）。详见 `docs/architecture.md` §23.6。
+* P4：旁路日志（HTTP 访问日志、请求级 500、快照降级、MCP 内部、DSH boot）不进缓冲；`level` 是写入通道不是严重度；备份下载为原样字节（可能含连接凭据，页面提示勿外发）；无浏览器自动化；日志/备份文件读取存在极小 `lstat→open/read` 竞态窗口（日志侧已根锚定收窄）；**不做**配置导入与 `<dataDir>` 整包备份/回滚（backlog）。详见 `docs/architecture.md` §23.6。
 
 ### Added
 

@@ -42,6 +42,24 @@ test('现有 HTTP 接入保持有效，仅显式切换时迁移，保留 TOML �
   assert.deepEqual(JSON.parse(readFileSync(peer, 'utf8')).mcpServers.synaptex, { type: 'stdio', ...stdio });
 });
 
+test('Windows 独立版 Synaptex.exe mcp 配置在后台未注入宿主环境时仍识别为已接入',
+  { skip: process.platform !== 'win32' }, t => {
+    const root = workspace(t);
+    const command = 'C:\\Program Files\\Synaptex\\Synaptex.exe';
+    mkdirSync(path.join(root, '.codex'));
+    mkdirSync(path.join(root, '.claude'));
+    mkdirSync(path.join(root, '.agents'));
+    writeFileSync(path.join(root, '.codex/config.toml'),
+      '[mcp_servers.synaptex]\ncommand = ' + JSON.stringify(command) + '\nargs = ["mcp"]\n');
+    const entry = JSON.stringify({ type: 'stdio', command, args: ['mcp'] });
+    writeFileSync(path.join(root, '.mcp.json'), JSON.stringify({ mcpServers: { synaptex: JSON.parse(entry) } }));
+    writeFileSync(path.join(root, '.agents/mcp.json'), JSON.stringify({ mcpServers: { synaptex: JSON.parse(entry) } }));
+
+    const agents = projectAgents(root, connection);
+    assert.deepEqual(agents.map(item => item.transport), ['stdio', 'stdio', 'stdio']);
+    assert.ok(agents.every(item => item.connected && item.error === undefined));
+  });
+
 test('迁移拒绝覆盖含额外字段的 HTTP 配置和其他 stdio 命令', t => {
   const root = workspace(t);
   mkdirSync(path.join(root, '.agents'));

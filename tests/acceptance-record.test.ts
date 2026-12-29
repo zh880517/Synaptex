@@ -65,17 +65,17 @@ function distinct(ids: readonly string[]): string[] {
 }
 
 describe('Phase 1 验收记录自洽性（§2 / §4 行数与 62 条 R 编号）', () => {
-  it('§2 非托盘表与 §4.3 手工表逐条对齐，§4 四类清单不丢项、不重复计数', () => {
-    // —— §2 非托盘手工项（8 条 M）与 §4.3（8 行）必须是同一集合 ——
-    const nonTray = tableIds(section(/^\*\*非托盘手工项/, /^## 3\./));
+  it('§2 手工表与 §4.3 手工表逐条对齐，§4 四类清单不丢项、不重复计数', () => {
+    // —— §2 手工项（8 行）与 §4.3（8 行）必须是同一集合 ——
+    const manualIds = tableIds(section(/^## 2\. 手工检查/, /^## 3\./));
     const mIds = tableIds(section(/^### 4\.3/, /^### 4\.4/));
-    assert.equal(nonTray.length, 8, `§2 非托盘表应为 8 行，实际 ${nonTray.length}`);
+    assert.equal(manualIds.length, 8, `§2 手工表应为 8 行，实际 ${manualIds.length}`);
     assert.equal(mIds.length, 8, `§4.3 待人工表应为 8 行，实际 ${mIds.length}`);
-    assert.deepEqual(toSorted(nonTray), toSorted(mIds), '§2 与 §4.3 的手工项集合必须一致');
+    assert.deepEqual(toSorted(manualIds), toSorted(mIds), '§2 与 §4.3 的手工项集合必须一致');
 
     // —— F1 回归锁：R-45 必须同时出现在两张手工表里 ——
     assert.ok(mIds.includes('R-45'), '§4.3 丢了 R-45（跨进程 SQLITE_BUSY）');
-    assert.ok(nonTray.includes('R-45'), '§2 非托盘表丢了 R-45');
+    assert.ok(manualIds.includes('R-45'), '§2 手工表丢了 R-45');
 
     // —— §4.1 记残余（24 条 R）与 §4.2 部分闭合/待裁决（3 条）——
     const rIds = tableIds(section(/^### 4\.1/, /^### 4\.2/));
