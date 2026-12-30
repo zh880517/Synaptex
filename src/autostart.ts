@@ -63,8 +63,9 @@ export function launcherPath(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(dataHome(env), 'autostart-launcher.vbs');
 }
 
-export function launcherScript(command: string): string {
-  const run = `"${command}" serve`.replaceAll('"', '""');
+export function launcherScript(command: string, nodePath = process.execPath): string {
+  const cliPath = path.win32.join(path.win32.dirname(command), 'node_modules', '@synaptex', 'cli', 'dist', 'src', 'cli.js');
+  const run = `"${nodePath}" "${cliPath}" serve`.replaceAll('"', '""');
   return [
     'Option Explicit',
     'Dim shell',

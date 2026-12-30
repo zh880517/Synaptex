@@ -85,7 +85,7 @@ function findForbiddenCliLines(text: string): string[] {
 describe('T7 包面与用户面契约', () => {
   it('package.json：提供 synaptex 用户入口、无 check/start scripts，serve 指向服务入口', () => {
     const pkg = readPackage();
-    assert.deepEqual(pkg.bin, { synaptex: 'dist/src/cli.js' }, '包内必须提供 synaptex 用户入口');
+    assert.deepEqual(pkg.bin, { synaptex: 'npm-shim.js' }, '包内必须提供隐藏窗口 shim 用户入口');
     assert.equal(pkg.scripts?.check, undefined, '`check` 命令已删除');
     assert.equal(pkg.scripts?.start, undefined, '`start` 命令已删除');
     assert.equal(pkg.scripts?.serve, 'node dist/src/server/main.js', '服务入口唯一');
@@ -97,7 +97,7 @@ describe('T7 包面与用户面契约', () => {
   it('package.json：files 白名单未缩水（release.mjs 契约）', () => {
     const pkg = readPackage();
     const files = pkg.files ?? [];
-    for (const required of ['dist', '!dist/tests', 'profiles', 'web', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE']) {
+    for (const required of ['dist', '!dist/tests', 'npm-shim.js', 'profiles', 'web', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE']) {
       assert.ok(files.includes(required), `files 缺少 ${required}：${JSON.stringify(files)}`);
     }
   });

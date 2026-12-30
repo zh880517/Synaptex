@@ -64,7 +64,7 @@ Codex TOML 使用 `[mcp_servers.synaptex]`，字段同样只有 `command = "syna
 
 ## 源码开发
 
-在仓库根目录运行 `npm ci`、`npm run build` 和 `npm run serve`。服务入口是 `dist/src/server/main.js`，包入口是 `dist/src/cli.js`。构建、测试和发布检查见[维护指南](docs/knowledge/maintenance.md)。
+在仓库根目录运行 `npm ci`、`npm run build` 和 `npm run serve`。服务入口是 `dist/src/server/main.js`，npm 用户入口是根目录隐藏窗口 shim `npm-shim.js`，实际 CLI 实现在 `dist/src/cli.js`。构建、测试和发布检查见[维护指南](docs/knowledge/maintenance.md)。
 
 ## 测试与探针安全
 

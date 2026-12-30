@@ -38,4 +38,4 @@
 
 ## 登录后自动启动
 
-`synaptex autostart enable` 创建当前用户的隐藏登录任务，任务通过用户数据目录中的 VBS 启动器以零窗口方式调用用户 npm 前缀中的 `synaptex serve`，权限级别为 `Limited`，异常退出时按有限次数重启。`status` 报告任务路径和最近结果，`disable` 只删除该用户任务，不删除包文件和业务数据。
+`synaptex autostart enable` 创建当前用户的隐藏登录任务。任务通过用户数据目录中的 VBS 启动器以零窗口方式直接调用现有 `node.exe` 和用户 npm 前缀中的 CLI JS，绕过 `.cmd` 包装器。权限级别为 `Limited`，异常退出时按有限次数重启。`status` 报告任务路径和最近结果，`disable` 只删除该用户任务，不删除包文件和业务数据。换设备或换用户安装后，重新执行 `autostart enable` 会按该用户的环境重新生成启动器。

@@ -5,7 +5,7 @@
   "license": "UNLICENSED",
   "description": "Synaptex knowledge retrieval gateway (multi-KB, project/global scope)",
   "bin": {
-    "synaptex": "dist/src/cli.js"
+    "synaptex": "npm-shim.js"
   },
   "homepage": "https://github.com/zh880517/Synaptex#readme",
   "repository": {
@@ -32,6 +32,7 @@
   "files": [
     "dist",
     "!dist/tests",
+    "npm-shim.js",
     "profiles",
     "web",
     "README.md",

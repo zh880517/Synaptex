@@ -30,11 +30,12 @@ test('autostart status reports a missing task without writing files', { skip: pr
   assert.equal(commandPath({ LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' }), result.command);
 });
 
-test('autostart launcher uses a zero-window VBS shell and preserves the user command path', () => {
+test('autostart launcher uses a zero-window VBS shell and bypasses the cmd shim', () => {
   const command = 'C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex.cmd';
-  const script = launcherScript(command);
+  const script = launcherScript(command, 'C:\\Program Files\\nodejs\\node.exe');
   assert.match(script, /CreateObject\("WScript\.Shell"\)/);
-  assert.match(script, /shell\.Run """C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex\.cmd"" serve", 0, False/);
+  assert.match(script, /shell\.Run """C:\\Program Files\\nodejs\\node\.exe"" ""C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\node_modules\\@synaptex\\cli\\dist\\src\\cli\.js"" serve", 0, False/);
+  assert.doesNotMatch(script, /synaptex\.cmd"" serve/);
 });
 
 test('autostart enable treats an exact existing current-user task as idempotent', { skip: process.platform !== 'win32' }, () => {

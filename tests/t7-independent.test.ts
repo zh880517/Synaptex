@@ -118,7 +118,7 @@ function relativeToWorkspace(file: string): string {
 describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
   it('package.json：提供 synaptex 用户 bin、无 check/start scripts、serve 入口、包身份完整', () => {
     const pkg = readPackage();
-    assert.deepEqual(pkg.bin, { synaptex: 'dist/src/cli.js' }, '包内必须有 synaptex 用户入口');
+    assert.deepEqual(pkg.bin, { synaptex: 'npm-shim.js' }, '包内必须有隐藏窗口 shim 用户入口');
     assert.equal(pkg.scripts?.check, undefined, '`check` script 已删除');
     assert.equal(pkg.scripts?.start, undefined, '`start` script 已删除');
     assert.equal(pkg.scripts?.serve, 'node dist/src/server/main.js', '服务入口唯一');
@@ -141,7 +141,7 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
     const files = readPackage().files ?? [];
     assert.deepEqual(
       [...files].sort(),
-      ['!dist/tests', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'README.md', 'dist', 'profiles', 'web'].sort(),
+      ['!dist/tests', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'README.md', 'dist', 'npm-shim.js', 'profiles', 'web'].sort(),
       'files 必须包含发布白名单',
     );
     for (const entry of files) {
@@ -373,7 +373,7 @@ describe('T7 独立验收：迁移落地与服务入口', () => {
     // 文档面：阶段01提供用户入口示例，完整迁移文档在阶段05收口。
     const readme = readText(README_PATH);
     assert.match(readme, /synaptex serve/);
-    assert.match(readText(PACKAGE_PATH), /"synaptex": "dist\/src\/cli\.js"/);
+    assert.match(readText(PACKAGE_PATH), /"synaptex": "npm-shim\.js"/);
   });
 
   it('服务入口真实回归：main.js → /health、/settings、POST /mcp/<id>，退出后端口释放', async () => {
