@@ -38,7 +38,6 @@ it('release check fails when main.js is missing even if main.js.map is present',
         recursive: true, filter: file => file !== path.join(WORKSPACE_ROOT, 'dist/src/server/main.js'),
       });
     }
-    cpSync(path.join(WORKSPACE_ROOT, 'scripts', 'windows'), path.join(dir, 'scripts', 'windows'), { recursive: true });
     const run = spawnSync(process.execPath, ['scripts/release.mjs','--check','--skip-build','--root',dir],
       { cwd: WORKSPACE_ROOT, encoding: 'utf8', timeout: 30000 });
     assert.equal(run.status, 1, run.stdout + run.stderr);

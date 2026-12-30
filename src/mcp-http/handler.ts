@@ -45,10 +45,6 @@ export async function handleMcpRequest(
   const projects = options.console?.projects;
   const match = projects && /^\/mcp\/([a-f0-9-]{36})$/.exec(url.pathname);
   if (!match && url.pathname !== MCP_PATH) return false;
-  if (process.platform === 'win32' && process.env.SYNAPTEX_WINDOWS_EXE) {
-    sendJson(res, 410, { error: '独立版请通过 Synaptex.exe mcp 使用 stdio 接入。' });
-    return true;
-  }
   let boundWorkspace: string | undefined;
   let boundProject: { id: string; path: string; currentPath?: string; aliases?: string[]; name?: string } | undefined;
   if (projects) {

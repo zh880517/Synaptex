@@ -51,14 +51,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
   };
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const snapshot = currentOptions();
-    const updates = snapshot.console?.updates;
-    if (!updates || req.method === 'GET' || req.method === 'HEAD') {
-      void handleRequest(snapshot, req, res);
-    } else if (updates.draining) {
-      res.writeHead(503).end();
-    } else {
-      void updates.track(() => handleRequest(snapshot, req, res));
-    }
+    void handleRequest(snapshot, req, res);
   });
   const memoryToolsOf = (): readonly FederationTool[] =>
     currentOptions().memoryTools ?? options.memoryTools ?? [];
