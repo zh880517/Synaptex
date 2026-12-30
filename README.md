@@ -1,10 +1,10 @@
 # Synaptex
 
-Synaptex 在本机按章节检索 Markdown 和 OpenViking 知识库。可以在浏览器中查看原文，也可以让 Codex、Claude Code 等客户端通过项目 MCP 提问。只查文档无需配置回答模型。
+Synaptex 在本机按章节检索 Markdown 和 OpenViking 知识库。浏览器可查看原文，Codex、Claude Code 等客户端可通过项目 MCP 提问。
 
-## Windows 安装和启动
+## Windows 用户目录安装
 
-用户目录 Node 包安装不需要管理员权限。使用已安装且满足 `package.json#engines` 的 Node，在用户 npm 前缀中安装包，然后通过命令名启动服务。
+请先准备符合 `package.json#engines` 的 Node。安装只写当前用户的 npm 前缀，不需要管理员权限。
 
 ```powershell
 $prefix = Join-Path $env:LOCALAPPDATA 'Synaptex\npm'
@@ -14,63 +14,65 @@ synaptex --help
 synaptex serve
 ```
 
-Windows x64 独立服务版使用 `Synaptex-Setup.exe`。从可信的发布渠道获取签名安装包，双击并批准管理员权限。安装器会注册开机自动启动的 Synaptex 服务，首次启动解包内置运行时，无需另装 Node。
-
-独立版 MCP 客户端通过 stdio 启动 `Synaptex.exe mcp`，经本机命名管道连接后台。升级后在[服务台](http://127.0.0.1:4318/settings)的「概览 → MCP 接入」将旧 Node 代理切换到 EXE，或将旧 HTTP 配置切换到 stdio。重新打开客户端后生效。
-
-默认仅监听本机回环地址，服务没有登录验证，请勿公开端口。
+服务默认只监听 `127.0.0.1:4318`，没有登录验证，请勿公开端口。要让服务在当前用户登录时启动，可运行 `synaptex autostart enable`，查看任务状态使用 `synaptex autostart status`，停用使用 `synaptex autostart disable`。
 
 ## 首次接入项目
 
-1. 从服务台侧栏点「+」，选择可信的工作区根目录。不同分支分别登记各自的检出目录。
-2. 在概览的「本地工作区知识库」选择文档文件夹并启用。可用「添加来源」同时收录外部成稿目录。已有配置时确认外部授权即可，工作区会自动同步。
-3. 打开「知识库」浏览已授权来源、文档和章节原文。页面只读，不提供编辑或问答提交。
-4. 需要 Agent 提问时，在概览中为相应客户端「一键接入」。默认使用 stdio，从项目根目录或子目录重新启动客户端，调用 `synaptex_answer` 时自动匹配最近的已登记工作区。「手动接入」可复制本机通用配置。
+1. 打开 `http://127.0.0.1:4318/settings`，在概览中登记可信的工作区根目录。
+2. 在工作区配置本地文档目录或外部知识源，然后重建索引。
+3. 在项目目录启用 MCP 接入。JSON 配置使用以下形状。
 
-按批发布的工作区需要配置[回答模型](docs/knowledge/answers.md)，可选 OpenCode Go 或本机 Strata 等服务。[向量模型和检索策略](docs/knowledge/retrieval.md)在设置中独立配置，默认使用本机 Ollama 的 `bge-m3`。需要查证项目代码时再启用 CodeGraph。
+```json
+{
+  "mcpServers": {
+    "synaptex": {
+      "command": "synaptex",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
-已有共享资料库可在「概览 → 全局知识源 → 配置来源」配置本地目录或 OpenViking，保存后在「索引管理」重建索引。独立[检索页](http://127.0.0.1:4318/)使用全局库。
+Codex TOML 使用 `[mcp_servers.synaptex]`，字段同样只有 `command = "synaptex"` 和 `args = ["mcp"]`。从项目根目录或子目录启动客户端，配置中的 mcp 子命令会按当前目录绑定最近的已登记工作区。
+
+只查文档无需配置回答模型。回答模型、向量模型和检索策略分别在设置中配置，工作区文件规则见[工作区文档](docs/knowledge/workspace-documents.md)。
 
 ## 文档导航
 
 | 要解决的问题 | 仓库指南 |
 | --- | --- |
-| 首次安装、自动更新、版本回退和卸载 | [运行环境与部署](docs/knowledge/node-runtime.md) |
-| 构建测试版、配置发布签名和发布通道 | [Windows 发布指南](docs/knowledge/windows-exe.md) |
-| 工作区登记、MCP 地址与 CodeGraph | [项目接入](docs/knowledge/project-access.md) |
-| 选择文档、监听、排除规则与预览 | [工作区文档](docs/knowledge/workspace-documents.md) |
-| 全局 Markdown、OpenViking 与多源检索 | [知识源与范围](docs/knowledge/knowledge-sources.md) |
-| 检索排序、向量模型、编写可检索的章节 | [索引与检索](docs/knowledge/retrieval.md) |
-| LLM 密钥、回答模式、引用与回退 | [生成回答](docs/knowledge/answers.md) |
-| 服务状态、日志、备份与记忆查询 | [服务台与数据](docs/knowledge/operations.md) |
-| 服务台知识库、会话历史与项目自动化 | [服务台浏览与项目自动化](docs/knowledge/console-project-automation.md) |
-| 调用 HTTP 搜索和预览 | [接口用法](docs/knowledge/http.md) |
+| 安装、数据目录、升级和自启动 | [Node 运行环境](docs/knowledge/node-runtime.md) |
+| 运行架构和进程边界 | [运行架构](docs/knowledge/architecture.md) |
+| 工作区登记和 MCP 接入 | [项目接入](docs/knowledge/project-access.md) |
+| 配置、状态、日志和故障排查 | [运行操作](docs/knowledge/operations.md) |
+| 构建、测试、打包和发布 | [维护指南](docs/knowledge/maintenance.md) |
+| HTTP 与 MCP 接口 | [接口参考](docs/knowledge/reference.md) |
+| 工作区文档、索引和检索 | [工作区文档](docs/knowledge/workspace-documents.md) |
+| 回答模型与引用 | [生成回答](docs/knowledge/answers.md) |
 
-本仓库只同步 `docs/knowledge/`。已经确认的产品行为、功能说明、系统架构和代码架构写入知识目录，未完成计划和当前验收保留在[评测任务](docs/evaluation/README.md)，不参与工作区知识检索。已完成的原始记录放在仓库根目录的 `archive/verification/`。
+本仓库只同步 `docs/knowledge/`。未完成计划和当前验收放在[评测目录](docs/evaluation/README.md)，历史记录放在 `archive/verification/`。
 
 ## 数据目录
 
-Windows 独立服务版使用 `%ProgramData%\Synaptex`。源码运行可用 `SYNAPTEX_HOME` 指定服务数据目录，Windows 默认使用 `%APPDATA%\Synaptex`，其他系统使用 `~/.synaptex`。升级前备份整个服务数据目录，另行保留工作区的文档和配置。
+服务数据目录解析顺序固定为 `SYNAPTEX_HOME`、Windows `%APPDATA%\Synaptex`、其他系统 `~/.synaptex`。包文件和命令入口位于用户 npm 前缀，索引、工作区登记、日志和运行时 profile 位于服务数据目录。
 
-## 更新与恢复
+## 升级和恢复
 
-正式独立服务版在[设置 → 关于与更新](http://127.0.0.1:4318/settings#updates)管理稳定版、预览版和版本回退。默认每 6 小时检查，按组件下载并等待空闲后安装。新后台启动或健康检查失败时尝试恢复旧版。
+升级通过 npm 安装新版本，升级前先停止当前 `synaptex serve` 进程并保留工作区文档。配置、索引和工作区登记由新包按当前格式读取，无法校验的索引会在服务中重建。API Key 不从旧服务账户密文迁移，迁移后在设置中重新录入。
 
-本机测试版不连接发布源，切换到正式版或更换签名公钥需安装完整签名包。仍使用旧宿主 `SynaptexService.exe` 的机器请按[旧服务迁移说明](docs/knowledge/windows-exe.md#更新现有-windows-服务)操作。
-
-Windows 独立服务版统一使用 `Synaptex-Setup.exe` 安装，已有服务运行 `scripts/windows/upgrade.ps1` 原位升级。脚本默认使用 `.tmp/windows/Synaptex.exe`，也可传入 `-Exe` 覆盖，并自动计算哈希和请求管理员权限。该链路会停止服务、替换 EXE、启动服务并检查 `/health`，不会创建用户级 npm 安装。
+服务异常时先运行 `synaptex autostart status`、访问 `/health`，再查看设置中的运行日志。需要恢复时可从备份的业务数据重建用户目录，不能复制旧运行时或发布缓存。
 
 ## 源码开发
 
-依次运行 `npm ci`、`npm run build` 和 `npm run serve`。服务入口为 `dist/src/server/main.js`，包内无用户可执行入口。构建、测试和升级回归见[维护指南](docs/knowledge/maintenance.md)。内部使用许可及第三方声明见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
+在仓库根目录运行 `npm ci`、`npm run build` 和 `npm run serve`。服务入口是 `dist/src/server/main.js`，包入口是 `dist/src/cli.js`。构建、测试和发布检查见[维护指南](docs/knowledge/maintenance.md)。
 
 ## 测试与探针安全
 
-临时文件仅限仓库 `.tmp/`。测试通过 `makeTempDir` 和 `cleanupTempDir` 管理目录，探针统一用 `scripts/cli-probe.mjs`。只读审查角色不得执行写入或删除探针。详见 [AGENTS.md](AGENTS.md) 和[安全规程](docs/knowledge/testing-safety.md)。
+临时文件仅限仓库 `.tmp/`。测试使用 `makeTempDir` 和 `cleanupTempDir`，探针统一运行 `scripts/cli-probe.mjs`。详见 [AGENTS.md](AGENTS.md) 和[安全规程](docs/knowledge/testing-safety.md)。
 
 ## 内部维护命令
 
-**内部维护，非用户入口**。仅供开发与排障，命令参数见源码。
+**内部维护，非用户入口**。这些命令用于开发和排障，用户服务应使用包命令。
 
 ```powershell
 node dist/src/cli.js index

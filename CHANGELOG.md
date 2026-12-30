@@ -1,12 +1,14 @@
+## 0.2.0
+
+* 迁移为用户目录 npm Node 包，提供 `synaptex serve`、`synaptex mcp` 和当前用户登录自启动。
+* 服务数据统一使用 `SYNAPTEX_HOME` 或用户目录，项目 MCP 配置统一为命令名 `synaptex` 加 `mcp` 参数。
+* 移除旧的系统级安装、宿主更新链和在线更新入口，升级通过 npm 安装新包完成。
 # Changelog
 
 ## Unreleased
 
-* 移除用户级 npm 部署工具和第二套安装目录。Windows 独立 EXE 服务成为唯一部署模式，安装使用 `Synaptex-Setup.exe`，已有服务使用 `scripts/windows/upgrade.ps1` 升级。
 
-* Windows 独立服务版新增安装器、卸载入口和「关于与更新」。支持签名清单、组件增量下载、空闲时切换后台与失败恢复，可手动回退到最近两个历史版本。新增 Windows 标签发布工作流。
 
-* 新增 Windows x64 独立服务版，单个 `Synaptex.exe` 内置 Node、DSH 和 CodeGraph。已有系统服务可原地升级。MCP 客户端通过 stdio 和本机命名管道连接后台，旧 HTTP MCP 地址返回 410。请在概览迁移旧配置后重新打开客户端。
 
 * MCP 默认使用 stdio，按客户端启动目录自动匹配最近的已登记工作区，多个客户端共享后台。
 

@@ -40,14 +40,15 @@ try {
 
 export type FolderPicker = (root?: string, signal?: AbortSignal) => Promise<string | null>;
 
-// Windows 服务在会话 0 中没有可交互的桌面。同一进程不重复启动 PowerShell。
+// 用户 Node 进程通过网页选择框工作，不依赖桌面会话。同一进程不重复启动 PowerShell。
 let noDesktop = process.platform !== 'win32';
 
 export const pickFolder: FolderPicker = async (root, signal) => {
   if (noDesktop) {
     throw new SettingsError('当前服务无法打开系统选择器，请粘贴目录路径。', { code: 'EUNAVAILABLE' });
   }
-  const modern = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe');
+  const modernRoot = process.env.ProgramFiles?.trim();
+  const modern = modernRoot ? path.join(modernRoot, 'PowerShell', '7', 'pwsh.exe') : 'pwsh.exe';
   const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-Command', script];
   return new Promise((resolve, reject) => {
