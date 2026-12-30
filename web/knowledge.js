@@ -11,7 +11,9 @@ function currentProjectId() {
 function renderSources() {
   const select = byId('knowledge-source');
   const current = select.value;
-  select.replaceChildren(el('option', null, '全部来源'));
+  const all = el('option', null, '全部来源');
+  all.value = '';
+  select.replaceChildren(all);
   for (const source of payload.sources) {
     const option = el('option', null, source.label || source.id);
     option.value = source.id;
@@ -69,7 +71,7 @@ async function openDocument(document) {
     const article = byId('knowledge-document');
     clear(article);
     article.hidden = false;
-    article.append(el('h3', null, document.title || document.uri));
+    if (document.kind !== 'workspace') article.append(el('h3', null, document.title || document.uri));
     article.append(el('p', 'syn-hint', (document.path || document.uri) + ' · ' + (document.displaySource || document.source)));
     if (document.kind === 'workspace' && Array.isArray(result.nodes)) {
       for (const node of result.nodes) appendPreviewNode(article, node);

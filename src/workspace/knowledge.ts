@@ -7,7 +7,7 @@ import { IndexStore } from '../index/store.js';
 import { fillVectors, type embedLocal } from '../kb/embedded-retrieval.js';
 import { MarkdownClient, MARKDOWN_URL } from '../kb/markdown.js';
 import { documentVersion } from '../kb/pointer.js';
-import { parseSections } from '../kb/section.js';
+import { markdownTitle, parseSections } from '../kb/section.js';
 import type { GatewayConfig, KbFileRef } from '../types.js';
 import { SourceGrants } from './source-grants.js';
 import { publicationRevision, documentSources, type DocumentSource, matchesDocument, mayContainDocument, readKnowledgeConfig, type KnowledgeConfig } from './knowledge-config.js';
@@ -263,7 +263,7 @@ class WorkspaceIndex {
       return [{
         uri,
         source: source.id,
-        title: sections[0]?.heading ?? uri,
+        title: markdownTitle(row.content) ?? sections[0]?.heading ?? uri,
         sections: sections.length,
         path: this.config.version === 1
           ? decodeURIComponent(uri.slice(('markdown://' + source.id + '/').length))

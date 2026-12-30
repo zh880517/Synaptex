@@ -95,6 +95,17 @@ if (process.env.SYNAPTEX_TEST_OLLAMA === '1') {
   });
 }
 
+test('工作区文档清单使用 Markdown H1 作为文档标题', async t => {
+  const { checkout, knowledge } = fixture(t);
+  const w = checkout('document-title');
+  w.enable();
+  w.write('## 具体触发条件和结论\n正文');
+  const documents = await knowledge.documents(w.root);
+  assert.deepEqual(documents.map(item => ({ title: item.title, sections: item.sections })), [
+    { title: 'DamageFormula', sections: 1 },
+  ]);
+});
+
 test('真实 HTTP MCP：并发激活两份检出，同路径同标题互不串库；无配置无副作用，配置错误不回退', async t => {
   let batches = 0;
   const { dir, checkout, knowledge } = fixture(t, { embed: async () => { batches++; return offline(); } });

@@ -5,7 +5,7 @@ import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 import { Gateway } from '../src/gateway.js';
 import { buildIndex } from '../src/index/build.js';
 import { IndexStore } from '../src/index/store.js';
-import { parseSections } from '../src/kb/section.js';
+import { markdownTitle, parseSections } from '../src/kb/section.js';
 import type { GatewayConfig, KbClient, KbDoc, KbFileRef } from '../src/types.js';
 
 const CONFIG: GatewayConfig = {
@@ -41,6 +41,11 @@ const DOC_B = `# B 文档
 
 对象池回收时禁止直接销毁正在被引用的对象。
 `;
+
+test('markdownTitle：文档列表优先使用 H1，不把首个二级章节当文档名', () => {
+  assert.equal(markdownTitle('# 文档主题\n\n## 具体触发条件和结论\n正文'), '文档主题');
+  assert.equal(markdownTitle('```md\n# 代码示例\n```\n\n## 章节\n正文'), undefined);
+});
 
 interface FakeOptions {
   files: KbFileRef[];

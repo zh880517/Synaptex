@@ -10,7 +10,10 @@ class Element {
   disabled = false;
   readonly children: Element[] = [];
   private readonly listeners = new Map<string, (event: unknown) => unknown>();
-  constructor(readonly tag: string, text?: string) { this.textContent = text ?? ''; }
+  constructor(readonly tag: string, text?: string) {
+    this.textContent = text ?? '';
+    if (tag === 'option') this.value = text ?? '';
+  }
   append(...items: Element[]) { this.children.push(...items); }
   replaceChildren(...items: Element[]) { this.children.splice(0, this.children.length, ...items); }
   addEventListener(name: string, fn: (event: unknown) => unknown) { this.listeners.set(name, fn); }
@@ -50,6 +53,7 @@ test('知识库页面读取来源和文档清单，并按来源筛选', async ()
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(p.calls[0]?.path, '/api/knowledge');
   assert.equal(p.byId('knowledge-documents').children.length, 1);
+  assert.equal(p.byId('knowledge-source').children[0]?.value, '');
   assert.equal(p.byId('knowledge-source').children[1]?.value, 'docs');
 });
 

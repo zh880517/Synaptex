@@ -27,6 +27,7 @@ import { readJsonObject, parseSearchRequest } from './request.js';
 import { browseFolders } from '../integration/folders.js';
 import { validateWorkspaceInput } from '../workspace/store.js';
 import { markdownPreview } from '../workspace/markdown-preview.js';
+import { markdownTitle } from '../kb/section.js';
 import { buildSettingsOverview, SESSIONS_REASON } from './overview.js';
 import { resolveSources } from '../config.js';
 import { sourceOrigin } from '../kb/pointer.js';
@@ -196,7 +197,7 @@ export async function handleConsoleRequest(
         const document = index.getDocument!(uri, source.id);
         if (!document || document.origin === null || document.origin !== source.origin) return undefined;
         const sections = index.getSections!(uri, source.id, document?.origin ?? undefined) ?? [];
-        return { uri, source: source.id, title: sections[0]?.heading ?? uri, sections: sections.length };
+        return { uri, source: source.id, title: markdownTitle(document.content) ?? sections[0]?.heading ?? uri, sections: sections.length };
       }).filter((item): item is { uri: string; source: string; title: string; sections: number } => item !== undefined));
       sendJson(res, 200, { sources, documents });
       return true;

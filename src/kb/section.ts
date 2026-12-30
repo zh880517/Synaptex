@@ -25,6 +25,23 @@ const DEFAULT_EXISTENCE_COVERAGE = 0.8;
 /** score/lexical 输出精度：消除浮点噪声，保证分数可复现。 */
 const SCORE_PRECISION = 1e6;
 
+/** 从 Markdown 原文读取文档级 H1，忽略代码围栏中的伪标题。 */
+export function markdownTitle(content: string): string | undefined {
+  let fence = '';
+  for (const line of String(content ?? '').split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence || marker) {
+      if (!fence) fence = marker![1]!;
+      else if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = '';
+      continue;
+    }
+    const heading = /^#\s+(.*)$/.exec(line);
+    const title = heading?.[1]?.trim();
+    if (title) return title;
+  }
+  return undefined;
+}
+
 /** CJK 连续段切 bigram；再叠加 Segmenter 词与 ASCII token，全部小写。 */
 export function tokenize(text: string): Set<string> {
   const tokens = new Set<string>();

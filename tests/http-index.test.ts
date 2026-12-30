@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { defaultConfig } from '../src/config.js';
+import { defaultConfig, resolveSources } from '../src/config.js';
 import { createHttpServer, type HttpIndex } from '../src/server/index.js';
+import { sourceOrigin } from '../src/kb/pointer.js';
 import type { AppConfig, GatewayRunner, SearchContext, SearchResponse } from '../src/types.js';
 
 function fakeGateway(): GatewayRunner {
@@ -114,6 +115,30 @@ test('GET /api/index/status 返回索引计数', async () => {
     const body = (await response.json()) as { built: boolean; documents: number; sections: number };
     assert.deepEqual(body, { built: true, documents: 1, sections: 2 });
   });
+});
+
+test('GET /api/knowledge 使用 Markdown H1 作为文档标题', async () => {
+  const config = defaultConfig();
+  const source = resolveSources(config)[0]!;
+  const uri = 'viking://kb/title.md';
+  await withServer(async (base, index) => {
+    index.listDocumentUris = () => [uri];
+    index.getDocument = (requested, sourceId = source.id) => requested === uri && sourceId === source.id
+      ? {
+        origin: sourceOrigin(source), contentHash: 'hash', content: '# 文档主题\n\n## 章节\n正文',
+        modTime: null, size: 24, sourceId: source.id, project: source.project,
+      }
+      : null;
+    index.getSections = requested => requested === uri
+      ? [{ uri, heading: '章节', level: 2, text: '正文' }]
+      : [];
+    const response = await fetch(`${base}/api/knowledge`);
+    assert.equal(response.status, 200);
+    const body = await response.json() as { documents: Array<{ title: string; sections: number }> };
+    assert.deepEqual(body.documents.map(item => ({ title: item.title, sections: item.sections })), [
+      { title: '文档主题', sections: 1 },
+    ]);
+  }, { config });
 });
 
 test('GET /api/section 返回完整 section 正文', async () => {
