@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commandPath, enableAutostart, statusAutostart, AUTOSTART_TASK_NAME } from '../src/autostart.js';
+import { commandPath, enableAutostart, launcherScript, statusAutostart, AUTOSTART_TASK_NAME } from '../src/autostart.js';
 
 test('autostart uses the user npm prefix and a current-user ONLOGON task', { skip: process.platform !== 'win32' }, () => {
   const calls: string[][] = [];
@@ -30,6 +30,13 @@ test('autostart status reports a missing task without writing files', { skip: pr
   assert.equal(commandPath({ LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' }), result.command);
 });
 
+test('autostart launcher uses a zero-window VBS shell and preserves the user command path', () => {
+  const command = 'C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex.cmd';
+  const script = launcherScript(command);
+  assert.match(script, /CreateObject\("WScript\.Shell"\)/);
+  assert.match(script, /shell\.Run """C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex\.cmd"" serve", 0, False/);
+});
+
 test('autostart enable treats an exact existing current-user task as idempotent', { skip: process.platform !== 'win32' }, () => {
   const calls: string[][] = [];
   const run = (args: readonly string[]): string => {
@@ -37,14 +44,16 @@ test('autostart enable treats an exact existing current-user task as idempotent'
     if (args[0] === '/Create') throw new Error('ERROR: Access is denied.');
     return [
       'Status: Ready',
-      'Task To Run: C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex.cmd serve',
+      'Task To Run: C:\\Windows\\System32\\wscript.exe //B //NoLogo "C:\\Users\\tester\\AppData\\Roaming\\Synaptex\\autostart-launcher.vbs"',
       'Scheduled Task State: Enabled',
       'Run As User: tester',
       'Schedule Type: At logon time',
+      'Hidden: True',
     ].join('\n');
   };
   const env = {
     LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+    APPDATA: 'C:\\Users\\tester\\AppData\\Roaming',
     USERNAME: 'tester',
   };
   const result = enableAutostart(env, run);

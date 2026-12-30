@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const AUTOSTART_TASK_NAME = 'Synaptex';
@@ -18,7 +19,67 @@ export interface TaskSchedulerRunner {
 
 function defaultRunner(args: readonly string[]): string {
   if (args[0] === '/Query') return queryWithPowerShell();
+  if (args[0] === '/Create') return createHiddenTask(args);
   return execFileSync('schtasks.exe', [...args], { encoding: 'utf8', windowsHide: true });
+}
+
+function powerShellLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+function createHiddenTask(args: readonly string[]): string {
+  const trIndex = args.indexOf('/TR');
+  const runValue = trIndex >= 0 ? args[trIndex + 1] : undefined;
+  const match = typeof runValue === 'string' ? runValue.match(/^"(.+)"\s+serve$/) : undefined;
+  if (!match?.[1]) throw new Error('autostart 缺少 synaptex serve 命令路径');
+  const launcherIndex = args.indexOf('/LAUNCHER');
+  const launcher = launcherIndex >= 0 ? args[launcherIndex + 1] : launcherPath();
+  if (typeof launcher !== 'string' || launcher.trim() === '') throw new Error('autostart 缺少隐藏启动脚本路径');
+  const argument = `//B //NoLogo "${launcher}"`;
+  const script = [
+    `$taskName = ${powerShellLiteral(AUTOSTART_TASK_NAME)}`,
+    "$exe = Join-Path $env:SystemRoot 'System32\\wscript.exe'",
+    `$argument = ${powerShellLiteral(argument)}`,
+    `$user = "$env:USERDOMAIN\\$env:USERNAME"`,
+    '$action = New-ScheduledTaskAction -Execute $exe -Argument $argument',
+    '$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user',
+    '$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType InteractiveToken -RunLevel Limited',
+    '$settings = New-ScheduledTaskSettingsSet -Hidden -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)',
+    'Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null',
+  ].join('; ');
+  return execFileSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
+  ], { encoding: 'utf8', windowsHide: true });
+}
+
+function dataHome(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.SYNAPTEX_HOME?.trim();
+  if (configured) return path.resolve(configured);
+  if (process.platform === 'win32' && env.APPDATA?.trim()) return path.join(env.APPDATA, 'Synaptex');
+  return path.join(env.HOME?.trim() || '.', '.synaptex');
+}
+
+export function launcherPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(dataHome(env), 'autostart-launcher.vbs');
+}
+
+export function launcherScript(command: string): string {
+  const run = `"${command}" serve`.replaceAll('"', '""');
+  return [
+    'Option Explicit',
+    'Dim shell',
+    'Set shell = CreateObject("WScript.Shell")',
+    `shell.Run "${run}", 0, False`,
+    '',
+  ].join('\r\n');
+}
+
+function writeLauncher(env: NodeJS.ProcessEnv, command: string): void {
+  const target = launcherPath(env);
+  mkdirSync(path.dirname(target), { recursive: true });
+  const temporary = `${target}.${process.pid}.tmp`;
+  writeFileSync(temporary, launcherScript(command), { encoding: 'utf8' });
+  renameSync(temporary, target);
 }
 
 function queryWithPowerShell(): string {
@@ -32,6 +93,7 @@ function queryWithPowerShell(): string {
     "'Scheduled Task State: ' + $(if ($task.Settings.Enabled) { 'Enabled' } else { 'Disabled' })",
     "'Run As User: ' + $task.Principal.UserId",
     "'Schedule Type: ' + $(if ($trigger) { 'At logon time' } else { 'Unknown' })",
+    "'Hidden: ' + [string]$task.Settings.Hidden",
     "'Last Run Result: ' + $info.LastTaskResult",
   ].join('; ');
   try {
@@ -84,14 +146,19 @@ function currentUserMatches(value: string | undefined, env: NodeJS.ProcessEnv): 
 
 function matchesExpectedTask(status: AutostartStatus, env: NodeJS.ProcessEnv): boolean {
   if (!status.raw) return false;
-  const expected = normalizeTaskCommand(taskRunValue(status.command));
   const actual = normalizeTaskCommand(field(status.raw, ['Task To Run', '任务要运行的程序']));
   const state = field(status.raw, ['Scheduled Task State', '计划任务状态'])?.toLowerCase();
   const schedule = field(status.raw, ['Schedule Type', '计划类型'])?.toLowerCase();
   const runAs = field(status.raw, ['Run As User', '运行用户']);
+  const hidden = field(status.raw, ['Hidden', '隐藏'])?.toLowerCase();
   const enabled = state === undefined || /enabled|启用/.test(state);
   const onLogon = schedule === undefined || /at logon|logon|登录/.test(schedule);
-  return actual === expected && enabled && onLogon && currentUserMatches(runAs, env);
+  const hiddenTask = hidden === undefined || /true|yes|是/.test(hidden);
+  const launcher = normalizeTaskCommand(launcherPath(env)) ?? '';
+  const actionIsHiddenLauncher = actual?.includes('wscript.exe') === true
+    && actual.includes('//b')
+    && actual.includes(launcher);
+  return actionIsHiddenLauncher && enabled && onLogon && hiddenTask && currentUserMatches(runAs, env);
 }
 
 export function enableAutostart(
@@ -100,8 +167,13 @@ export function enableAutostart(
 ): AutostartStatus {
   assertWindows();
   const command = commandPath(env);
+  const createArgs = ['/Create', '/TN', AUTOSTART_TASK_NAME, '/SC', 'ONLOGON', '/TR', taskRunValue(command), '/RL', 'LIMITED', '/F'];
+  if (run === defaultRunner) {
+    writeLauncher(env, command);
+    createArgs.push('/LAUNCHER', launcherPath(env));
+  }
   try {
-    run(['/Create', '/TN', AUTOSTART_TASK_NAME, '/SC', 'ONLOGON', '/TR', taskRunValue(command), '/RL', 'LIMITED', '/F']);
+    run(createArgs);
   } catch (error) {
     // Some Windows policies deny schtasks /Create even though the current user
     // can query and run an existing task. Treat that case as idempotent only

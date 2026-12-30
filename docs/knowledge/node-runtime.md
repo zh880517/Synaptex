@@ -14,7 +14,7 @@
 
 ## 登录后自启动
 
-`synaptex autostart enable` 注册当前用户的登录任务，动作指向用户前缀的 `synaptex serve`，权限级别为 `Limited`。`status` 可核对任务状态、命令路径和最近结果，`disable` 只删除任务。
+`synaptex autostart enable` 注册当前用户的隐藏登录任务，任务通过用户数据目录中的 VBS 启动器以零窗口方式调用用户前缀的 `synaptex serve`，权限级别为 `Limited`，并设置有限次数的异常重启。`status` 可核对任务状态、命令路径和最近结果，`disable` 只删除任务。
 
 ## npm 升级和服务停止
 
