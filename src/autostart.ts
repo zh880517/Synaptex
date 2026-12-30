@@ -43,7 +43,7 @@ function createHiddenTask(args: readonly string[]): string {
     `$user = "$env:USERDOMAIN\\$env:USERNAME"`,
     '$action = New-ScheduledTaskAction -Execute $exe -Argument $argument',
     '$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user',
-    '$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType InteractiveToken -RunLevel Limited',
+    '$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited',
     '$settings = New-ScheduledTaskSettingsSet -Hidden -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)',
     'Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null',
   ].join('; ');
