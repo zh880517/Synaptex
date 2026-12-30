@@ -67,6 +67,9 @@ function closeDocument() {
 }
 
 function resetSearch() {
+  // 工作区概览也会在同步完成后清空搜索状态，但设置页没有搜索区块。
+  // 该页面应把此调用视为空操作，避免访问不存在的搜索节点。
+  if (!byId('service-search-form')) return;
   pending?.abort();
   returnTo = undefined;
   closeDocument();

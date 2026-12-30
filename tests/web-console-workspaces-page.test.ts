@@ -169,6 +169,24 @@ describe('T2 概览工作区映射（静态锁）', () => {
     assert.deepEqual(JSON.parse(JSON.stringify(run({ sources: [{ id: 'mlbb' }, { id: 'global' }] }))), { path: '', group: 'mlbb' });
     assert.deepEqual(JSON.parse(JSON.stringify(run(null))), { path: '', group: '' });
   });
+
+  it('搜索区块不存在时 resetSearch 是安全空操作', () => {
+    const js = readWeb('search.js');
+    const source = extractFunctionSource(js, 'resetSearch');
+    let clearCalls = 0;
+    let abortCalls = 0;
+    const fn = vm.runInNewContext(
+      `(function () {\n${source}\nreturn resetSearch;\n})()`,
+      {
+        byId: () => null,
+        clear: () => { clearCalls += 1; },
+        pending: { abort: () => { abortCalls += 1; } },
+      },
+    ) as () => void;
+    assert.doesNotThrow(() => fn());
+    assert.equal(abortCalls, 0);
+    assert.equal(clearCalls, 0);
+  });
 });
 
 // ---------------------------------------------------------------------------
