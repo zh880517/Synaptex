@@ -48,9 +48,10 @@ test('现有 HTTP 接入保持有效，仅显式切换时迁移，保留 TOML �
   assert.deepEqual(JSON.parse(readFileSync(peer, 'utf8')).mcpServers.synaptex, stdio);
 });
 
-test('旧 EXE MCP 配置不再识别为新包接入', t => {
+test('Windows 旧版 Synaptex.exe MCP 配置可识别并迁移到当前 stdio 命令',
+  { skip: process.platform !== 'win32' }, t => {
     const root = workspace(t);
-    const command = 'C:\\legacy\\legacy-host.exe';
+    const command = 'C:\\Program Files\\Synaptex\\Synaptex.exe';
     mkdirSync(path.join(root, '.codex'));
     mkdirSync(path.join(root, '.claude'));
     mkdirSync(path.join(root, '.agents'));
@@ -61,8 +62,46 @@ test('旧 EXE MCP 配置不再识别为新包接入', t => {
     writeFileSync(path.join(root, '.agents/mcp.json'), JSON.stringify({ mcpServers: { synaptex: JSON.parse(entry) } }));
 
     const agents = projectAgents(root, connection);
-    assert.ok(agents.every(item => !item.connected && item.error !== undefined));
+    assert.deepEqual(agents.map(item => item.transport), ['legacy-stdio', 'legacy-stdio', 'legacy-stdio']);
+    assert.ok(agents.every(item => item.connected && item.error === undefined));
+    for (const agent of agents) {
+      connectProjectAgent(root, connection, agent.id, true);
+      const current = projectAgents(root, connection).find(item => item.id === agent.id)!;
+      assert.equal(current.transport, 'stdio');
+      assert.equal(current.connected, true);
+    }
+    const codexConfig = parseToml(readFileSync(path.join(root, '.codex/config.toml'), 'utf8')) as {
+      mcp_servers: Record<string, unknown>;
+    };
+    assert.deepEqual(structuredClone(codexConfig.mcp_servers.synaptex), stdio);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(root, '.mcp.json'), 'utf8')).mcpServers.synaptex, stdio);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(root, '.agents/mcp.json'), 'utf8')).mcpServers.synaptex, stdio);
   });
+
+test('任意旧 EXE MCP 配置仍拒绝自动迁移', t => {
+    const root = workspace(t);
+    const command = 'C:\\legacy\\legacy-host.exe';
+    mkdirSync(path.join(root, '.agents'));
+    const file = path.join(root, '.agents/mcp.json');
+    const text = JSON.stringify({ mcpServers: { synaptex: { type: 'stdio', command, args: ['mcp'] } } });
+    writeFileSync(file, text);
+    const status = projectAgents(root, connection).find(item => item.id === 'agents')!;
+    assert.equal(status.connected, false);
+    assert.match(status.error!, /已有同名/);
+    assert.throws(() => connectProjectAgent(root, connection, 'agents'), /已有同名/);
+    assert.equal(readFileSync(file, 'utf8'), text);
+  });
+
+test('JSON stdio 类型标记仍视为当前命令的有效接入', t => {
+  const root = workspace(t);
+  mkdirSync(path.join(root, '.agents'));
+  const file = path.join(root, '.agents/mcp.json');
+  writeFileSync(file, JSON.stringify({ mcpServers: { synaptex: { type: 'stdio', ...stdio } } }));
+  const status = projectAgents(root, connection).find(item => item.id === 'agents')!;
+  assert.equal(status.connected, true);
+  assert.equal(status.transport, 'stdio');
+  assert.equal(status.error, undefined);
+});
 
 test('迁移拒绝覆盖含额外字段的 HTTP 配置和其他 stdio 命令', t => {
   const root = workspace(t);

@@ -212,8 +212,9 @@ function renderOverview(result) {
   for (const agent of agents) {
     const row = el('div', 'project-row');
     const text = el('div');
+    const transportLabel = agent.transport === 'legacy-stdio' ? '旧版 EXE' : agent.transport;
     text.append(el('strong', null, agent.label), el('p', 'syn-hint',
-      agent.path + (agent.transport ? ' · ' + agent.transport : '')));
+      agent.path + (transportLabel ? ' · ' + transportLabel : '')));
     if (agent.error) text.append(el('p', 'project-error', agent.error));
     row.append(text, el('span', 'project-badge' + (agent.connected ? ' is-ok' : ''),
       agent.error ? '需检查' : agent.connected ? '已配置' : '未接入'));
@@ -222,7 +223,8 @@ function renderOverview(result) {
     snippet.setAttribute('aria-label', '查看 ' + agent.label + ' 配置');
     snippet.addEventListener('click', () => showSnippet(agent, current, result.integration.server));
     row.append(snippet);
-    const migrate = agent.transport === 'streamable-http' || agent.transport === 'node-stdio';
+    const migrate = agent.transport === 'streamable-http' || agent.transport === 'legacy-stdio'
+      || agent.transport === 'node-stdio';
     if ((!agent.connected || migrate) && !agent.error) {
       const label = agent.transport === 'node-stdio' ? '切换到 EXE' : migrate ? '切换到 stdio' : '一键接入';
       const button = el('button', 'syn-btn syn-btn-small', label);

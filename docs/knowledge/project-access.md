@@ -37,6 +37,8 @@ args = ["mcp"]
 
 在项目目录执行 MCP 客户端的配置检查，或在服务台的 MCP 接入面板查看状态。正常状态应显示命令 `synaptex`、参数 `mcp` 和已绑定工作区。配置重复键、禁用条目或自定义字段冲突时，先手动修复再重新接入。
 
+Windows 旧版 `Synaptex.exe mcp` 条目会被服务台标记为「旧版 EXE」，检测阶段不会改写文件。点击「切换到 stdio」后才会将该条目安全迁移到当前的 `synaptex mcp` 命令。其他启动命令、地址、工作目录或禁用状态不匹配的同名条目仍需手动核对。
+
 ## MCP 工具契约
 
 `synaptex_answer` 接受 `query`、可选 `topK` 和 `source`。同一根目录的 `workspace` 字段仅用于兼容旧请求，其他路径会被拒绝。`synaptex_project_configure` 可读取或变更当前工作区 `.synaptex/config.json`，写入操作需要先计划再确认。

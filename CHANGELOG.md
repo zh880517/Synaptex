@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+* 修复服务台对旧版 Windows `Synaptex.exe mcp` 项目配置的识别，支持在 MCP 接入面板一键迁移到当前 `synaptex mcp` 命令，并保留对未知同名配置的安全拦截。
+
 
 
 

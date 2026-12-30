@@ -15,7 +15,7 @@ const targets = [
   { id: 'agents', label: '.agents', path: '.agents/mcp.json' },
 ] as const;
 type Target = typeof targets[number];
-type Transport = 'stdio' | 'streamable-http';
+type Transport = 'stdio' | 'streamable-http' | 'legacy-stdio';
 export type ProjectAgent = Target & { connected: boolean; transport?: Transport; error?: string };
 export function mcpConnection(url: string, dir: string) {
   void dir;
@@ -125,6 +125,19 @@ function parseJson(text: string): unknown {
   return value;
 }
 
+/**
+ * Windows 旧版安装包通过 `Synaptex.exe mcp` 提供 stdio 入口。
+ * 这类条目仍可安全迁移到当前的 `synaptex mcp` 命令，但不能直接当作
+ * 当前配置，否则客户端可能继续启动已经卸载的旧安装包。
+ */
+function isStandaloneWindowsEntry(entry: Record<string, unknown>): boolean {
+  if (process.platform !== 'win32' || entry.url !== undefined || entry.cwd !== undefined
+    || (entry.type !== undefined && entry.type !== 'stdio') || entry.enabled === false || entry.disabled === true
+    || typeof entry.command !== 'string' || !Array.isArray(entry.args) || entry.args.length !== 1
+    || entry.args[0] !== 'mcp') return false;
+  return path.win32.basename(entry.command).toLowerCase() === 'synaptex.exe';
+}
+
 function connected(text: string | undefined, codex: boolean, { url, stdio }: Connection): Transport | undefined {
   if (text === undefined) return;
   const doc = codex ? parseToml(text) : parseJson(text);
@@ -140,9 +153,10 @@ function connected(text: string | undefined, codex: boolean, { url, stdio }: Con
       return 'streamable-http';
     }
     if (entry.url === undefined && entry.command === stdio.command && entry.cwd === undefined
-      && entry.type === undefined
+      && (entry.type === undefined || entry.type === 'stdio')
       && Array.isArray(entry.args) && entry.args.length === stdio.args.length
       && entry.args.every((arg, i) => arg === stdio.args[i])) return 'stdio';
+    if (isStandaloneWindowsEntry(entry)) return 'legacy-stdio';
   }
   throw new ProjectFileError('已有同名 synaptex 配置，启动命令、地址或启用状态不符，请手动核对。');
 }
@@ -199,7 +213,8 @@ function inspect(root: string, connection: Connection, target: Target, connect: 
     const transport = connected(original, codex, connection);
     if (transport && (!migrate || transport === 'stdio')) return { ...target, connected: true, transport };
     if (migrate && !transport) throw new ProjectFileError('未找到原配置，请刷新状态。');
-    const next = migrate ? migrateConnection(original!, codex, connection, false) : append(original, codex, connection);
+    const next = migrate ? migrateConnection(original!, codex, connection, transport === 'legacy-stdio')
+      : append(original, codex, connection);
     if (Buffer.byteLength(next) > maxBytes || connected(next, codex, connection) !== 'stdio') {
       throw new ProjectFileError('无法安全合并配置，请手动检查。');
     }
