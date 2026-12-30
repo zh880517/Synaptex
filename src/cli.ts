@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { DEFAULT_EMBEDDING, dataDir, defaultConfig, ensureDataDir, loadConfig, resolveSources } from './config.js';
 import { runMcpStdio } from './mcp.js';
 import { checkDsh } from './dsh/boot.js';
@@ -18,6 +20,8 @@ import { IndexStore } from './index/store.js';
 import { closeMemoryTools, createMemoryTools } from './sources/index.js';
 import { WorkspaceAnswerService } from './answer/workspace.js';
 import { createWorkspaceRuntime } from './workspace/runtime.js';
+import { Projects, projectForDirectory } from './integration/agents.js';
+import { WorkspaceConfigStore } from './workspace/config-store.js';
 import { commandPath, disableAutostart, enableAutostart, statusAutostart } from './autostart.js';
 import type {
   AnswerMode,
@@ -379,9 +383,22 @@ async function commandMcp(): Promise<number> {
       topKDefault: config.answer?.candidateTopK ?? 15,
       log: (line) => console.error(line),
     });
+  const workspaceConfigPath = path.join(dataDir(), 'workspace-config.json');
+  const workspaceConfig = existsSync(workspaceConfigPath)
+    ? new WorkspaceConfigStore(workspaceConfigPath, {
+        legacyProjectsFile: path.join(dataDir(), 'projects.json'),
+        legacyMappingsFile: path.join(dataDir(), 'workspaces.json'),
+        legacyGrantsDir: path.join(dataDir(), 'workspace-grants'),
+      })
+    : undefined;
+  const boundWorkspace = projectForDirectory(
+    new Projects(dataDir(), undefined, undefined, workspaceConfig).list(),
+    process.cwd(),
+  )?.path;
   let server: Awaited<ReturnType<typeof runMcpStdio>> | undefined;
   try {
     server = await runMcpStdio({
+      boundWorkspace,
       gateway,
       sections: store,
       answer,

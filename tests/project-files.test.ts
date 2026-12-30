@@ -18,6 +18,12 @@ function workspace(t: TestContext): string {
   return dir;
 }
 
+test('项目 MCP 连接固定使用用户 PATH 中的 synaptex 命令', () => {
+  assert.deepEqual(mcpConnection(url, path.resolve('任意目录')).stdio, {
+    command: 'synaptex', args: ['mcp'],
+  });
+});
+
 test('现有 HTTP 接入保持有效，仅显式切换时迁移，保留 TOML 注释、JSON 整数和双硬链接', t => {
   const root = workspace(t);
   for (const name of ['.codex', '.claude', '.agents/claude']) mkdirSync(path.join(root, name), { recursive: true });
@@ -39,13 +45,12 @@ test('现有 HTTP 接入保持有效，仅显式切换时迁移，保留 TOML �
   assert.match(readFileSync(codex, 'utf8'), /^# 保留\r\n.*\r\ncommand = .*\r\nargs = .*\r\n\r\n\[mcp_servers.other\]/);
   assert.equal(lstatSync(peer).ino, lstatSync(json).ino);
   assert.match(readFileSync(peer, 'utf8'), /9223372036854775807/);
-  assert.deepEqual(JSON.parse(readFileSync(peer, 'utf8')).mcpServers.synaptex, { type: 'stdio', ...stdio });
+  assert.deepEqual(JSON.parse(readFileSync(peer, 'utf8')).mcpServers.synaptex, stdio);
 });
 
-test('Windows 独立版 Synaptex.exe mcp 配置在后台未注入宿主环境时仍识别为已接入',
-  { skip: process.platform !== 'win32' }, t => {
+test('旧 EXE MCP 配置不再识别为新包接入', t => {
     const root = workspace(t);
-    const command = 'C:\\Program Files\\Synaptex\\Synaptex.exe';
+    const command = 'C:\\legacy\\legacy-host.exe';
     mkdirSync(path.join(root, '.codex'));
     mkdirSync(path.join(root, '.claude'));
     mkdirSync(path.join(root, '.agents'));
@@ -56,8 +61,7 @@ test('Windows 独立版 Synaptex.exe mcp 配置在后台未注入宿主环境时
     writeFileSync(path.join(root, '.agents/mcp.json'), JSON.stringify({ mcpServers: { synaptex: JSON.parse(entry) } }));
 
     const agents = projectAgents(root, connection);
-    assert.deepEqual(agents.map(item => item.transport), ['stdio', 'stdio', 'stdio']);
-    assert.ok(agents.every(item => item.connected && item.error === undefined));
+    assert.ok(agents.every(item => !item.connected && item.error !== undefined));
   });
 
 test('迁移拒绝覆盖含额外字段的 HTTP 配置和其他 stdio 命令', t => {
@@ -90,7 +94,7 @@ test('检测项目 MCP 不创建配置。逐个接入只修改所选项目，重
     if (entry.id === 'codex') {
       assert.deepEqual(structuredClone(parseToml(text).mcp_servers), { synaptex: stdio });
     } else {
-      assert.deepEqual(JSON.parse(text), { mcpServers: { synaptex: { type: 'stdio', ...stdio } } });
+      assert.deepEqual(JSON.parse(text), { mcpServers: { synaptex: stdio } });
     }
     connectProjectAgent(a, connection, entry.id);
     assert.equal(readFileSync(file, 'utf8'), text);
@@ -123,7 +127,7 @@ test('Claude 与 .agents 合并 JSON 不损失已有整数精度、不回传其�
     const result = readFileSync(file, 'utf8');
     assert.ok(result.includes(other));
     assert.equal(JSON.parse(result).field, 1);
-    assert.deepEqual(JSON.parse(result).mcpServers.synaptex, { type: 'stdio', ...stdio });
+    assert.deepEqual(JSON.parse(result).mcpServers.synaptex, stdio);
     assert.doesNotMatch(JSON.stringify(projectAgents(root, connection)), /example-private-value/);
   }
 });
@@ -191,7 +195,7 @@ test('Claude 的项目内双硬链接保留同一文件、原有配置和重复�
   assert.equal(readFileSync(peer, 'utf8'), original);
   connectProjectAgent(root, connection, 'claude');
   const saved = readFileSync(peer, 'utf8');
-  assert.deepEqual(JSON.parse(saved).mcpServers.synaptex, { type: 'stdio', ...stdio });
+  assert.deepEqual(JSON.parse(saved).mcpServers.synaptex, stdio);
   assert.ok(saved.includes('保留我') && saved.includes('9223372036854775807'));
   assert.ok(view().connected);
   connectProjectAgent(root, connection, 'claude');

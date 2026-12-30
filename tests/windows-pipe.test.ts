@@ -10,12 +10,10 @@ import { attachWindowsPipe } from '../src/server/windows-pipe.js';
 import type { HttpConsoleDeps } from '../src/server/index.js';
 import { cleanupTempDir, makeTempDir } from './helpers/tmp.js';
 
-const exe = 'C:\\Program Files\\Synaptex\\Synaptex.exe';
-const connection = { url: 'http://127.0.0.1:4318/mcp/abc', stdio: { command: exe, args: ['mcp'] } };
-const old = { command: 'C:\\Program Files\\nodejs\\node.exe',
-  args: ['C:\\Program Files\\Synaptex\\dist\\src\\server\\mcp-stdio.js', 'http://127.0.0.1:4318'] };
+const connection = { url: 'http://127.0.0.1:4318/mcp/abc', stdio: { command: 'synaptex', args: ['mcp'] } };
+const old = { command: 'C:\\legacy\\node.exe', args: ['C:\\legacy\\mcp-proxy.js', 'http://127.0.0.1:4318'] };
 
-test('Windows EXE 迁移旧 Node 配置，保留其他 MCP 和自定义字段冲突', t => {
+test('旧 Node 配置不再识别，复杂条目保持不变并要求手动重写', t => {
   const root = makeTempDir('windows-config-');
   t.after(() => cleanupTempDir(root));
   for (const sub of ['.codex', '.agents']) mkdirSync(path.join(root, sub));
@@ -26,16 +24,14 @@ test('Windows EXE 迁移旧 Node 配置，保留其他 MCP 和自定义字段冲
     + '\r\nargs = ' + JSON.stringify(old.args) + '\r\n');
   const original = JSON.stringify({ mcpServers: { other: { command: 'other' }, synaptex: { type: 'stdio', ...old } } });
   writeFileSync(json, original);
-  assert.deepEqual(projectAgents(root, connection).map(a => a.transport), ['node-stdio', 'node-stdio']);
-  for (const id of ['agents', 'codex']) connectProjectAgent(root, connection, id, true);
-  assert.deepEqual(projectAgents(root, connection).map(a => a.transport), ['stdio', 'stdio']);
-  assert.ok(readFileSync(toml, 'utf8').startsWith(prior));
-  assert.ok(!readFileSync(toml, 'utf8').includes('4318'));
-  assert.deepEqual(JSON.parse(readFileSync(json, 'utf8')).mcpServers,
-    { other: { command: 'other' }, synaptex: { type: 'stdio', ...connection.stdio } });
+  assert.ok(projectAgents(root, connection).every(a => !a.connected && a.error !== undefined));
+  for (const id of ['agents', 'codex']) assert.throws(() => connectProjectAgent(root, connection, id, true));
+  assert.equal(readFileSync(toml, 'utf8'), prior + '[mcp_servers.synaptex]\r\ncommand = ' + JSON.stringify(old.command)
+    + '\r\nargs = ' + JSON.stringify(old.args) + '\r\n');
+  assert.equal(readFileSync(json, 'utf8'), original);
   const custom = original.replace('"type"', '"env":{},"type"');
   writeFileSync(json, custom);
-  assert.throws(() => connectProjectAgent(root, connection, 'agents', true), /自定义/);
+  assert.throws(() => connectProjectAgent(root, connection, 'agents', true), /自定义|手动核对/);
   assert.equal(readFileSync(json, 'utf8'), custom);
 });
 

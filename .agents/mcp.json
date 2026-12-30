@@ -1,5 +1,8 @@
 {
   "mcpServers": {
-    "synaptex": {"type":"stdio","command":"C:\\Program Files\\Synaptex\\Synaptex.exe","args":["mcp"]}
+    "synaptex": {
+      "command": "synaptex",
+      "args": ["mcp"]
+    }
   }
 }

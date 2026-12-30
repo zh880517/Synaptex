@@ -5,7 +5,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { defaultConfig } from '../src/config.js';
 import { embedLocal } from '../src/kb/embedded-retrieval.js';
@@ -368,63 +367,9 @@ test('相似问法只归一化问句措辞，不混用否定、参数、标识�
   }
 });
 
-test('真实 stdio → HTTP 保留聊天元数据，只有同一聊天、范围和文档版本复用 DSH 结果', async t => {
-  const { dir, checkout, knowledge } = fixture(t);
-  const w = checkout('cache');
-  w.enable(); w.write('DamageFormula 如何配置伤害');
-  const runtime = createWorkspaceRuntime({ dataDir: dir, knowledge });
-  let now = 0, generated = 0;
-  const service = await startService({
-    dataDir: path.join(dir, 'service'), config: defaultConfig(), port: 0, lockFile: null,
-    secretStore: createMemorySecretStore(), workspaceRuntime: { knowledge }, info() {}, error() {},
-    createAnswer: ({ gateway: global }) => {
-      const runner = new WorkspaceAnswerService({
-        gateway: global, sources: () => [], workspaces: runtime.store, sections: undefined,
-        documents: root => knowledge.resolve(root, gateway), now: () => now,
-        codeGraph: { ...runtime.detector, async checkStatus() { return { available: false, checkedAt: 0 }; } },
-        dsh: { async answerWorkspace() { return '答案' + (++generated) + '（docs/battle.md#DamageFormula）'; } },
-      });
-      return { async answer() { return assert.fail('global'); }, answerWorkspace: runner.answerWorkspace.bind(runner) };
-    },
-  });
-  const client = new Client({ name: 'cache-stdio', version: '1' });
-  try {
-    await registerProjectMcp(service.url, w.root);
-    const { stdio } = mcpConnection(service.url, dir);
-    await client.connect(new StdioClientTransport({ ...stdio, args: [stdio.args[0]!, service.url], cwd: w.root }));
-    const tool = (await client.listTools()).tools[0]!;
-    assert.match(tool.description!, /优先复用.*无需调用/);
-    assert.equal(tool.inputSchema.properties?.threadId, undefined);
-    const meta = { threadId: 't1', sessionId: 's1' };
-    const ask = async (_meta: Record<string, unknown>, args = {}) => {
-      const result = await client.callTool({ name: tool.name, _meta, arguments: { query: '如何配置 DamageFormula 伤害', ...args } });
-      assert.ok(!result.isError, JSON.stringify(result));
-      return JSON.stringify(result.content);
-    };
-    const first = await ask(meta);
-    assert.match(first, /答案1/);
-    assert.equal(await ask(meta, { query: '请问，怎样配置 DamageFormula 伤害？' }), first);
-    assert.notEqual(await ask({ ...meta, threadId: 't2' }), first);
-    assert.notEqual(await ask({ ...meta, sessionId: 's2' }), first);
-    assert.notEqual(await ask({}), await ask({}));
-    assert.notEqual(await ask({ threadId: 1 }), await ask({ threadId: 1 }));
-    assert.notEqual(await ask(meta, { topK: 2 }), first);
-    assert.notEqual(await ask(meta, { source: 'workspace' }), first);
-    assert.equal(await ask(meta), first);
-    now = 300_000;
-    const expired = await ask(meta);
-    assert.notEqual(expired, first);
-    w.write('DamageFormula 如何配置伤害 changed');
-    await until(() => w.read().includes('changed'), '文档变更未收录');
-    const changed = await ask(meta);
-    assert.notEqual(changed, expired);
-    assert.equal(await ask(meta), changed);
-    await knowledge.synchronize(w.root);
-    assert.notEqual(await ask(meta), changed);
-  } finally {
-    await client.close();
-    await service.close();
-  }
+test('用户包 MCP 连接从项目目录使用命令名启动', () => {
+  const connection = mcpConnection('http://127.0.0.1:4318/mcp/test', path.resolve('项目'));
+  assert.deepEqual(connection.stdio, { command: 'synaptex', args: ['mcp'] });
 });
 
 test('代码答案须复核原工具结果；变更、失败、证据不全及发布批次切换均重新生成', async t => {

@@ -125,7 +125,7 @@ test('项目配置仅写选中的客户端，检测使用当前实际端口与�
   const { id } = await post('add', { path: root });
   const { integration, graph } = await post('status', { id });
   assert.equal(graph.enabled, false);
-  assert.equal(integration.server.url, url + '/mcp/' + id);
+  assert.equal(integration.server.url, '');
   assert.deepEqual(integration.server.tools, ['synaptex_answer', 'synaptex_project_configure']);
   assert.equal(integration.server.transport, 'stdio');
   assert.ok(integration.manual.prompt.includes(JSON.stringify(integration.server.stdio)));
@@ -135,8 +135,9 @@ test('项目配置仅写选中的客户端，检测使用当前实际端口与�
     const result = await post('connect', { id, agent: agent.id });
     assert.equal(result.integration.agents.find((a: any) => a.id === agent.id).connected, true);
     const text = readFileSync(path.join(root, agent.path), 'utf8');
-    assert.match(text, /mcp-stdio\.js/);
-    assert.ok(!text.includes(integration.server.url));
+    assert.match(text, /(?:"command"\s*:\s*"synaptex"|command\s*=\s*"synaptex")/);
+    assert.match(text, /(?:"args"\s*:\s*\[\s*"mcp"\s*\]|args\s*=\s*\["mcp"\])/);
+    assert.ok(!text.includes(url + '/mcp/' + id));
   }
 });
 

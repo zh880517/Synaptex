@@ -14,68 +14,33 @@ import { createProjectMcpServer } from '../mcp.js';
 import { configureProject, type ProjectConfigureRequest } from '../workspace/project-configure.js';
 import { packageVersion } from '../package-version.js';
 import { localService } from '../service/instance-lock.js';
-import { isLoopbackHost } from '../service/endpoint.js';
 import { WorkspaceConfigStore } from '../workspace/config-store.js';
 
-const target = process.argv[2] ?? dataDir();
-const managed = target.startsWith('http://') ? new URL(target) : undefined;
-if (managed ? !isLoopbackHost(managed.hostname) || managed.origin !== target : !path.isAbsolute(target)) {
-  throw new Error('请使用本机服务地址或绝对数据目录。');
-}
-const workspaceConfig = managed || !existsSync(path.join(target, 'workspace-config.json')) ? undefined
+const target = dataDir();
+const workspaceConfig = !existsSync(path.join(target, 'workspace-config.json')) ? undefined
   : new WorkspaceConfigStore(path.join(target, 'workspace-config.json'), {
       legacyProjectsFile: path.join(target, 'projects.json'),
       legacyMappingsFile: path.join(target, 'workspaces.json'),
       legacyGrantsDir: path.join(target, 'workspace-grants'),
     });
-const projects = managed ? undefined : new Projects(target, undefined, undefined, workspaceConfig);
+const projects = new Projects(target, undefined, undefined, workspaceConfig);
 const cwd = process.cwd();
 const lifetime = new AbortController();
 
-// Windows 服务以独立身份运行，不能在 Agent 账户下另起一个使用其私有目录的进程。
-async function managedProjects(origin: string) {
-  const deadline = Date.now() + 30_000;
-  let requested = false;
-  let failed = false;
-  for (;;) {
-    let response;
-    try {
-      response = await fetch(origin + '/api/projects', {
-        redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(3000)]),
-      });
-    } catch (err) {
-      if (lifetime.signal.aborted || process.platform !== 'win32' || failed || Date.now() > deadline
-        || (err as { cause?: NodeJS.ErrnoException }).cause?.code !== 'ECONNREFUSED') throw err;
-      if (!requested) {
-        const sc = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'sc.exe');
-        const child = spawn(sc, ['start', 'Synaptex'], { windowsHide: true, stdio: 'ignore' });
-        child.once('error', () => { failed = true; });
-        child.once('exit', code => { failed = code !== 0 && code !== 1056; });
-        requested = true;
-      }
-      await delay(200, undefined, { signal: lifetime.signal });
-      continue;
-    }
-    if (!response.ok) throw new Error('读取登记列表失败。');
-    return (await response.json() as { projects: unknown }).projects;
-  }
-}
-
 async function resolveProject() {
   try {
-    const list = projects ? projects.list() : await managedProjects(target);
+    const list = projects.list();
     const project = projectForDirectory(list, cwd);
     if (project && 'redirectedFrom' in project) {
       process.stderr.write(`[synaptex] 工作区目录已重定向，请改用新路径：${project.path}\n`);
     }
     return project;
   } catch {
-    throw new Error('无法读取工作区登记，请检查 Synaptex 服务是否运行、启动权限及项目目录。');
+    throw new Error('无法读取工作区登记，请检查用户 Node 服务和项目目录。');
   }
 }
 
 async function serviceUrl(): Promise<string> {
-  if (managed) return managed.origin;
   const deadline = Date.now() + 30_000;
   let launched = false;
   let failed = false;
@@ -109,19 +74,7 @@ async function projectManagement(input: ProjectConfigureRequest): Promise<unknow
     throw new Error('工作区登记已变化，请从项目目录重新启动客户端。');
   }
   const operation = input.operation ?? input.action ?? 'state';
-  if (managed && operation.startsWith('redirect')) {
-    const response = await fetch(target + '/api/projects/' + operation, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-synaptex-request': '1', origin: target },
-      body: JSON.stringify({ ...input, id: current.id }),
-      signal: lifetime.signal,
-    });
-    const body = await response.text();
-    if (!response.ok) throw new Error(body.slice(0, 300) || '项目管理操作失败');
-    return body ? JSON.parse(body) as Record<string, unknown> : {};
-  }
   if (operation.startsWith('redirect')) {
-    if (!projects) throw new Error('项目登记不可用');
     return await projects.action(operation, { ...input, id: current.id }, 'http://127.0.0.1');
   }
   return configureProject(current.path, input, {

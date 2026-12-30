@@ -3,7 +3,6 @@ import {
   realpathSync, statSync, writeSync, type BigIntStats,
 } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { applyEdits, modify, visit } from 'jsonc-parser';
 import { parse as parseToml } from 'smol-toml';
@@ -16,16 +15,11 @@ const targets = [
   { id: 'agents', label: '.agents', path: '.agents/mcp.json' },
 ] as const;
 type Target = typeof targets[number];
-type Transport = 'stdio' | 'streamable-http' | 'node-stdio';
+type Transport = 'stdio' | 'streamable-http';
 export type ProjectAgent = Target & { connected: boolean; transport?: Transport; error?: string };
 export function mcpConnection(url: string, dir: string) {
-  const exe = process.platform === 'win32' && process.env.SYNAPTEX_WINDOWS_EXE;
-  if (exe) return { url, stdio: { command: exe, args: ['mcp'] } };
-  // 直接启动随包发布的入口，不要求全局安装命令，也不依赖 Agent 的 PATH 或启动目录。
-  const entry = fileURLToPath(new URL('../server/mcp-stdio.js', import.meta.url));
-  const managed = process.platform === 'win32'
-    && lstatSync(new URL('../../../SynaptexService.exe', import.meta.url), { throwIfNoEntry: false })?.isFile();
-  return { url, stdio: { command: process.execPath, args: [entry, managed ? new URL(url).origin : path.resolve(dir)] } };
+  void dir;
+  return { url, stdio: { command: 'synaptex', args: ['mcp'] } };
 }
 type Connection = ReturnType<typeof mcpConnection>;
 const maxBytes = 1024 * 1024;
@@ -131,19 +125,6 @@ function parseJson(text: string): unknown {
   return value;
 }
 
-/**
- * Windows 独立版由 `Synaptex.exe mcp` 提供 stdio 入口。后台在旧宿主或
- * 开发模式下可能没有 `SYNAPTEX_WINDOWS_EXE`，但项目配置仍是有效的独立版条目。
- * 这里只按固定启动参数识别，不接受 URL、cwd 或额外的启停字段。
- */
-function isStandaloneWindowsEntry(entry: Record<string, unknown>): boolean {
-  if (process.platform !== 'win32' || entry.url !== undefined || entry.cwd !== undefined
-    || (entry.type !== undefined && entry.type !== 'stdio') || entry.enabled === false || entry.disabled === true
-    || typeof entry.command !== 'string' || !Array.isArray(entry.args) || entry.args.length !== 1
-    || entry.args[0] !== 'mcp') return false;
-  return path.win32.basename(entry.command).toLowerCase() === 'synaptex.exe';
-}
-
 function connected(text: string | undefined, codex: boolean, { url, stdio }: Connection): Transport | undefined {
   if (text === undefined) return;
   const doc = codex ? parseToml(text) : parseJson(text);
@@ -159,17 +140,9 @@ function connected(text: string | undefined, codex: boolean, { url, stdio }: Con
       return 'streamable-http';
     }
     if (entry.url === undefined && entry.command === stdio.command && entry.cwd === undefined
-      && (entry.type === undefined || entry.type === 'stdio')
+      && entry.type === undefined
       && Array.isArray(entry.args) && entry.args.length === stdio.args.length
       && entry.args.every((arg, i) => arg === stdio.args[i])) return 'stdio';
-    if (isStandaloneWindowsEntry(entry)) return 'stdio';
-    if (stdio.args.length === 1 && stdio.args[0] === 'mcp' && typeof entry.command === 'string'
-      && path.win32.basename(entry.command).toLowerCase() === 'node.exe'
-      && (entry.type === undefined || entry.type === 'stdio')
-      && isDeepStrictEqual(entry.args, [
-        path.win32.join(path.win32.dirname(stdio.command), 'dist', 'src', 'server', 'mcp-stdio.js'),
-        new URL(url).origin,
-      ])) return 'node-stdio';
   }
   throw new ProjectFileError('已有同名 synaptex 配置，启动命令、地址或启用状态不符，请手动核对。');
 }
@@ -181,7 +154,7 @@ function append(text: string | undefined, codex: boolean, { stdio }: Connection)
     return prefix + '[mcp_servers.synaptex]' + eol + 'command = ' + JSON.stringify(stdio.command)
       + eol + 'args = ' + JSON.stringify(stdio.args) + eol;
   }
-  const synaptex = { type: 'stdio', ...stdio };
+  const synaptex = { ...stdio };
   if (text === undefined) return serializeConfig({ mcpServers: { synaptex } });
   // 只插入新字段，保留其它服务器的精度、空白和转义。
   return applyEdits(text, modify(text, ['mcpServers', 'synaptex'], synaptex, {}));
@@ -194,7 +167,7 @@ function migrateConnection(text: string, codex: boolean, { url, stdio }: Connect
     const entry = JSON.parse(text).mcpServers.synaptex;
     const keys = legacy ? ['type', 'command', 'args'] : ['type', 'url'];
     if (Object.keys(entry).some(key => !keys.includes(key))) throw conflict;
-    return applyEdits(text, modify(text, ['mcpServers', 'synaptex'], { type: 'stdio', ...stdio }, {}));
+    return applyEdits(text, modify(text, ['mcpServers', 'synaptex'], stdio, {}));
   }
   const before = parseToml(text);
   const servers = before.mcp_servers;
@@ -226,7 +199,7 @@ function inspect(root: string, connection: Connection, target: Target, connect: 
     const transport = connected(original, codex, connection);
     if (transport && (!migrate || transport === 'stdio')) return { ...target, connected: true, transport };
     if (migrate && !transport) throw new ProjectFileError('未找到原配置，请刷新状态。');
-    const next = migrate ? migrateConnection(original!, codex, connection, transport === 'node-stdio') : append(original, codex, connection);
+    const next = migrate ? migrateConnection(original!, codex, connection, false) : append(original, codex, connection);
     if (Buffer.byteLength(next) > maxBytes || connected(next, codex, connection) !== 'stdio') {
       throw new ProjectFileError('无法安全合并配置，请手动检查。');
     }
