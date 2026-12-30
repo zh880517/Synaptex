@@ -1,7 +1,7 @@
 /**
  * T7 包面与用户面契约（静态 + 真实进程）。
  *
- * 断言「已落地」的事实而不是形状：`package.json` 无用户 bin/旧 scripts、`files` 白名单未缩水、
+ * 断言「已落地」的事实而不是形状：`package.json` 提供用户 bin、保留内部 scripts、`files` 白名单未缩水、
  * README 用户章节零裸命令、已删命令真实 exit 2、AGENTS 与新入口一致。
  * 第 5 例会 spawn 已删命令：**必须**带 `SYNAPTEX_HOME=makeTempDir()`（若命令意外复活，
  * `init` 会写数据目录 —— 绝不能指到真实用户目录）。
@@ -65,7 +65,7 @@ function readPackage(): PackageJson {
 const FORBIDDEN_README_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: '裸 synaptex 命令',
-    pattern: /\bsynaptex\s+(init|index|check|search|answer|start|mcp|dsh-check)\b/,
+  pattern: /\bsynaptex\s+(init|check|start)\b/,
   },
   { label: 'npm 全局安装', pattern: /\bnpm (i|install) -g\b/ },
   { label: 'npx synaptex', pattern: /\bnpx\s+synaptex\b/ },
@@ -84,9 +84,9 @@ function findForbiddenCliLines(text: string): string[] {
 }
 
 describe('T7 包面与用户面契约', () => {
-  it('package.json：无用户 bin、无 check/start scripts，serve 指向服务入口', () => {
+  it('package.json：提供 synaptex 用户入口、无 check/start scripts，serve 指向服务入口', () => {
     const pkg = readPackage();
-    assert.equal('bin' in pkg, false, '包内不得再有用户 bin');
+    assert.deepEqual(pkg.bin, { synaptex: 'dist/src/cli.js' }, '包内必须提供 synaptex 用户入口');
     assert.equal(pkg.scripts?.check, undefined, '`check` 命令已删除');
     assert.equal(pkg.scripts?.start, undefined, '`start` 命令已删除');
     assert.equal(pkg.scripts?.serve, 'node dist/src/server/main.js', '服务入口唯一');
@@ -119,9 +119,9 @@ describe('T7 包面与用户面契约', () => {
     const badSamples = [
       'synaptex check',
       '  请运行 synaptex start 后再试',
-      '先跑 synaptex index 再检索',
+      '先跑 synaptex init 再检索',
       '`synaptex start`',
-      '`synaptex index`',
+      '`synaptex init`',
       'npm install -g @synaptex/cli',
       'npx synaptex search q',
       './node_modules/.bin/synaptex',
@@ -168,9 +168,9 @@ describe('T7 包面与用户面契约', () => {
         assert.equal(run.status, 2, `${command} 应 exit 2：${run.stderr}`);
         assert.match(run.stderr ?? '', /未知命令/, `${command} 应报未知命令：${run.stderr}`);
         assert.equal((run.stdout ?? '').trim(), '', `${command} 不得输出到 stdout`);
-        // 新 USAGE 必须是内部形态（证明命令真删、不是别名转内部）。
-        assert.match(run.stderr ?? '', /node dist\/src\/cli\.js/);
-        assert.match(run.stderr ?? '', /内部维护/);
+        // 新 USAGE 必须是公开包命令形态（证明命令真删、不是别名转内部）。
+        assert.match(run.stderr ?? '', /用法: synaptex/);
+        assert.match(run.stderr ?? '', /serve/);
       }
       // 真实副作用断言：已删命令必须在写任何数据目录文件之前就 exit 2。
       assert.deepEqual(readdirSync(synaptexHome), [], '已删命令不得写数据目录');

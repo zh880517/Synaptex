@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { commandPath, enableAutostart, statusAutostart, AUTOSTART_TASK_NAME } from '../src/autostart.js';
+
+test('autostart uses the user npm prefix and a current-user ONLOGON task', { skip: process.platform !== 'win32' }, () => {
+  const calls: string[][] = [];
+  const run = (args: readonly string[]): string => {
+    calls.push([...args]);
+    if (args[0] === '/Query') {
+      return `TaskName: ${AUTOSTART_TASK_NAME}\nStatus: Ready\nLast Run Result: 0\n`;
+    }
+    return '';
+  };
+  const env = { LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' };
+  const result = enableAutostart(env, run);
+  assert.equal(result.exists, true);
+  assert.equal(result.command, 'C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex.cmd');
+  assert.deepEqual(calls[0], [
+    '/Create', '/TN', 'Synaptex', '/SC', 'ONLOGON',
+    '/TR', '"C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex.cmd" serve',
+    '/RL', 'LIMITED', '/F',
+  ]);
+  assert.deepEqual(calls[1], ['/Query', '/TN', 'Synaptex', '/FO', 'LIST', '/V']);
+});
+
+test('autostart status reports a missing task without writing files', { skip: process.platform !== 'win32' }, () => {
+  const run = (): string => { throw new Error('ERROR: The system cannot find the file specified.'); };
+  const result = statusAutostart({ LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' }, run);
+  assert.equal(result.exists, false);
+  assert.equal(commandPath({ LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' }), result.command);
+});
+

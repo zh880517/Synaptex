@@ -4,6 +4,16 @@ Synaptex 在本机按章节检索 Markdown 和 OpenViking 知识库。可以在�
 
 ## Windows 安装和启动
 
+用户目录 Node 包安装不需要管理员权限。使用已安装且满足 `package.json#engines` 的 Node，在用户 npm 前缀中安装包，然后通过命令名启动服务。
+
+```powershell
+$prefix = Join-Path $env:LOCALAPPDATA 'Synaptex\npm'
+npm install --global --prefix $prefix @synaptex/cli
+$env:Path = "$prefix;$env:Path"
+synaptex --help
+synaptex serve
+```
+
 Windows x64 独立服务版使用 `Synaptex-Setup.exe`。从可信的发布渠道获取签名安装包，双击并批准管理员权限。安装器会注册开机自动启动的 Synaptex 服务，首次启动解包内置运行时，无需另装 Node。
 
 独立版 MCP 客户端通过 stdio 启动 `Synaptex.exe mcp`，经本机命名管道连接后台。升级后在[服务台](http://127.0.0.1:4318/settings)的「概览 → MCP 接入」将旧 Node 代理切换到 EXE，或将旧 HTTP 配置切换到 stdio。重新打开客户端后生效。

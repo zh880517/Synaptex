@@ -4,6 +4,9 @@
   "private": false,
   "license": "UNLICENSED",
   "description": "Synaptex knowledge retrieval gateway (multi-KB, project/global scope)",
+  "bin": {
+    "synaptex": "dist/src/cli.js"
+  },
   "homepage": "https://github.com/zh880517/Synaptex#readme",
   "repository": {
     "type": "git",

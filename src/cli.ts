@@ -18,6 +18,7 @@ import { IndexStore } from './index/store.js';
 import { closeMemoryTools, createMemoryTools } from './sources/index.js';
 import { WorkspaceAnswerService } from './answer/workspace.js';
 import { createWorkspaceRuntime } from './workspace/runtime.js';
+import { commandPath, disableAutostart, enableAutostart, statusAutostart } from './autostart.js';
 import type {
   AnswerMode,
   AppConfig,
@@ -26,15 +27,19 @@ import type {
   WorkspaceAnswerRunner,
 } from './types.js';
 
-const USAGE = `用法: node dist/src/cli.js <命令> [参数...]
-（内部维护入口，非用户产品面；用户入口见 Web 控制台 / POST /mcp）
+const USAGE = `用法: synaptex <命令> [参数...]
 
 命令:
+  serve              启动当前用户 Node 服务
+  mcp                以 stdio MCP server 运行
+  autostart <enable|disable|status>
+                     管理当前用户登录后启动任务
   index              从已配置的知识源增量构建/刷新本地章节索引
   search <query...>  检索知识库并以 JSON 输出（--project <p>，--scopes project,global，--federation|--no-federation）
   answer <query...>  生成最小关键点答案（--mode fast|deep|auto，--top-k N，--project <p>，--scopes project,global）
-  mcp                以 stdio MCP server 运行（internal compatibility only）
-  dsh-check          启动/释放内嵌 DSH 最小核心并列出关键服务`;
+  dsh-check          启动/释放内嵌 DSH 最小核心并列出关键服务
+
+数据目录按 SYNAPTEX_HOME、Windows %APPDATA%\\Synaptex、其他系统 ~/.synaptex 的顺序解析。`;
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -411,6 +416,40 @@ async function commandMcp(): Promise<number> {
   }
 }
 
+async function commandServe(): Promise<number> {
+  const { runServe } = await import('./server/main.js');
+  return runServe();
+}
+
+function commandAutostart(action: string | undefined): number {
+  try {
+    const result = action === 'enable'
+      ? enableAutostart()
+      : action === 'disable'
+        ? disableAutostart()
+        : action === 'status'
+          ? statusAutostart()
+          : undefined;
+    if (result === undefined) {
+      console.error('用法: synaptex autostart <enable|disable|status>');
+      return 2;
+    }
+    console.log(JSON.stringify({
+      task: result.taskName,
+      exists: result.exists,
+      command: result.command,
+      status: result.status,
+      lastRunResult: result.lastRunResult,
+    }, null, 2));
+    if (action === 'enable') console.error(`已启用当前用户登录任务，命令: ${commandPath()}`);
+    if (action === 'disable') console.error('已禁用当前用户登录任务');
+    return 0;
+  } catch (error) {
+    console.error(`自启动操作失败: ${errorMessage(error)}`);
+    return 1;
+  }
+}
+
 async function commandDshCheck(): Promise<number> {
   const config = loadConfig();
   // I-6：显式用运行时渲染的 profile（与 startService 同一事实源），不再用包内 profile。
@@ -447,6 +486,10 @@ async function commandDshCheck(): Promise<number> {
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   switch (command) {
+    case 'serve':
+      return await commandServe();
+    case 'autostart':
+      return commandAutostart(rest[0]);
     case 'index':
       return await commandIndex();
     case 'mcp':
@@ -457,6 +500,9 @@ async function main(argv: string[]): Promise<number> {
       return await commandAnswer(rest);
     case 'dsh-check':
       return await commandDshCheck();
+    case '--help':
+      console.log(USAGE);
+      return 0;
     case undefined:
       console.error(USAGE);
       return 2;

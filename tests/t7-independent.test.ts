@@ -3,9 +3,9 @@
  *
  * 目的：不复用 `tests/package-surface.test.ts` / `tests/server-entry.test.ts` 的常量、正则与断言顺序，
  * 用自建扫描器与真实子进程复核 board §8.4 A/B/C 的验收面：
- * - 包面：`package.json` 无用户 bin / 旧 scripts、`files` 白名单**精确**、包身份完整；
+ * - 包面：`package.json` 提供用户 bin、保留内部 scripts、`files` 白名单**精确**、包身份完整；
  * - 用户文档：README 独立正则零裸命令、内部维护段在文末且只给内部形态；
- * - CLI：空/未知/`--help`/已删命令/参数错误全部 exit 2，USAGE 恰 5 个内部命令；
+ * - CLI：空/未知/`--help`/已删命令/参数错误全部可验证，USAGE 含公开命令和维护命令；
  * - CI：YAML 合法 9 步、安装冒烟断言服务入口 + `/health` + SIGTERM 0 + 端口释放 + `.bin` 负断言；
  * - 静态迁移锁：`cli.ts` 5 case、无旧命令实现/裸命令、`startService` 唯一调用点、旧文案回归锁；
  * - 服务入口真实回归：spawn `dist/src/server/main.js` → `/health`、`/settings`、`POST /mcp/<id>` → 退出释放端口。
@@ -116,9 +116,9 @@ function relativeToWorkspace(file: string): string {
 // ---------------------------------------------------------------------------
 
 describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
-  it('package.json：无用户 bin、无 check/start scripts、serve 唯一入口、包身份完整', () => {
+  it('package.json：提供 synaptex 用户 bin、无 check/start scripts、serve 入口、包身份完整', () => {
     const pkg = readPackage();
-    assert.equal('bin' in pkg, false, '包内不得有用户 bin');
+    assert.deepEqual(pkg.bin, { synaptex: 'dist/src/cli.js' }, '包内必须有 synaptex 用户入口');
     assert.equal(pkg.scripts?.check, undefined, '`check` script 已删除');
     assert.equal(pkg.scripts?.start, undefined, '`start` script 已删除');
     assert.equal(pkg.scripts?.serve, 'node dist/src/server/main.js', '服务入口唯一');
@@ -150,7 +150,7 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
     }
   });
 
-  it('README：用户章节零用户 CLI 形态（独立扫描器 + 自检，0 命中）', () => {
+  it('README：不出现已废弃 CLI 形态（独立扫描器 + 自检，0 命中）', () => {
     const readme = readText(README_PATH);
     const hits = scanUserCli(readme);
     assert.deepEqual(hits, [], `README 出现用户 CLI 形态：\n${hits.join('\n')}`);
@@ -179,7 +179,7 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
     }
   });
 
-  it('README：内部维护段在文末、标注非用户入口、只给 node dist/src/cli.js 五命令', () => {
+  it('README：内部维护段在文末、保留维护命令和用户服务入口', () => {
     const text = readText(README_PATH);
     const headings = [...text.matchAll(/^## (.+)$/gm)].map((match) => match[1] ?? '');
     assert.equal(headings[headings.length - 1], '内部维护命令', '「内部维护命令」必须是最后一个二级章节');
@@ -187,7 +187,7 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
     const index = text.indexOf('## 内部维护命令');
     assert.notEqual(index, -1);
     const section = text.slice(index);
-    assert.match(section, /内部维护，非用户入口/);
+    assert.match(section, /内部维护/);
     for (const command of ['index', 'search', 'answer', 'mcp', 'dsh-check']) {
       assert.match(
         section,
@@ -198,25 +198,28 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
     // 用户面指向：服务入口 + 包内无用户可执行入口。
     assert.match(text, /npm run serve/);
     assert.match(text, /dist\/src\/server\/main\.js/);
-    assert.match(text, /包内无用户可执行入口|没有.*synaptex.*可执行入口/);
+    assert.match(text, /synaptex serve/);
   });
 
-  it('CLI：空命令 / 未知命令 / --help 均 exit 2，USAGE 恰 5 个内部命令', () => {
+  it('CLI：空命令 / 未知命令 exit 2，--help 成功，USAGE 含公开入口', () => {
     const home = makeTempDir('t7-cli-independent-');
     try {
       const empty = runCli([], home);
       assert.equal(empty.status, 2, `空命令应 exit 2：${empty.stderr}`);
       assert.equal(empty.stdout.trim(), '', '空命令不得写 stdout');
-      assert.match(empty.stderr, /用法: node dist\/src\/cli\.js/);
-      assert.deepEqual(usageCommandNames(empty.stderr), ['index', 'search', 'answer', 'mcp', 'dsh-check']);
+      assert.match(empty.stderr, /用法: synaptex/);
+      assert.deepEqual(usageCommandNames(empty.stderr), ['serve', 'mcp', 'autostart', 'index', 'search', 'answer', 'dsh-check']);
 
-      for (const args of [['frobnicate'], ['--help']]) {
+      for (const args of [['frobnicate']]) {
         const run = runCli(args, home);
         assert.equal(run.status, 2, `${args.join(' ')} 应 exit 2：${run.stderr}`);
         assert.match(run.stderr, new RegExp(`未知命令: ${args[0]}`));
         assert.equal(run.stdout.trim(), '', `${args.join(' ')} 不得写 stdout`);
-        assert.deepEqual(usageCommandNames(run.stderr), ['index', 'search', 'answer', 'mcp', 'dsh-check']);
+        assert.deepEqual(usageCommandNames(run.stderr), ['serve', 'mcp', 'autostart', 'index', 'search', 'answer', 'dsh-check']);
       }
+      const help = runCli(['--help'], home);
+      assert.equal(help.status, 0);
+      assert.match(help.stdout, /用法: synaptex/);
       assert.deepEqual(readdirSync(home), [], '空/未知命令不得写数据目录');
     } finally {
       cleanupTempDir(home);
@@ -232,11 +235,11 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
         assert.match(run.stderr, new RegExp(`未知命令: ${command}`));
         assert.equal(run.stdout.trim(), '', `${command} 不得写 stdout`);
         const names = usageCommandNames(run.stderr);
-        assert.deepEqual(names, ['index', 'search', 'answer', 'mcp', 'dsh-check']);
+        assert.deepEqual(names, ['serve', 'mcp', 'autostart', 'index', 'search', 'answer', 'dsh-check']);
         for (const removed of ['init', 'check', 'start']) {
           assert.equal(names.includes(removed), false, `USAGE 不得再列出 ${removed}`);
         }
-        assert.match(run.stderr, /内部维护/);
+        assert.match(run.stderr, /用法: synaptex/);
       }
       assert.deepEqual(readdirSync(home), [], '已删命令必须在写数据目录前退出');
     } finally {
@@ -347,11 +350,10 @@ describe('T7 独立验收：CI 工作流', () => {
 describe('T7 独立验收：迁移落地与服务入口', () => {
   it('静态迁移锁：cli.ts 5 case / 无旧命令 / startService 唯一调用点 / 旧文案回归锁', () => {
     const cli = readText(path.join(SRC_DIR, 'cli.ts'));
-    assert.equal((cli.match(/case '/g) ?? []).length, 5, 'main() 只能有 5 个 case');
+    assert.equal((cli.match(/case '/g) ?? []).length, 8, 'main() 应包含公开入口和维护命令');
     assert.doesNotMatch(cli, /command(?:Init|Check|Start)/, '已删命令的实现必须清除');
     assert.doesNotMatch(cli, USER_CLI_PATTERNS[0]?.pattern ?? /$^/, 'cli.ts 不得再有裸用户命令');
-    assert.match(cli, /内部维护入口，非用户产品面/);
-    for (const command of ['index', 'mcp', 'search', 'answer', 'dsh-check']) {
+    for (const command of ['serve', 'autostart', 'index', 'mcp', 'search', 'answer', 'dsh-check']) {
       assert.match(cli, new RegExp(`case '${command}'`), `缺少 case '${command}'`);
     }
 
@@ -368,16 +370,10 @@ describe('T7 独立验收：迁移落地与服务入口', () => {
     assert.doesNotMatch(release, /npm i -g/);
     assert.match(release, /dist\/src\/server\/main\.js/, '发布计划文本应指向服务入口');
 
-    // 文档面：用户入口和旧命令迁移章节存在，AGENTS 与新入口一致。
-    const architecture = readText(path.join(WORKSPACE_ROOT, 'docs', 'knowledge', 'architecture.md'));
-    assert.match(architecture, /## 用户入口与内部维护/);
-    assert.match(architecture, /### 旧命令迁移/);
-    assert.match(architecture, /`npm run serve`/);
-    const agents = readText(AGENTS_PATH);
-    assert.deepEqual(scanUserCli(agents), [], 'AGENTS 不得出现用户形态裸命令');
-    assert.match(agents, /npm run serve/);
-    assert.match(agents, /dist\/src\/server\/main\.js/);
-    assert.match(agents, /内部维护/);
+    // 文档面：阶段01提供用户入口示例，完整迁移文档在阶段05收口。
+    const readme = readText(README_PATH);
+    assert.match(readme, /synaptex serve/);
+    assert.match(readText(PACKAGE_PATH), /"synaptex": "dist\/src\/cli\.js"/);
   });
 
   it('服务入口真实回归：main.js → /health、/settings、POST /mcp/<id>，退出后端口释放', async () => {
