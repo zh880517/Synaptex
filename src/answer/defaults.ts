@@ -33,8 +33,8 @@ export const DEFAULT_ANSWER = Object.freeze({
   }),
 } satisfies AnswerConfig);
 
-/** workspace 分支整体答案和正式工作区工具默认不设截止时间。 */
-export const WORKSPACE_ANSWER_TIMEOUT_MS = Number.POSITIVE_INFINITY;
+/** workspace 分支的内部总时限，超时后回退到本轮 KB 命中。数值不写入 Agent prompt。 */
+export const WORKSPACE_ANSWER_TIMEOUT_MS = 5 * 60_000;
 export const WORKSPACE_TOOL_TIMEOUT_MS = 8_000;
 // CodeGraph status opens the project database. Large indexes can take several
 // seconds on Windows before returning JSON, so a short timeout falsely hides a
@@ -66,7 +66,7 @@ export const WORKSPACE_BUDGET_EXTRAS = Object.freeze({
   codeGrep: 3,
 });
 
-/** 工作区 DSH 的默认工具策略。调用次数和单次等待均不设上限。 */
+/** 兼容显式无限工作区策略，生产流程使用上面的有限预算。 */
 export const UNLIMITED_WORKSPACE_BUDGET: AnswerBudget = Object.freeze({
   maxToolCalls: Number.POSITIVE_INFINITY,
   maxSearchCalls: Number.POSITIVE_INFINITY,

@@ -7,7 +7,7 @@ import { ToolState } from './tool-state.js';
 import {
   DEFAULT_ANSWER, DEFAULT_SECTION_TEXT_LIMIT, DEFAULT_PROMPT_CHAR_LIMIT, DEFAULT_MAX_ANSWER_CHARS,
   DEFAULT_TOOL_TIMEOUT_MS, DEEP_ANSWER_TIMEOUT_CAP_MS, WORKSPACE_ANSWER_TIMEOUT_MS,
-  UNLIMITED_WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS, UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS,
+  WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS, WORKSPACE_TOOL_TIMEOUT_MS,
 } from './defaults.js';
 import { DshRuntimeManager } from './dsh-runtime.js';
 import { runDshSession } from './dsh-session.js';
@@ -62,7 +62,7 @@ export interface DshAnswererOptions {
   workspaceMaxAnswerChars?: number;
   /** 是否在 fast/deep system prompt 追加自条件化多跳指令；缺省 true。 */
   multiHopPrompt?: boolean;
-  /** workspace 分支整体超时（毫秒）；缺省不设截止时间，测试可注入小值。 */
+  /** workspace 分支整体超时（毫秒）；缺省五分钟，测试可注入小值。 */
   workspaceTimeoutMs?: number;
   /** workspace 分支单工具超时（毫秒）；缺省 8000。 */
   workspaceToolTimeoutMs?: number;
@@ -124,7 +124,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
     this.workspaceMaxAnswerChars = options.workspaceMaxAnswerChars;
     this.multiHopPrompt = options.multiHopPrompt ?? DEFAULT_ANSWER.multiHopPrompt;
     this.workspaceTimeoutMs = options.workspaceTimeoutMs ?? WORKSPACE_ANSWER_TIMEOUT_MS;
-    this.workspaceToolTimeoutMs = options.workspaceToolTimeoutMs ?? UNLIMITED_WORKSPACE_TOOL_TIMEOUT_MS;
+    this.workspaceToolTimeoutMs = options.workspaceToolTimeoutMs ?? WORKSPACE_TOOL_TIMEOUT_MS;
   }
 
   async answer(query: string, sections: readonly AnswerSection[], context?: SearchContext): Promise<AnswerDigest> {
@@ -158,7 +158,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
     // CR-11：kbEnabled 仅当确实带本次请求的 kbContext 才生效（无 context 时不注册/不声称 KB 可用）。
     const kbEnabled = input.kbEnabled === true && kbContext !== undefined;
     if (input.documentGateway && !kbEnabled) throw new Error('文档工作区缺少检索上下文');
-    const state = new ToolState(UNLIMITED_WORKSPACE_BUDGET, { ...WORKSPACE_BUDGET_EXTRAS }, { unlimited: true });
+    const state = new ToolState(WORKSPACE_BUDGET, { ...WORKSPACE_BUDGET_EXTRAS });
     const maxAnswerChars = input.maxAnswerChars ?? this.workspaceMaxAnswerChars;
     const externalTimeoutMs = typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
       ? Math.max(1, Math.floor(input.timeoutMs))
@@ -189,7 +189,7 @@ export class DshAnswerer implements Answerer, WorkspaceDshRunner {
         documentsOnly: !!input.documentGateway && !input.useProjectCode,
         codegraphAvailable: input.codeGraphAvailable === true, maxAnswerChars,
         sectionTextLimit: this.sectionTextLimit, promptCharLimit: this.promptCharLimit,
-        budget: UNLIMITED_WORKSPACE_BUDGET,
+        budget: WORKSPACE_BUDGET,
       }),
     };
     const lastText = await this.conversations.run(input, turn.setup, turn.prompt, deadlineMs, this.log,

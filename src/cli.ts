@@ -346,7 +346,6 @@ async function commandMcp(): Promise<number> {
   // workspace 运行期（store + detector + 代码工具后端）：stdio MCP 与 HTTP /mcp 共用同一契约。
   const workspaceRuntime = createWorkspaceRuntime({
     dataDir: dataDir(),
-    unboundedTools: true,
     log: (line) => console.error(line),
   });
   workspaceRuntime.knowledge.configureEmbedding(config.embedding ?? DEFAULT_EMBEDDING);

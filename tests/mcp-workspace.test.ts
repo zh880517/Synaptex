@@ -434,6 +434,31 @@ describe('T7 MCP workspace 分支', () => {
     }
   });
 
+  it('workspace DSH 超时且指定 source → 回退已有 KB 命中，不返回 isError', async () => {
+    const dir = makeTempDir('mcp-ws-timeout-source-');
+    try {
+      await withMcp({
+        workspaceAnswer: {
+          async answerWorkspace() {
+            return {
+              query: 'q', text: '', answered: false, results: [HIT], degraded: false,
+              timedOut: true, latencyMs: 30,
+            };
+          },
+        },
+      }, async ({ client }) => {
+        const result = await client.callTool({
+          name: 'synaptex_answer',
+          arguments: { query: 'q', workspace: dir, source: 'workspace' },
+        });
+        assert.notEqual(result.isError, true);
+        assert.equal(JSON.parse(firstText(result)).results.length, 1);
+      });
+    } finally {
+      cleanupTempDir(dir);
+    }
+  });
+
   it('workspace runner 抛 WorkspaceInputError → isError；普通异常 / runner 缺失 → {query,degraded:true,results:[]}', async () => {
     const dir = makeTempDir('mcp-ws-errors-');
     try {

@@ -516,7 +516,6 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     const workspaceRuntime = createWorkspaceRuntime({
       ...(options.workspaceRuntime ?? {}),
       dataDir: dir,
-      unboundedTools: true,
       ...(workspaceConfig === undefined ? {} : { workspaceConfig }),
       log: options.workspaceRuntime?.log ?? info,
     });

@@ -4,7 +4,7 @@ import { buildWorkspacePrompt, DshAnswerer } from '../src/answer/dsh-answerer.js
 import type { GatewayRunner } from '../src/types.js';
 import { createCodeGraphDetector } from '../src/workspace/detect.js';
 
-test('文档工作区只注册当前文档库的检索与展开，工具调用次数不设上限', async () => {
+test('文档工作区只注册当前文档库的检索与展开，并遵守快速校验预算', async () => {
   const uri = 'markdown://workspace/docs/design.md';
   const kbContext = { workspaceScope: { sourceIds: ['workspace'], includeGlobal: false } };
   const documentGateway: GatewayRunner = {
@@ -85,7 +85,8 @@ test('文档工作区只注册当前文档库的检索与展开，工具调用�
     assert.equal(result.heading, '存储 ⟦v.0⟧');
     assert.equal(await tools.get('knowledge_expand')!.execute(result), 'local details');
     for (const q of ['a', 'b', 'c']) await search(q);
-    assert.equal(JSON.parse(await search('d')).results[0].heading, '存储 ⟦v.0⟧');
+    const exhausted = JSON.parse(await search('d')) as { error?: string };
+    assert.equal(exhausted.error, 'BUDGET_EXCEEDED');
   } finally {
     await answerer.dispose();
   }

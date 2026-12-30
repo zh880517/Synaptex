@@ -640,10 +640,10 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
       'codegraph_search',
       'codegraph_read',
       'code_grep',
-      '即使 KB 已足够',
-      '必须读取',
-      '自行构造代码查询',
-      '不要向调用方',
+      '快速校验模式',
+      '最少验证',
+      '立即收口',
+      '不要穷举',
       '只输出答案正文',
       'workspace 相对路径',
       '不输出工具调用过程',
@@ -660,8 +660,8 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
       }
     }
     assert.ok(prompt.includes('DSH 相关说明'), '应明确不输出 DSH 相关说明');
-    assert.match(prompt, /工具调用次数不设上限/);
-    assert.doesNotMatch(prompt, /最多 12 次调用/);
+    assert.match(prompt, /最多 12 次调用/);
+    assert.doesNotMatch(prompt, /工具调用次数不设上限/);
     assert.ok(buildWorkspacePrompt({ query: 'q', seeds: [], kbEnabled: false, codegraphAvailable: false }).includes('没有 KB 可用'));
   });
 
@@ -680,7 +680,7 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
     const text = await answerer.answerWorkspace(fakeDshInput({ maxAnswerChars: undefined }));
     assert.equal(text, answer);
     assert.equal(harness.state.followupText.includes('答案正文不超过'), false);
-    assert.equal(WORKSPACE_ANSWER_TIMEOUT_MS, Number.POSITIVE_INFINITY);
+    assert.equal(WORKSPACE_ANSWER_TIMEOUT_MS, 5 * 60_000);
   });
 
   it('空文本 → 抛错（含 assistant 文本），供上层回退', async () => {
@@ -732,7 +732,7 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
     await answerer.dispose();
   });
 
-  it('knowledge_search 闭包使用本次请求 kbContext；工作区工具调用次数不设上限', async () => {
+  it('knowledge_search 闭包使用本次请求 kbContext；工作区工具调用有快速校验上限', async () => {
     const contexts: Array<SearchContext | undefined> = [];
     const gw: GatewayRunner = {
       async search(query, _topK, context): Promise<SearchResponse> {
@@ -759,8 +759,8 @@ describe('T6 DshAnswerer.answerWorkspace（fake runtime）', () => {
       const result = await grepTool.execute({ pattern: 'x' });
       assert.equal(JSON.parse(result as string).matches.length, 0);
     }
-    const fourth = JSON.parse(await grepTool.execute({ pattern: 'x' }) as string) as { matches?: unknown[] };
-    assert.equal(fourth.matches?.length, 0);
+    const fourth = JSON.parse(await grepTool.execute({ pattern: 'x' }) as string) as { error?: string };
+    assert.equal(fourth.error, 'BUDGET_EXCEEDED');
   });
 
   it('整体超时（workspaceTimeoutMs 注入小值）→ reject', async () => {
@@ -831,6 +831,34 @@ describe('T6 WorkspaceAnswerService 单一 deadline（CR-2 / D2）', () => {
       assert.equal(result.results.length, 1, '回退携带 KB 命中');
       assert.equal(result.error, undefined, 'DSH 超时文案不得进入公开 error');
       assert.equal(JSON.stringify(result).includes('DSH'), false);
+    });
+  });
+
+  it('指定来源的 DSH 超时也返回 KB 命中并标记 timedOut', async () => {
+    await withDir('answer-ws-deadline-source-', async (dir) => {
+      const store = makeStoreWith(dir, [{ path: dir, group: 'g' }]);
+      const localGateway: GatewayRunner = {
+        requireDsh: true,
+        hasWorkspaceSource: () => true,
+        async search(query): Promise<SearchResponse> {
+          return { query, results: [hit('markdown://workspace/a.md')], latencyMs: 1, degraded: false };
+        },
+      };
+      const service = new WorkspaceAnswerService({
+        gateway: localGateway,
+        sections: undefined,
+        workspaces: store,
+        documents: async () => localGateway,
+        sources: () => [sourceConfig('g')],
+        codeGraph: fakeDetector({ available: true }).detector,
+        dsh: { async answerWorkspace(): Promise<string> { return await new Promise<string>(() => undefined); } },
+        timeoutMs: 30,
+        log: () => undefined,
+      });
+      const result = await service.answerWorkspace({ query: 'q', workspace: dir, source: 'workspace' });
+      assert.equal(result.timedOut, true);
+      assert.equal(result.results.length, 1);
+      assert.equal(result.answered, false);
     });
   });
 
@@ -1041,10 +1069,12 @@ describe('T6 AnswerService workspace 委托 / HTTP /api/answer 白名单 / 静�
     const assemble = readFileSync(path.join(WORKSPACE_ROOT, 'src', 'service', 'assemble.ts'), 'utf8');
     assert.match(assemble, /deps\.workspace/);
     assert.match(assemble, /new WorkspaceAnswerService\(/);
+    assert.doesNotMatch(assemble, /timeoutMs: answer\.timeoutMs/);
     assert.match(assemble, /workspaceAnswer/);
     const service = readFileSync(path.join(WORKSPACE_ROOT, 'src', 'service', 'service.ts'), 'utf8');
     assert.match(service, /createWorkspaceRuntime\(/);
     assert.match(service, /workspace: workspaceRuntime/);
     assert.match(service, /workspaces: workspaceSettings/);
+    assert.doesNotMatch(service, /unboundedTools:\s*true/);
   });
 });

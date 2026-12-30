@@ -433,6 +433,16 @@ describe('web 控制台页面与静态资源（T5）', () => {
     assert.match(readWeb('sessions.js'), /\/api\/sessions/);
   });
 
+  it('A34b 会话记录按项目过滤并显示本地可读时间', () => {
+    const js = readWeb('sessions.js');
+    assert.match(js, /searchParams\.get\('project'\)/);
+    assert.match(js, /item\.project === projectId/);
+    assert.match(js, /toLocaleString\('zh-CN'/);
+    assert.match(js, /synaptex-project-change/);
+    assert.match(js, /session-detail'\)\.hidden = true/);
+    assert.equal(js.includes('item.createdAt || item.time'), false);
+  });
+
   it('A35 console.css 不含裸 body 规则（只允许 body[data-page=...] 前缀）', () => {
     const css = readWeb('console.css');
     assert.equal(/^\s*body\s*\{/m.test(css), false);

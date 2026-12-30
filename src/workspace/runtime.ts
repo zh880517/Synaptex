@@ -43,7 +43,7 @@ export interface WorkspaceRuntimeOptions {
   detector?: CodeGraphDetector;
   codeGraphBackend?: CodeGraphBackend;
   grepBackend?: GrepBackend;
-  /** 正式工作区 DSH 使用不设单工具超时的后端，测试默认保留有限超时。 */
+  /** 显式开启后使用不设单工具超时的后端，正式服务默认使用有限超时。 */
   unboundedTools?: boolean;
   /** 服务正式装配时与项目登记、授权共用同一份工作区配置。 */
   workspaceConfig?: WorkspaceConfigStore;

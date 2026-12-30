@@ -49,7 +49,7 @@ export interface WorkspaceAnswerServiceDeps {
   topKDefault?: number;
   log?: (line: string) => void;
   now?: () => number;
-  /** 整体答案超时（毫秒）；生产缺省不设截止时间，测试可注入小值。 */
+  /** 整体答案超时（毫秒）；生产默认五分钟，超时回退到 KB 命中。 */
   timeoutMs?: number;
 }
 
@@ -154,8 +154,8 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       }
     }
 
-    const fallback = (): WorkspaceAnswerResult => {
-      if (this.deps.useDsh !== false && (source !== undefined || documentGateway?.requireDsh)) {
+    const fallback = (timedOut = false): WorkspaceAnswerResult => {
+      if (!timedOut && this.deps.useDsh !== false && (source !== undefined || documentGateway?.requireDsh)) {
         throw new WorkspaceInputError('DSH 未能生成答案，请检查模型设置或稍后重试。');
       }
       return {
@@ -168,6 +168,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
         ...(sourcesField === undefined ? {} : { sources: sourcesField }),
         ...(kbError === undefined ? {} : { error: kbError }),
         ...(this.deps.useDsh === false ? { dshDisabled: true } : {}),
+        ...(timedOut ? { timedOut: true } : {}),
         latencyMs: elapsed(),
       };
     };
@@ -179,7 +180,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     if (dsh === undefined) return fallback();
     if (deadlineExceeded || remaining() <= 0) {
       this.log(`[workspace] deadline exceeded before CodeGraph check for ${workspace}; fallback KB results=${results.length}`);
-      return fallback();
+      return fallback(true);
     }
 
     // 4) CodeGraph 状态/新鲜度检查（每次请求一次；必要时 sync；失败清缓存）。
@@ -203,7 +204,7 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
     }
     if (deadlineExceeded || remaining() <= 0) {
       this.log(`[workspace] deadline exceeded after CodeGraph check for ${workspace}; fallback KB results=${results.length}`);
-      return fallback();
+      return fallback(true);
     }
 
     // 只有完成本轮授权、同步、检索及 CodeGraph 检查，才可以复用同范围的 DSH 答案。
@@ -270,7 +271,9 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
       }
       this.log(`[workspace] DSH returned empty answer for ${workspace}; fallback KB results=${results.length}`);
     } catch (error) {
+      const timedOut = remaining() <= 0 || isTimeoutError(error);
       this.log(`[workspace] DSH answer failed for ${workspace} (${errorMessage(error)}); fallback KB results=${results.length}`);
+      if (timedOut) return fallback(true);
     }
     return fallback();
   }
@@ -296,6 +299,10 @@ export class WorkspaceAnswerService implements WorkspaceAnswerRunner {
  * 若只看 remaining，会误进入下一阶段（KB 超时后还调 CodeGraph/DSH）。调用方以类型标记 deadlineExceeded。
  */
 class WorkspaceDeadlineError extends Error {}
+
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof WorkspaceDeadlineError || /(?:timeout|timed out|超时)/i.test(errorMessage(error));
+}
 
 /** 给某个 await 施加剩余预算；到点 reject（调用方统一转 KB 回退，不泄漏 DSH 文案）。 */
 async function withWorkspaceTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

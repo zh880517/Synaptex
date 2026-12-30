@@ -239,6 +239,8 @@ export interface WorkspaceAnswerResult {
   error?: string;
   /** 服务端显式关闭 DSH 时为 true，MCP 可直接返回检索命中。 */
   dshDisabled?: boolean;
+  /** 工作区 DSH 达到总时限或工具超时，MCP 应返回已有 KB 命中。 */
+  timedOut?: boolean;
   latencyMs: number;
 }
 
