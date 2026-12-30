@@ -30,3 +30,26 @@ test('autostart status reports a missing task without writing files', { skip: pr
   assert.equal(commandPath({ LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' }), result.command);
 });
 
+test('autostart enable treats an exact existing current-user task as idempotent', { skip: process.platform !== 'win32' }, () => {
+  const calls: string[][] = [];
+  const run = (args: readonly string[]): string => {
+    calls.push([...args]);
+    if (args[0] === '/Create') throw new Error('ERROR: Access is denied.');
+    return [
+      'Status: Ready',
+      'Task To Run: C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex.cmd serve',
+      'Scheduled Task State: Enabled',
+      'Run As User: tester',
+      'Schedule Type: At logon time',
+    ].join('\n');
+  };
+  const env = {
+    LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+    USERNAME: 'tester',
+  };
+  const result = enableAutostart(env, run);
+  assert.equal(result.exists, true);
+  assert.equal(calls[0]?.[0], '/Create');
+  assert.equal(calls[1]?.[0], '/Query');
+});
+
