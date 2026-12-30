@@ -1,7 +1,7 @@
 # Synaptex CI
 #
 # 门禁链路：npm ci → npm run build → release check（清单/元数据断言）→ npm test
-#           → npm pack --dry-run → 安装冒烟（服务入口 + /health）。
+#           → npm pack --dry-run → 服务入口冒烟（/health）。
 # 范围说明：
 #   - 单测全程用 fake/mock，不连真实 OpenViking/KB；真实 KB 冒烟走发布前人工门禁。
 #   - 不引用 secrets、不执行 npm publish、不写用户目录；安装冒烟只写仓库 .tmp 下的独占目录。
@@ -70,10 +70,10 @@ jobs:
       - name: Package manifest (npm pack --dry-run)
         run: npm pack --dry-run
 
-      - name: Install smoke (packed tarball → service entry + /health)
-        # 模拟新机器安装：npm pack 出 tgz → 干净目录 npm install → 直接跑服务入口。
+      - name: Service entry smoke (/health)
+        # 只验证发布包中的服务入口，不模拟用户级安装。
         # T7 起包内无用户 bin：断言服务入口存在、无 .bin/synaptex、启动后 /health 200、
-        # SIGTERM 优雅退出并释放端口。tgz 与安装目录都放 仓库 .tmp 下的本次运行目录，不污染工作区。
+        # SIGTERM 优雅退出并释放端口。测试文件只放仓库 .tmp 下的本次运行目录，不污染工作区。
         shell: bash
         run: |
           set -euo pipefail
@@ -152,5 +152,5 @@ jobs:
           npm run build
       - name: Verify packed entry and web assets
         run: npm run release:check
-      - name: Install tgz and exercise installed console in Chromium
+      - name: Exercise Windows service console in Chromium
         run: node scripts/browser/windows.mjs

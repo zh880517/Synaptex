@@ -31,7 +31,6 @@
     "!dist/tests",
     "profiles",
     "web",
-    "deploy",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",

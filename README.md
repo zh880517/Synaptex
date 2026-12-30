@@ -36,7 +36,7 @@ Windows x64 独立服务版使用 `Synaptex-Setup.exe`。从可信的发布渠�
 | 服务台知识库、会话历史与项目自动化 | [服务台浏览与项目自动化](docs/knowledge/console-project-automation.md) |
 | 调用 HTTP 搜索和预览 | [接口用法](docs/knowledge/http.md) |
 
-本仓库只同步 `docs/knowledge/`。已经确认的产品行为、功能说明、系统架构和代码架构写入知识目录，未完成计划和当前验收保留在[评测任务](docs/evaluation/README.md)，不参与工作区知识检索。已完成的原始记录放在仓库根目录的 `archive/verification/`。安装包随附[部署手册](deploy/README.md)。
+本仓库只同步 `docs/knowledge/`。已经确认的产品行为、功能说明、系统架构和代码架构写入知识目录，未完成计划和当前验收保留在[评测任务](docs/evaluation/README.md)，不参与工作区知识检索。已完成的原始记录放在仓库根目录的 `archive/verification/`。
 
 ## 数据目录
 
@@ -48,7 +48,7 @@ Windows 独立服务版使用 `%ProgramData%\Synaptex`。源码运行可用 `SYN
 
 本机测试版不连接发布源，切换到正式版或更换签名公钥需安装完整签名包。仍使用旧宿主 `SynaptexService.exe` 的机器请按[旧服务迁移说明](docs/knowledge/windows-exe.md#更新现有-windows-服务)操作。
 
-使用 `deploy/status.ps1` 确认安装位置，再用 `deploy/update.ps1 -Package <新版包路径>` 更新。自定义安装位置时一并传入 `-InstallDir`。备份位置、回滚与卸载选项见[部署手册](deploy/README.md)。
+Windows 独立服务版统一使用 `Synaptex-Setup.exe` 安装，已有服务运行 `scripts/windows/upgrade.ps1` 原位升级。脚本默认使用 `.tmp/windows/Synaptex.exe`，也可传入 `-Exe` 覆盖，并自动计算哈希和请求管理员权限。该链路会停止服务、替换 EXE、启动服务并检查 `/health`，不会创建用户级 npm 安装。
 
 ## 源码开发
 

@@ -14,14 +14,14 @@
  *   2) version 为合法 semver；
  *   3) private !== true；
  *   4) license 字段存在；
- *   5) files 白名单含 dist / profiles / web / deploy / README.md / CHANGELOG.md / LICENSE / NOTICE；
+ *   5) files 白名单含 dist / profiles / web / README.md / CHANGELOG.md / LICENSE / NOTICE；
  *   6) LICENSE / NOTICE 文件存在且非空；
  *   7) CHANGELOG 可发布性（规则见下）；
  *   8) build：默认 spawn `npm run build` 并检查 exit 0；--skip-build 时 SKIP（本地演练用，
  *      正式发布/CI 最终验证不要带该 flag）。**build 必须在 pack 清单检查之前**：`dist/` 被
  *      .gitignore 忽略，干净 checkout（fresh clone / dist 被清）时 pack 清单本来就没有产物，
  *      若先跑 pack 会在干净的发布路径上误 FAIL；先构建再查清单才符合 `prepublishOnly` 语义。
- *   9) `npm pack --dry-run --json` 清单：含 dist/src/server/main.js、dist/src/cli.js、profiles/、web/、deploy/、README.md、
+ *   9) `npm pack --dry-run --json` 清单：含 dist/src/server/main.js、dist/src/cli.js、profiles/、web/、README.md、
  *      CHANGELOG.md、LICENSE、NOTICE；不含 src/、tests/、scripts/、docs/、
  *      .github/、.git/、.tmp/、.teamagents/、node_modules/、点文件/点目录
  *      （额外断言不含 dist/tests/，与 T1 `files: ["dist", "!dist/tests"]` 对齐）；
@@ -68,7 +68,6 @@ const REQUIRED_PACKAGE_FILES = Object.freeze([
   'dist',
   'profiles',
   'web',
-  'deploy',
   'README.md',
   'CHANGELOG.md',
   'LICENSE',
@@ -637,7 +636,7 @@ function checkPack(ctx) {
     ctx,
     STATUS.PASS,
     'npm pack 清单',
-    `${manifest.entryCount} 项 / ${sizeText}；含 dist/src/server/main.js、dist/src/cli.js、profiles/、web/、deploy/、README.md、CHANGELOG.md、LICENSE、NOTICE；不含 src/tests/scripts/docs/.github/.tmp/.teamagents/node_modules/dist-tests 与任何点文件/点目录`,
+    `${manifest.entryCount} 项 / ${sizeText}；含 dist/src/server/main.js、dist/src/cli.js、profiles/、web/、README.md、CHANGELOG.md、LICENSE、NOTICE；不含 src/tests/scripts/docs/.github/.tmp/.teamagents/node_modules/dist-tests 与任何点文件/点目录`,
   );
 }
 

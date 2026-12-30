@@ -1,9 +1,23 @@
-#Requires -RunAsAdministrator
 # Upgrade an existing Synaptex Windows service in place. Keep its identity and data ACLs.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Sha256)
+param(
+    [string]$Exe,
+    [string]$Sha256
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ([string]::IsNullOrWhiteSpace($Exe)) { $Exe = Join-Path $PSScriptRoot '..\..\.tmp\windows\Synaptex.exe' }
+$Exe = [IO.Path]::GetFullPath($Exe)
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    $forward = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'), '-Exe', ('"' + $Exe + '"'))
+    if (-not [string]::IsNullOrWhiteSpace($Sha256)) { $forward += @('-Sha256', ('"' + $Sha256 + '"')) }
+    $elevated = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $forward
+    exit $elevated.ExitCode
+}
+
 $install = 'C:\Program Files\Synaptex'
 $target = Join-Path $install 'Synaptex.exe'
 $sc = Join-Path $env:SystemRoot 'System32\sc.exe'
@@ -14,7 +28,9 @@ if ($previous -notin @($target, (Join-Path $install 'SynaptexService.exe')) -or 
 }
 if ((Resolve-Path -LiteralPath $install).Path -ne $install -or (Get-Item -LiteralPath $install).LinkType) {throw 'Invalid install directory'}
 $source = (Resolve-Path -LiteralPath $Exe).Path
-if ($source.StartsWith($install + '\', [StringComparison]::OrdinalIgnoreCase) -or (Get-FileHash -LiteralPath $source).Hash -ne $Sha256) {throw 'Check input package'}
+$sourceHash = (Get-FileHash -LiteralPath $source).Hash
+if ([string]::IsNullOrWhiteSpace($Sha256)) { $Sha256 = $sourceHash }
+if ($source.StartsWith($install + '\', [StringComparison]::OrdinalIgnoreCase) -or $sourceHash -ine $Sha256) {throw 'Check input package'}
 function Set-SynaptexBinary([string]$Path) {
     & $sc config Synaptex binPath= ('"' + $Path + '"')
     if ($LASTEXITCODE) {throw 'Could not configure service'}

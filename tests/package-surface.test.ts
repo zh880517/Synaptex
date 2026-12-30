@@ -33,7 +33,7 @@ it('release 清单逐一要求两个页面和全部 Web 依赖，不能由同名
 it('release check fails when main.js is missing even if main.js.map is present', () => {
   const dir = makeTempDir('release-missing-entry-');
   try {
-    for (const item of ['package.json','README.md','LICENSE','NOTICE','CHANGELOG.md','deploy','profiles','web','dist/src']) {
+    for (const item of ['package.json','README.md','LICENSE','NOTICE','CHANGELOG.md','profiles','web','dist/src']) {
       cpSync(path.join(WORKSPACE_ROOT, item), path.join(dir, item), {
         recursive: true, filter: file => file !== path.join(WORKSPACE_ROOT, 'dist/src/server/main.js'),
       });
@@ -98,7 +98,7 @@ describe('T7 包面与用户面契约', () => {
   it('package.json：files 白名单未缩水（release.mjs 契约）', () => {
     const pkg = readPackage();
     const files = pkg.files ?? [];
-    for (const required of ['dist', '!dist/tests', 'profiles', 'web', 'deploy', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE']) {
+    for (const required of ['dist', '!dist/tests', 'profiles', 'web', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE']) {
       assert.ok(files.includes(required), `files 缺少 ${required}：${JSON.stringify(files)}`);
     }
   });

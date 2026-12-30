@@ -2,7 +2,7 @@
 
 ## 安装 Synaptex 需要哪个 Node.js 版本
 
-Windows 独立服务版自带 Node，无需另装 Node 或 npm。源码运行和部署脚本需要 Node 26.x，或 24.9.0 及以上的 24.x，并确保 `node.exe`、`npm.cmd` 在 PATH 中。
+Windows 独立服务版自带 Node，无需另装 Node 或 npm。只有源码构建和测试需要 Node 26.x，或 24.9.0 及以上的 24.x。
 
 ## 独立 EXE 启动后为什么还能看到 Node 进程
 
@@ -50,7 +50,7 @@ Windows 独立服务版自带 Node，无需另装 Node 或 npm。源码运行和
 
 ## 发布包安装失败或服务打不开
 
-运行 `deploy/status.ps1` 核对安装目录和服务状态，自定义目录需传 `-InstallDir`。检查包内 `dist/src/server/main.js` 是否存在，再查看服务数据目录下的服务日志。若服务端口被占用，请先停止占用端口的进程或修改 `config.json#server.port`。
+运行 `Get-Service Synaptex` 核对 Windows 服务状态，再查看 `%ProgramData%\Synaptex` 下的服务日志。若服务端口被占用，请先停止占用端口的进程或修改 `config.json#server.port`。
 
 ## 独立服务版如何打开服务台
 

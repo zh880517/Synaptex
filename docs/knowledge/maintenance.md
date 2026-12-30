@@ -6,11 +6,11 @@
 
 ## 打包和验证
 
-运行 `npm test`、`node scripts/cli-probe.mjs --self-test` 和 `npm run release:check`。通过后用 `npm pack` 生成安装包。部署前核对版本、变更记录和包清单，按[部署指南](../../deploy/README.md)在隔离环境中验证启动、更新和回滚。
+运行 `npm test`、`node scripts/cli-probe.mjs --self-test` 和 `npm run release:check`。Windows 发布再运行 `scripts/windows/build.ps1` 生成独立 EXE，然后执行 `scripts/windows/upgrade.ps1`。脚本默认取 `.tmp/windows/Synaptex.exe`，自动请求管理员权限、停止旧服务、替换 EXE、启动服务并检查健康状态。项目不提供用户级 npm 安装或更新入口。
 
 ## 回滚
 
-**更新工具备份**：成功的 `update.ps1` 会在 `<InstallDir 父目录>\<InstallDir 名>.backups\<时间>-<旧版本>-to-<新版本>\` 保留 `install\`（旧安装目录）与 `data\`（更新前数据目录副本）。需要手工回退时先停服务，再把 `install\` 移回 `<InstallDir>`、把 `data\` 复制回数据目录（先把现数据目录另存为独立副本）；失败自动回滚的证据也在同一目录。备份不会自动删除。
+**独立服务回滚**：服务在线更新保留签名版本历史，可从服务台回退到保留版本。使用完整 EXE 升级前应先备份 `%ProgramData%\Synaptex` 和工作区文档。手工恢复时只使用与数据版本匹配的 EXE，不能让旧程序直接打开已迁移到 v3 的数据库。
 
 **数据回滚**（迁移后检索异常、计数不对时）：
 
@@ -33,7 +33,7 @@ node scripts/quality.mjs                       # O1 / O5，合成标注、故障
 node dist/tests/retrieval-fts-benchmark.js     # O4，SQLite FTS5 分词和开销
 node dist/tests/retrieval-experiment.js        # O4，远端、本地、混合和断网
 node scripts/browser/run.mjs                  # O2 / O6，使用本机 Chrome 或 Edge
-node scripts/browser/windows.mjs              # Windows 安装包、服务、DPAPI、MCP 和浏览器
+node scripts/browser/windows.mjs              # Windows 服务、DPAPI、MCP 和浏览器
 ```
 
 浏览器脚本独立安装锁定的 Playwright Core，可用 `SYNAPTEX_TEST_BROWSER` 指定 Chromium 可执行文件。Windows 安装回归需要受支持的 Node 和 PowerShell 5.1。安装依赖需要 npm registry，KB 和模型请求只使用回环替身。

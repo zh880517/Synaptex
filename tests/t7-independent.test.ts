@@ -141,7 +141,7 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
     const files = readPackage().files ?? [];
     assert.deepEqual(
       [...files].sort(),
-      ['!dist/tests', 'CHANGELOG.md', 'deploy', 'LICENSE', 'NOTICE', 'README.md', 'dist', 'profiles', 'web'].sort(),
+      ['!dist/tests', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'README.md', 'dist', 'profiles', 'web'].sort(),
       'files 必须包含发布白名单',
     );
     for (const entry of files) {
@@ -304,10 +304,10 @@ describe('T7 独立验收：CI 工作流', () => {
           'Test (node --test)',
           'CLI probe path-guard self-test',
           'Package manifest (npm pack --dry-run)',
-          'Install smoke (packed tarball → service entry + /health)',
+          'Service entry smoke (/health)',
         ],
       );
-      const smoke = steps.find((step) => step.name?.startsWith('Install smoke'))?.run ?? '';
+      const smoke = steps.find((step) => step.name?.startsWith('Service entry smoke'))?.run ?? '';
       assert.notEqual(smoke, '', '安装冒烟步骤必须有 run 脚本');
       for (const needle of [
         'test -f "$main_js"',
