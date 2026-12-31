@@ -13,7 +13,7 @@
  *   node scripts/cli-probe.mjs               # 跑 3 条只读 CLI 探针，输出 JSON 摘要
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,10 +54,42 @@ function isStrictlyInside(root, target) {
   return true;
 }
 
+function physicalPath(target) {
+  let current = path.resolve(target);
+  const suffix = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(current);
+      return path.join(real, ...suffix.reverse());
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      suffix.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function assertSafeProbeParent() {
+  const workspace = physicalPath(WORKSPACE_ROOT);
+  const tmpRoot = physicalPath(TMP_ROOT);
+  const probeParent = physicalPath(PROBE_PARENT);
+  if (!isStrictlyInside(workspace, tmpRoot) || !isStrictlyInside(tmpRoot, probeParent)) {
+    throw new Error(`探针根不能通过符号链接离开工作区：${PROBE_PARENT}；实际=${probeParent}`);
+  }
+  return probeParent;
+}
+
 function assertStrictlyInside(root, target, label) {
   const resolved = path.resolve(target);
   if (!isStrictlyInside(root, resolved)) {
     throw new Error(`${label} 必须严格位于 ${root} 之下：目标=${resolved}`);
+  }
+  const physicalRoot = physicalPath(root);
+  const physicalTarget = physicalPath(resolved);
+  if (!isStrictlyInside(physicalRoot, physicalTarget)) {
+    throw new Error(`${label} 不能通过符号链接离开 ${root}：目标=${resolved}；实际=${physicalTarget}`);
   }
   return resolved;
 }
@@ -128,6 +160,7 @@ function runSelfTest() {
     expectRejected('probe parent 本身', PROBE_PARENT),
   ];
   // 探针根必须严格落在 .tmp 之下；候选目录必须严格落在探针根之下。
+  assertSafeProbeParent();
   assertStrictlyInside(TMP_ROOT, PROBE_PARENT, 'probe parent');
   const candidate = path.join(PROBE_PARENT, 'cli-probe-selftest-candidate');
   assertInsideProbeParent(candidate, 'probeHome candidate');
@@ -166,8 +199,9 @@ function runProbe() {
   }
 
   // 探针父目录：先断言严格在 .tmp 之下，再创建。
-  assertStrictlyInside(TMP_ROOT, PROBE_PARENT, 'probe parent');
+  assertSafeProbeParent();
   mkdirSync(PROBE_PARENT, { recursive: true });
+  assertSafeProbeParent();
   let probeHome;
   try {
     probeHome = assertInsideProbeParent(mkdtempSync(path.join(PROBE_PARENT, 'cli-probe-')), 'probeHome');
@@ -186,6 +220,7 @@ function runProbe() {
     if (probeHome) {
       // 删除前再次断言：只有严格位于 .tmp/cli-probe 之下的路径才允许删除。
       assertInsideProbeParent(probeHome, 'cleanup probeHome');
+      if (lstatSync(probeHome).isSymbolicLink()) throw new Error(`拒绝删除符号链接形式的 probeHome：${probeHome}`);
       rmSync(probeHome, { recursive: true, force: true });
     }
   }

@@ -12,7 +12,7 @@
  * - `isInsideWorkspace` / `assertInsideWorkspace` 仍导出，仅作为“位于工作区内”的纯判定，
  *   **不再**是删除能力的边界。
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -61,11 +61,44 @@ function isStrictlyInside(root: string, target: string): boolean {
   return true;
 }
 
+/** 解析现有路径的物理前缀，并把尚不存在的尾段接回去。 */
+function physicalPath(target: string): string {
+  let current = path.resolve(target);
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(current);
+      return path.join(real, ...suffix.reverse());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      suffix.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** TEMP_ROOT 及其父级必须实际位于工作区内，不能借符号链接把写入导出。 */
+function assertSafeTempRoot(): string {
+  const workspace = physicalPath(WORKSPACE_ROOT);
+  const tempRoot = physicalPath(TEMP_ROOT);
+  if (!isStrictlyInside(workspace, tempRoot)) {
+    throw new Error(`测试临时目录根不能通过符号链接离开工作区：TEMP_ROOT=${TEMP_ROOT}；实际=${tempRoot}`);
+  }
+  return tempRoot;
+}
+
 /** 断言 p 严格位于 TEMP_ROOT 之下并返回解析后的绝对路径；否则抛错。 */
 function assertStrictlyInsideTempRoot(p: string, label: string): string {
   const resolved = path.resolve(p);
   if (!isStrictlyInside(TEMP_ROOT, resolved)) {
     throw new Error(`${label} 必须严格位于测试临时目录根（TEMP_ROOT）之下：目标=${resolved}；TEMP_ROOT=${TEMP_ROOT}`);
+  }
+  const tempRoot = assertSafeTempRoot();
+  const physical = physicalPath(resolved);
+  if (!isStrictlyInside(tempRoot, physical)) {
+    throw new Error(`${label} 不能通过符号链接离开测试临时目录根：目标=${resolved}；实际=${physical}`);
   }
   return resolved;
 }
@@ -107,8 +140,13 @@ export function assertInsideWorkspace(p: string, label = 'path'): string {
  */
 export function makeTempDir(prefix = 'synaptex-test-', parent?: string): string {
   assertValidTempPrefix(prefix);
+  const tempRoot = assertSafeTempRoot();
   const base = parent === undefined ? TEMP_ROOT : assertStrictlyInsideTempRoot(parent, 'makeTempDir parent');
   mkdirSync(base, { recursive: true });
+  const physicalBase = physicalPath(base);
+  if (parent === undefined ? physicalBase !== tempRoot : !isStrictlyInside(tempRoot, physicalBase)) {
+    throw new Error(`makeTempDir parent 不能通过符号链接离开测试临时目录根：目标=${base}；实际=${physicalBase}`);
+  }
   const created = mkdtempSync(path.join(base, prefix));
   return assertStrictlyInsideTempRoot(created, 'makeTempDir result');
 }
@@ -124,5 +162,13 @@ export function cleanupTempDir(dir: string, remover: TempDirRemover = defaultTem
   if (!isStrictlyInside(TEMP_ROOT, resolved)) {
     throw new Error(`拒绝删除测试临时目录（TEMP_ROOT）之外的路径：目标=${resolved}；TEMP_ROOT=${TEMP_ROOT}`);
   }
+  try {
+    if (lstatSync(resolved).isSymbolicLink()) {
+      throw new Error(`拒绝删除符号链接形式的测试临时目录：目标=${resolved}`);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  assertStrictlyInsideTempRoot(resolved, 'cleanupTempDir');
   remover(resolved);
 }

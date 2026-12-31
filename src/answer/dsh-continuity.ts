@@ -67,6 +67,8 @@ export class WorkspaceConversations {
     this.busy.add(key);
     const previous = this.idle.get(key);
     previous?.detach();
+    let current: Conversation | undefined;
+    let ownershipTransferred = false;
     try {
       const topics = input.seeds.slice(0, 5).map(seed => seed.uri);
       let chat = previous?.chat;
@@ -92,7 +94,7 @@ export class WorkspaceConversations {
         if (chat) void previous!.release();
         throw new Error('工作区会话已失效或超时');
       }
-      const current = chat ?? new Conversation(revision);
+      current = chat ?? new Conversation(revision);
       log(chat ? 'workspace conversation resumed' : 'workspace conversation started');
       const result = await invoke(current);
       if (current.handle) {
@@ -101,10 +103,16 @@ export class WorkspaceConversations {
         current.checks.splice(0, current.checks.length, ...evidence.checks);
         for (const uri of topics) current.topics.add(uri);
         // 失败的补查阻止答案缓存。已结束的工具不占用下轮预算，后续可在原会话重试。
+        ownershipTransferred = true;
         this.park(key, current, log, evidence.settled);
       }
       return result;
     } finally {
+      // invoke 可能在 park 前抛异常。此时 previous 已 detach，必须释放当前 agent，
+      // 否则它既不在 idle 也不会在 dispose() 时被回收。
+      if (!ownershipTransferred && current?.handle) {
+        try { await current.handle.dispose?.(); } catch { log('workspace conversation dispose failed'); }
+      }
       this.busy.delete(key);
     }
   }

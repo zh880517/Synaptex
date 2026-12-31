@@ -287,6 +287,7 @@ test('minLexical：最优 section 词面支撑不足时主动弃权', async () =
 
 test('OpenVikingClient：请求体、虚拟节点过滤、缺字段过滤、非 2xx 抛错', async () => {
   const { impl, requests } = fetchStub(() => jsonResponse({
+    status: 'ok',
     result: {
       resources: [
         { uri: 'viking://resources/mlbb/battle/A.md', score: 0.8, content: '# A\n\n## X\n\n正文' },
@@ -337,8 +338,22 @@ test('OpenVikingClient：请求体、虚拟节点过滤、缺字段过滤、非 
   );
 });
 
+test('OpenVikingClient：HTTP 200 但业务 status=error 不得静默当作空结果', async () => {
+  const { impl } = fetchStub(() => jsonResponse({ status: 'error', message: 'upstream failed', result: { resources: [] } }));
+  const client = new OpenVikingClient({
+    baseUrl: 'http://kb.local:1933',
+    kbUri: 'viking://resources/mlbb/battle',
+    fetchImpl: impl,
+  });
+  await assert.rejects(
+    () => client.find('GM 指令', { limit: 5, readContent: false }),
+    /OpenViking find failed/,
+  );
+});
+
 test('端到端：OpenVikingClient + Gateway 产出章节指针（无网络）', async () => {
   const { impl } = fetchStub(() => jsonResponse({
+    status: 'ok',
     result: {
       resources: [
         { uri: GM_URI, score: 0.92, content: GM_DOC },

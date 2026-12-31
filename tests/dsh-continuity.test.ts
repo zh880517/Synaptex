@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { DshAnswerer } from '../src/answer/dsh-answerer.js';
 import { AnswerEvidence, verifyEvidence } from '../src/answer/workspace-cache.js';
+import { WorkspaceConversations, type Conversation } from '../src/answer/dsh-continuity.js';
 import { parseRgJsonOutput } from '../src/workspace/grep.js';
 import { createCodeGraphDetector } from '../src/workspace/detect.js';
 
@@ -85,6 +86,50 @@ test('大工作区复核按固定文件顺序截断，限制并发数，保留�
   });
   assert.equal(await verifyEvidence(checks, new AbortController().signal, Date.now() + 1000), false);
   assert.equal(peak, 3);
+});
+
+test('工作区证据后端抛异常时释放 pending 并标记为不可复用', async () => {
+  const evidence = new AnswerEvidence();
+  const backend = evidence.graph({
+    async search() {
+      throw new Error('backend exploded');
+    },
+    async read() {
+      throw new Error('unused');
+    },
+  });
+
+  await assert.rejects(backend.search('/workspace', { query: 'q', limit: 1 }), /backend exploded/);
+  assert.equal(evidence.settled, true);
+  assert.equal(evidence.complete(false), false);
+});
+
+test('复用空闲会话时 invoke 抛异常也释放已 detach 的 agent', async () => {
+  const conversations = new WorkspaceConversations();
+  const revision = new AbortController();
+  const evidence = new AnswerEvidence();
+  let disposed = 0;
+  const input = {
+    key: 'same', revision: revision.signal, evidence, followup: true,
+  } as const;
+  const base = {
+    query: 'q', workspace: '/ws', kbEnabled: false, seeds: [],
+    detector: createCodeGraphDetector(), codeGraphAvailable: false,
+    continuity: input,
+  } as any;
+  const setup = async () => undefined;
+  const log = () => undefined;
+  await conversations.run(base, setup, 'prompt', Date.now() + 1_000, log, async (chat?: Conversation) => {
+    chat!.handle = { agent: { followup() {}, async whenIdle() {} }, dispose: async () => { disposed++; } };
+    return 'ok';
+  });
+  await assert.rejects(
+    conversations.run(base, setup, 'prompt', Date.now() + 1_000, log, async () => { throw new Error('invoke failed'); }),
+    /invoke failed/,
+  );
+  assert.equal(disposed, 1);
+  await conversations.dispose();
+  assert.equal(disposed, 1);
 });
 
 test('同主题复用 agent 并更新工具，空召回追问可续聊，切换主题或聊天隔离，文档失效释放', async t => {

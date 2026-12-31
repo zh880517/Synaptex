@@ -14,7 +14,7 @@
 
 ## 文档收口
 
-稳定的当前行为写入 `docs/knowledge/`，未完成计划和复测事项写入 `docs/evaluation/`。修改知识文档后先构建，再运行 `node .agents/skills/synaptex-docs/scripts/check.mjs <文档路径>` 和 `node tests/workspace-doc-quality.mjs --evidence`。
+稳定的当前行为写入 `docs/knowledge/`，未完成计划和复测事项写入 `docs/evaluation/`，已完成的原始验收记录放入 `archive/verification/`。修改知识文档后先构建，再运行 `node .agents/skills/synaptex-docs/scripts/check.mjs <文档路径>`。PowerShell 需要显式枚举文件，例如 `$docs = (Get-ChildItem docs/knowledge -Filter *.md).FullName; node .agents/skills/synaptex-docs/scripts/check.mjs $docs`，随后运行 `node tests/workspace-doc-quality.mjs --evidence`。
 
 ## 运行浏览器和集成检查
 

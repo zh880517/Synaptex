@@ -95,6 +95,9 @@ export class OpenVikingClient implements KbClient {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
+    if (payload?.status !== 'ok' || !Array.isArray(payload.result?.resources)) {
+      throw new Error('OpenViking find failed: invalid status or result');
+    }
     const prefix = this.kbUri.replace(/\/+$/, '') + '/';
     return parseFindResponse(payload, options.readContent).filter(doc => doc.uri.startsWith(prefix));
   }

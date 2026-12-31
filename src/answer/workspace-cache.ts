@@ -50,18 +50,25 @@ export class AnswerEvidence {
 
   private async capture(run: (deadline?: number) => Promise<ToolOutcome>, read: boolean, deadline?: number) {
     this.pending++;
-    const result = await run(deadline);
-    this.pending--;
-    if (!result.ok) this.incomplete = true;
-    else {
-      this.readCode ||= read;
-      const expected = digest(result.text);
-      this.checks.push(async end => {
-        const current = await run(end);
-        return current.ok && digest(current.text) === expected;
-      });
+    try {
+      const result = await run(deadline);
+      if (!result.ok) this.incomplete = true;
+      else {
+        this.readCode ||= read;
+        const expected = digest(result.text);
+        this.checks.push(async end => {
+          const current = await run(end);
+          return current.ok && digest(current.text) === expected;
+        });
+      }
+      return result;
+    } catch (error) {
+      // 后端异常仍交给上层处理，但当前证据不可复用，且 pending 必须归零。
+      this.incomplete = true;
+      throw error;
+    } finally {
+      this.pending--;
     }
-    return result;
   }
 
   graph(backend: CodeGraphBackend): CodeGraphBackend {

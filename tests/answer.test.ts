@@ -55,6 +55,34 @@ test('LlmAnswerer：解析 points/citations，answerable=false 返回空', async
   });
 });
 
+test('LlmAnswerer：响应体读取挂起时仍受 timeoutMs 约束', async () => {
+  const answerer = new LlmAnswerer({
+    baseUrl: 'http://llm.local/v1',
+    model: 'm',
+    apiKey: 'k',
+    timeoutMs: 20,
+    fetchImpl: (async (_url, init) => ({
+      ok: true,
+      status: 200,
+      text: () => new Promise<string>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      }),
+    }) as Response) as typeof fetch,
+  });
+  let guard: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      assert.rejects(() => answerer.answer('q', SECTIONS), /LLM answer timeout/),
+      new Promise((_, reject) => {
+        guard = setTimeout(() => reject(new Error('response body timeout test exceeded')), 200);
+        guard.unref();
+      }),
+    ]);
+  } finally {
+    if (guard !== undefined) clearTimeout(guard);
+  }
+});
+
 test('AnswerService：gateway 结果 → section 正文 → answer', async () => {
   const digest: AnswerDigest = {
     points: [{ text: 'UI 输入 → 逻辑校验 → Cast', citations: ['viking://kb/A.md#施法主链路'] }],

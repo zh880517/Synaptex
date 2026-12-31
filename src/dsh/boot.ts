@@ -24,6 +24,24 @@ export interface DshRuntime {
 
 const DEFAULT_PROFILE_DIR = fileURLToPath(new URL('../../../profiles/synaptex/', import.meta.url));
 const DEFAULT_INSTALL_ANCHOR = fileURLToPath(new URL('../../../package.json', import.meta.url));
+let dshBootTail: Promise<void> = Promise.resolve();
+
+/** DSH 启动阶段需要读全局 DSH_HOME，因此串行化这段环境覆盖并在启动完成后恢复。 */
+async function withDshHome<T>(dshHome: string, run: () => Promise<T>): Promise<T> {
+  let release!: () => void;
+  const previous = dshBootTail;
+  dshBootTail = new Promise<void>(resolve => { release = resolve; });
+  await previous;
+  const oldValue = process.env.DSH_HOME;
+  process.env.DSH_HOME = dshHome;
+  try {
+    return await run();
+  } finally {
+    if (oldValue === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = oldValue;
+    release();
+  }
+}
 
 function environmentSnapshot(): any {
   const entry = (name: string): any => {
@@ -52,9 +70,7 @@ export async function bootDsh(options: DshBootOptions = {}): Promise<DshRuntime>
   if (!existsSync(installAnchor)) throw new Error(`找不到 install anchor: ${installAnchor}`);
   if (!existsSync(profileDir)) throw new Error(`找不到 DSH profile: ${profileDir}`);
   mkdirSync(dshHome, { recursive: true });
-  // boot 期间的 profile/home 解析读 process.env；后续可改为显式注入。
-  process.env.DSH_HOME = dshHome;
-
+  return withDshHome(dshHome, async () => {
   let appBoot: any;
   let cmdline: any;
   let launchEnvironment: any;
@@ -135,6 +151,7 @@ export async function bootDsh(options: DshBootOptions = {}): Promise<DshRuntime>
       await ctx?.fiber?.dispose?.();
     },
   };
+  });
 }
 
 /** `dsh-check` 的选项：显式传运行时渲染的 profile（I-6），不再默认回落到包内 profile。 */

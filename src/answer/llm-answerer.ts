@@ -46,9 +46,8 @@ export class LlmAnswerer {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('LLM answer timeout')), this.timeoutMs);
     timer.unref();
-    let response: Response;
     try {
-      response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+      const response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
         body: JSON.stringify({
@@ -62,15 +61,17 @@ export class LlmAnswerer {
         }),
         signal: controller.signal,
       });
+      // body 读取也必须受同一个 AbortSignal 约束。只在 fetch 返回后清理 timer
+      // 会让上游返回 headers 后挂住时绕过 timeout。
+      const text = await response.text();
+      if (!response.ok) throw new Error(`LLM HTTP ${response.status}: ${text.slice(0, 300)}`);
+      const payload = JSON.parse(text) as { choices?: Array<{ message?: { content?: unknown } }> };
+      const content = payload.choices?.[0]?.message?.content;
+      if (typeof content !== 'string') throw new Error('LLM 返回空 content');
+      return parseAnswerContent(content, sections);
     } finally {
       clearTimeout(timer);
     }
-    const text = await response.text();
-    if (!response.ok) throw new Error(`LLM HTTP ${response.status}: ${text.slice(0, 300)}`);
-    const payload = JSON.parse(text) as { choices?: Array<{ message?: { content?: unknown } }> };
-    const content = payload.choices?.[0]?.message?.content;
-    if (typeof content !== 'string') throw new Error('LLM 返回空 content');
-    return parseAnswerContent(content, sections);
   }
 }
 

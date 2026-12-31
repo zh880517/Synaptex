@@ -48,8 +48,12 @@ Codex TOML 使用 `[mcp_servers.synaptex]`，字段同样只有 `command = "syna
 | 工作区登记和 MCP 接入 | [项目接入](docs/knowledge/project-access.md) |
 | 配置、状态、日志和故障排查 | [运行操作](docs/knowledge/operations.md) |
 | 构建、测试、打包和发布 | [维护指南](docs/knowledge/maintenance.md) |
-| HTTP 与 MCP 接口 | [接口参考](docs/knowledge/reference.md) |
+| 配置与知识源 | [配置与知识源](docs/knowledge/configuration.md) |
+| HTTP 与 MCP 接口 | [HTTP 与 MCP 接口](docs/knowledge/http-api.md) |
 | 工作区文档、索引和检索 | [工作区文档](docs/knowledge/workspace-documents.md) |
+| 本地索引和搜索排序 | [检索说明](docs/knowledge/retrieval.md) |
+| 全局知识源和项目映射 | [知识源](docs/knowledge/knowledge-sources.md) |
+| 服务台浏览和项目自动化 | [服务台与自动化](docs/knowledge/console-project-automation.md) |
 | 回答模型与引用 | [生成回答](docs/knowledge/answers.md) |
 
 本仓库只同步 `docs/knowledge/`。未完成计划和当前验收放在[评测目录](docs/evaluation/README.md)，历史记录放在 `archive/verification/`。
