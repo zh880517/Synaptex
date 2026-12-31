@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import { api } from './api.js';
-import { byId, request, clearNotices, clearFieldErrors, bindRefresh } from './ui.js';
+import { byId, request, clearNotices, clearFieldErrors, bindRefresh, notice } from './ui.js';
 import { bindSettingsTabs, bindSettingsDialog, bindAppShell, bindTopbar } from './shell.js';
 import { bindSearch } from './search.js';
 import { bindKnowledge } from './knowledge.js';
@@ -29,27 +29,52 @@ import { acceptConfigViews } from './config.js';
  * 5. 409 → 提示「配置已被其它页面或进程修改」并给刷新入口。
  */
 
+let embeddingLoad = 0;
+
+async function refreshEmbeddingInBackground() {
+  const requestId = ++embeddingLoad;
+  try {
+    const view = await api('GET', '/api/settings/embedding');
+    if (requestId !== embeddingLoad) return;
+    if (state.configDigest && view?.digest && state.configDigest !== view.digest) {
+      notice('warn', ['配置已变更，请刷新页面后再保存。']);
+      return;
+    }
+    state.embedding = view;
+    renderEmbedding();
+  } catch {
+    if (requestId !== embeddingLoad) return;
+    state.embedding = null;
+    const current = byId('embedding-current');
+    if (current) current.textContent = '暂时无法获取向量状态。';
+  }
+}
+
 async function refreshAll() {
   clearNotices();
   clearFieldErrors();
   await request(async function () {
-    const [[overview, llm, sources, workspaces, embedding]] = await Promise.all([
+    const [[overview, llm, sources, workspaces]] = await Promise.all([
       Promise.allSettled([
         api('GET', '/api/settings/overview'),
         api('GET', '/api/settings/llm'),
         api('GET', '/api/settings/sources'),
         api('GET', '/api/settings/workspaces'),
-        api('GET', '/api/settings/embedding'),
       ]),
-      state.memory && byId('memory').open ? onMemoryRefresh() : null, refreshRebuild(), reloadLogs(), reloadBackups(),
     ]);
-    acceptConfigViews(overview, llm, sources, embedding);
-    if (embedding.status === 'fulfilled') renderEmbedding();
+    acceptConfigViews(overview, llm, sources);
     if (overview.status === 'fulfilled') renderStatus();
     if (llm.status === 'fulfilled') renderLlm();
     renderSources();
     acceptWorkspaces(workspaces);
   });
+  // 向量覆盖率、重建状态、日志和备份可能等待工作区扫描。它们各自有错误展示，
+  // 不应继续占用服务台基础交互的全局 busy 状态。
+  void refreshEmbeddingInBackground();
+  if (state.memory && byId('memory').open) void onMemoryRefresh();
+  void refreshRebuild();
+  void reloadLogs();
+  void reloadBackups();
 }
 
 function bindStaticControls() {
@@ -59,7 +84,6 @@ function bindStaticControls() {
   var probe = byId('status-probe');
   if (probe) probe.addEventListener('click', function () { void onStatusProbe(); });
   bindSearch();
-  bindKnowledge();
   bindSessions();
   bindLlm();
   bindEmbedding();
@@ -80,6 +104,9 @@ async function bootSettings() {
   renderAppDetails();
   await refreshAll();
   state.initialized = true;
+  // 工作区知识库首次扫描可能很慢。先让服务台完成初始化并恢复交互，
+  // 再独立加载知识库，避免 /api/workspace-docs 把整页按钮锁住。
+  bindKnowledge();
 }
 
 // 唯一对外的命名空间（调试/宿主可选使用；页面自身不依赖）。

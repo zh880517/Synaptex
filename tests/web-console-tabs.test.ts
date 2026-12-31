@@ -115,6 +115,20 @@ describe('管理页应用壳与设置弹框', () => {
     assert.match(js, /window\.history\.replaceState/);
     assert.match(js, /addEventListener\('hashchange', syncAppViewFromLocation\)/);
     assert.match(js, /renderAppDetails\(\);\s*\n\s*await refreshAll\(\)/, 'boot 时必须先装配服务壳再加载数据');
+    const refresh = js.slice(js.indexOf('async function refreshAll()'), js.indexOf('function bindStaticControls()'));
+    assert.match(js, /async function refreshEmbeddingInBackground\(\)/, '向量状态应有独立后台加载');
+    const core = refresh.slice(0, refresh.indexOf('// 向量覆盖率'));
+    assert.equal(core.includes("api('GET', '/api/settings/embedding')"), false, '慢向量状态请求不得阻塞 refreshAll');
+    assert.match(refresh, /void refreshEmbeddingInBackground\(\)/, '基础状态加载后应启动向量状态后台加载');
+    assert.equal(core.includes('refreshRebuild()'), false, '重建状态不得阻塞 refreshAll');
+    assert.equal(core.includes('reloadLogs()'), false, '日志读取不得阻塞 refreshAll');
+    assert.equal(core.includes('reloadBackups()'), false, '备份读取不得阻塞 refreshAll');
+    assert.match(js, /void refreshRebuild\(\);\s*\n\s*void reloadLogs\(\);\s*\n\s*void reloadBackups\(\);/,
+      '慢状态区块应在基础状态完成后独立刷新');
+    const controls = js.slice(js.indexOf('function bindStaticControls()'), js.indexOf('async function bootSettings()'));
+    assert.equal(controls.includes('bindKnowledge()'), false, '知识库首次扫描不得阻塞服务台初始化');
+    assert.match(js, /state\.initialized = true;\s*\n\s*\/\/ 工作区知识库首次扫描可能很慢[\s\S]*?bindKnowledge\(\);/,
+      '服务台恢复交互后才启动知识库首次加载');
 
     for (const needle of [
       'innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'new Function',
