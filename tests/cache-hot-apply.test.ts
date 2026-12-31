@@ -138,6 +138,53 @@ describe('T05 cache lifecycle, logs and revision isolation', () => {
     await service.dispose();
   });
 
+  it('新 AnswerService 实例不会读取旧实例的答案缓存', async () => {
+    const store: SectionStore = {
+      getSections: () => [{ uri: ANSWER_URI, heading: '答案', level: 2, text: ANSWER_TEXT }],
+    };
+    let searches = 0;
+    let answerCalls = 0;
+    const gateway: GatewayRunner = {
+      sectionsFor: () => store,
+      async search(query): Promise<SearchResponse> {
+        searches += 1;
+        return {
+          query,
+          results: [{ uri: ANSWER_URI, heading: '答案', rank: 1, score: 1, lexical: 1, snippet: ANSWER_TEXT }],
+          latencyMs: 1,
+          degraded: false,
+        };
+      },
+    };
+    const answerer: Answerer = {
+      async answer() {
+        answerCalls += 1;
+        return ANSWER;
+      },
+    };
+    const makeService = (): AnswerService => new AnswerService({
+      gateway,
+      sections: store,
+      fastAnswerer: answerer,
+      deepAnswerer: answerer,
+      mode: 'fast',
+      citationCheck: 'off',
+      modelId: 't05-model',
+      promptVersion: 't05-prompt',
+      answerCache: { enabled: true, maxEntries: 4, ttlMs: 10_000 },
+      answerCachePolicy: () => true,
+    });
+    const first = makeService();
+    await first.answer('hot apply isolated answer');
+    const second = makeService();
+    await second.answer('hot apply isolated answer');
+
+    assert.equal(searches, 2);
+    assert.equal(answerCalls, 2);
+    await first.dispose();
+    await second.dispose();
+  });
+
   it('HTTP queryId is added to a transport copy and never mutates the shared response', async () => {
     const shared: SearchResponse = {
       query: 'transport',

@@ -92,6 +92,32 @@ test('AnswerService answer cache hit validates evidence and clones response arra
   assert.equal(second.results.length, 1);
 });
 
+test('AnswerService 默认关闭答案缓存，重复请求仍执行完整回答路径', async () => {
+  const state = { text: TEXT };
+  const store = makeStore(state);
+  const gatewayCounts = { search: 0 };
+  const calls = { fast: 0, deep: 0 };
+  const runner = new AnswerService({
+    gateway: makeGateway(store, gatewayCounts),
+    sections: store,
+    fastAnswerer: { answer: async () => { calls.fast += 1; return digest(); } },
+    deepAnswerer: { answer: async () => { calls.deep += 1; return digest(); } },
+    mode: 'fast',
+    citationCheck: 'off',
+    modelId: 'cache-test-model',
+    promptVersion: 'cache-test-prompt-v1',
+    // policy 不能单独开启缓存，必须由内部 answerCache 选项显式装配。
+    answerCachePolicy: () => true,
+  });
+
+  await runner.answer('default answer cache');
+  await runner.answer('default answer cache');
+
+  assert.equal(gatewayCounts.search, 2);
+  assert.equal(calls.fast, 2);
+  assert.equal(calls.deep, 0);
+});
+
 test('AnswerService answer cache hit skips fast, deep and citation verifier', async () => {
   const state = { text: TEXT };
   const store = makeStore(state);

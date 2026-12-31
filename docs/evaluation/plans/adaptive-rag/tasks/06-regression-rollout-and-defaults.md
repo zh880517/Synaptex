@@ -45,3 +45,22 @@
 ## 完成后的文档动作
 
 把稳定的缓存行为和用户可见配置提炼到 `docs/knowledge/`。未通过的实验和当前指标留在 `docs/evaluation/verification/`，任务文档完成后从计划目录删除或只保留未决事项。
+
+## T06 关闭记录
+
+2026-12-31 完成第一阶段回归门禁。新增的回归断言覆盖 Gateway 默认关闭、AnswerService 默认关闭和新 AnswerService 实例隔离。缓存仍只能通过 `GatewayOptions.retrievalCache` 或 `AnswerServiceOptions.answerCache` 等内部装配选项显式启用，未增加 settings 字段或公开响应字段。
+
+门禁结果如下。
+
+| 检查 | 结果 |
+| --- | --- |
+| 缓存定向矩阵 | 61 passed，包含键、ToolState、原语、Gateway、AnswerService、热应用、HTTP transport 和 server close |
+| `npm run build` | 通过 |
+| `npm test` | 通过，1727 tests，1726 passed，1 skipped，0 failed |
+| `node scripts/cli-probe.mjs --self-test` | 通过，路径守卫未创建或删除文件 |
+| 默认缓存开关 | Gateway 和 AnswerService 均保持关闭 |
+| 显式缓存容量 | 内部默认最多 64 项，TTL 30 秒。无 `documentRevision` 的检索缓存最多 5 秒。仅作为内部装配缺省值，不是产品配置契约 |
+
+重复请求夹具中，retrieval cache 和 answer cache 都把两次相同请求合并为一次下游调用，单次夹具的调用下降比例为 50%。AnswerService 命中前后都完成 citation evidence 校验，degraded、partial、error、abstain 和空结果没有写入完成缓存。生产流量命中率、LLM 与工具调用下降比例、p50/p95、内存占用和误命中率尚无 shadow 数据，因此不把夹具比例当作线上指标，也不据此开启默认缓存。
+
+默认保持关闭的理由是当前没有统一的远端 source revision，也没有完成真实流量 shadow 或失败样例归档。显式开关仍可用于测试和受控 canary，缓存异常时回退到原 Gateway、AnswerService 和 WorkspaceAnswerCache 路径。后续若要默认开启，必须先补齐 source revision、citation evidence 覆盖、线上质量指标和回滚报告。

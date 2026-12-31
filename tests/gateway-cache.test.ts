@@ -54,6 +54,19 @@ function cachedGateway(
 }
 
 describe('Gateway retrieval cache', () => {
+  it('Gateway 默认关闭检索缓存，重复请求仍走下游', async () => {
+    const calls = { count: 0 };
+    const gateway = new Gateway({
+      client: clientFor(() => [DOC], calls),
+      config: CONFIG,
+    });
+
+    await gateway.search('default retrieval cache');
+    await gateway.search('default retrieval cache');
+
+    assert.equal(calls.count, 2);
+  });
+
   it('同键并发只调用一次，并为每个调用返回独立深拷贝', async () => {
     const calls = { count: 0 };
     let release!: (docs: KbDoc[]) => void;
