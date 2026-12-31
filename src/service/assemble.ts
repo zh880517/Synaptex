@@ -90,6 +90,10 @@ export function buildGateway(config: AppConfig, scope: GatewayScope, sections?: 
     defaultProject: scope.defaultProject,
     config: config.gateway,
     sections,
+    // Retrieval caching is an internal rollout choice. It is enabled for the
+    // assembled service while direct Gateway construction remains uncached by
+    // default for compatibility and focused tests.
+    retrievalCache: { enabled: true },
   });
 }
 

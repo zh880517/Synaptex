@@ -5,6 +5,8 @@ import { recallLocal, type LocalRetrievalOptions, type SourceOutcome } from './k
 import { OpenVikingHttpError } from './kb/openviking.js';
 import { MarkdownClient } from './kb/markdown.js';
 import { localQuery } from './kb/embedded-retrieval.js';
+import { buildRetrievalCacheKey } from './cache/key.js';
+import { RequestCache, SingleFlight } from './cache/request-cache.js';
 import type {
   GatewayConfig,
   GatewayRunner,
@@ -47,6 +49,20 @@ export interface GatewayOptions {
   documentRevision?: AbortSignal;
   /** 发布型知识库只返回回答模型生成的结果，禁用章节回退。 */
   requireDsh?: boolean;
+  /** 裸 Gateway 的内部检索缓存选项，不映射到公开配置或响应。 */
+  retrievalCache?: GatewayRetrievalCacheOptions | false;
+  /** `retrievalCache` 的内部简写，便于装配层注入。 */
+  cache?: GatewayRetrievalCacheOptions | false;
+}
+
+export interface GatewayRetrievalCacheOptions {
+  enabled?: boolean;
+  maxEntries?: number;
+  ttlMs?: number;
+  /** 检索策略版本，策略改变时应显式递增。 */
+  policyVersion?: string;
+  /** `buildRetrievalCacheKey` 使用的同名别名。 */
+  retrievalPolicyVersion?: string;
 }
 
 const DEFAULT_CANDIDATE_LIMIT = 20;
@@ -58,6 +74,9 @@ const OVERFETCH_MULTIPLIER = 3;
 const DEFAULT_GLOBAL_WEIGHT = 0.9;
 const DEFAULT_GLOBAL_QUOTA = 2;
 const DEFAULT_SOURCE_TIMEOUT_MS = 5_000;
+const DEFAULT_RETRIEVAL_CACHE_MAX_ENTRIES = 64;
+const DEFAULT_RETRIEVAL_CACHE_TTL_MS = 30_000;
+const DEFAULT_RETRIEVAL_CACHE_NO_REVISION_TTL_MS = 5_000;
 
 export class Gateway implements GatewayRunner {
   readonly documentRevision?: AbortSignal;
@@ -70,6 +89,10 @@ export class Gateway implements GatewayRunner {
   private readonly sections: SectionStore | undefined;
   private readonly poolWorkspaceSources: boolean;
   private readonly localRetrieval: LocalRetrievalOptions | undefined;
+  private readonly retrievalCache: RequestCache<SearchResponse> | undefined;
+  private readonly retrievalFlights: SingleFlight<SearchResponse> | undefined;
+  private readonly cachePolicyVersion: string | undefined;
+  private retrievalCacheInvalidated = false;
 
   constructor(options: GatewayOptions) {
     if (!options || !options.config) throw new Error('Gateway 需要 config');
@@ -91,6 +114,38 @@ export class Gateway implements GatewayRunner {
     this.poolWorkspaceSources = options.poolWorkspaceSources === true;
     this.documentRevision = options.documentRevision;
     this.requireDsh = options.requireDsh === true;
+
+    const cacheOptions = options.retrievalCache ?? options.cache;
+    this.cachePolicyVersion = cacheOptions !== undefined && cacheOptions !== false
+      ? cacheOptions.policyVersion ?? cacheOptions.retrievalPolicyVersion
+      : undefined;
+    if (cacheOptions !== undefined && cacheOptions !== false && cacheOptions.enabled !== false) {
+      const maxEntries = cacheOptions.maxEntries ?? DEFAULT_RETRIEVAL_CACHE_MAX_ENTRIES;
+      const requestedTtl = cacheOptions.ttlMs ?? DEFAULT_RETRIEVAL_CACHE_TTL_MS;
+      const ttlMs = this.documentRevision === undefined
+        ? Math.min(requestedTtl, DEFAULT_RETRIEVAL_CACHE_NO_REVISION_TTL_MS)
+        : requestedTtl;
+      try {
+        this.retrievalCache = new RequestCache<SearchResponse>({
+          maxEntries,
+          ttlMs,
+          clone: cloneSearchResponse,
+        });
+        this.retrievalFlights = new SingleFlight<SearchResponse>();
+        if (this.documentRevision?.aborted) {
+          this.retrievalCacheInvalidated = true;
+        } else {
+          this.documentRevision?.addEventListener('abort', () => {
+            this.retrievalCacheInvalidated = true;
+            this.retrievalCache?.clear();
+            this.retrievalFlights?.clear();
+          }, { once: true });
+        }
+      } catch {
+        // Invalid cache options or a primitive failure must leave retrieval on
+        // the existing uncached path instead of changing its error semantics.
+      }
+    }
   }
 
   hasWorkspaceSource(id: string): boolean {
@@ -106,6 +161,68 @@ export class Gateway implements GatewayRunner {
   }
 
   async search(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse> {
+    const cache = this.retrievalCache;
+    const flights = this.retrievalFlights;
+    const trimmed = typeof query === 'string' ? query.trim() : '';
+    const requestedTopK = positiveInt(topK ?? this.config.topK, positiveInt(this.config.topK, 5));
+    // Gateway historically treats an explicitly empty scope or project as a real
+    // no-source request. T00 normalizes those values to defaults for stable keys,
+    // so bypass the cache here instead of allowing an incorrect collision.
+    const cacheableContext = context?.scopes !== undefined && context.scopes.length === 0
+      ? false
+      : context?.project === ''
+        ? false
+        : true;
+    if (cache === undefined || flights === undefined || this.retrievalCacheInvalidated || !trimmed || !cacheableContext) {
+      return this.searchUncached(query, topK, context);
+    }
+
+    const effectiveContext = this.contextForCache(context);
+    try {
+      const key = buildRetrievalCacheKey({
+        query,
+        topK: requestedTopK,
+        context: effectiveContext,
+        retrievalPolicyVersion: this.cachePolicyVersion,
+      });
+      const cached = cache.get(key);
+      if (cached !== undefined) return responseForRequest(cached, query);
+      const flight = flights.run(key, async () => {
+        const response = await this.searchUncached(query, topK, context);
+        if (this.canCacheResponse(response)) {
+          try {
+            if (!this.retrievalCacheInvalidated && !this.documentRevision?.aborted) cache.put(key, response);
+          } catch {
+            // A cache failure must never change the retrieval result.
+          }
+        }
+        return response;
+      });
+      return responseForRequest(await flight.promise, query);
+    } catch {
+      // Cache primitives are an optimization. Any cache/key/clone failure falls
+      // back to the existing uncached retrieval path.
+      return this.searchUncached(query, topK, context);
+    }
+  }
+
+  private contextForCache(context?: SearchContext): SearchContext | undefined {
+    const project = context?.project ?? this.defaultProject;
+    if (context === undefined && project === undefined) return undefined;
+    return {
+      ...(context ?? {}),
+      ...(project === undefined ? {} : { project }),
+    };
+  }
+
+  private canCacheResponse(response: SearchResponse): boolean {
+    return response.degraded === false
+      && response.partial !== true
+      && response.error === undefined
+      && response.results.length > 0;
+  }
+
+  private async searchUncached(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse> {
     const startedAt = performance.now();
     const latencyMs = (): number => Math.round(performance.now() - startedAt);
     const trimmed = typeof query === 'string' ? query.trim() : '';
@@ -348,6 +465,18 @@ export class Gateway implements GatewayRunner {
     }
     return missing.length - completed;
   }
+}
+
+/** 缓存和每次请求都各自持有完整响应副本，避免 router/联邦层原地追加字段污染缓存。 */
+function cloneSearchResponse(response: SearchResponse): SearchResponse {
+  return structuredClone(response);
+}
+
+function responseForRequest(response: SearchResponse, query: string): SearchResponse {
+  const copy = cloneSearchResponse(response);
+  // exact query key 会折叠首尾和连续空白，但公开响应仍反映本次请求原文。
+  copy.query = query;
+  return copy;
 }
 
 function positiveInt(value: number | undefined, fallback: number): number {
