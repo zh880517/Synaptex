@@ -140,7 +140,7 @@ export function buildAnswerService(
   dshHome?: string,
   /** T3：DSH 调用配置（不含 dshHome；profile 由 settings 渲染）。缺省 = 旧行为（包内 profile）。 */
   llmRuntime?: DshLlmRuntime,
-  /** T6/T7：workspace 运行期装配（由 startService 构造一次并跨热应用复用）。 */
+  /** workspace 运行期装配（由 startService 构造一次并跨热应用复用）。 */
   workspace?: WorkspaceRuntime,
 ): AnswerService | undefined {
   if ((!sections && !workspace) || !config.llm) return undefined;
@@ -245,7 +245,7 @@ export interface AssembleComponentsDeps {
   createAnswer?: (input: AssembleInput & { gateway: GatewayRunner }) => DisposableAnswer | undefined;
   /** 测试注入：缺省 `createMemoryTools(config)`。 */
   createMemoryTools?: (config: AppConfig) => FederationTool[];
-  /** T6/T7：跨热应用复用的 workspace 装配依赖。 */
+  /** 跨热应用复用的 workspace 装配依赖。 */
   workspace?: WorkspaceRuntime;
 }
 

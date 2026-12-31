@@ -223,10 +223,9 @@ function renderOverview(result) {
     snippet.setAttribute('aria-label', '查看 ' + agent.label + ' 配置');
     snippet.addEventListener('click', () => showSnippet(agent, current, result.integration.server));
     row.append(snippet);
-    const migrate = agent.transport === 'streamable-http' || agent.transport === 'legacy-stdio'
-      || agent.transport === 'node-stdio';
+    const migrate = agent.transport === 'streamable-http' || agent.transport === 'legacy-stdio';
     if ((!agent.connected || migrate) && !agent.error) {
-      const label = agent.transport === 'node-stdio' ? '切换到 EXE' : migrate ? '切换到 stdio' : '一键接入';
+      const label = migrate ? '切换到 stdio' : '一键接入';
       const button = el('button', 'syn-btn syn-btn-small', label);
       button.type = 'button';
       button.dataset.agent = agent.id;

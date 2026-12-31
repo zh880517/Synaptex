@@ -23,7 +23,7 @@
 
 ## 3. 验证边界
 
-自动化部署测试的覆盖范围见[部署验证](../../docs/evaluation/verification/deployment-acceptance.md)。仅使用模拟服务的结果不能代替真实环境验收。
+自动化部署测试的覆盖范围见[部署验证](deployment-acceptance.md)。仅使用模拟服务的结果不能代替真实环境验收。
 
 ## 4. 残余风险公开清单（24 条 R + 8 条 M + 裁决项）
 

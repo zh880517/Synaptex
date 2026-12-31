@@ -8,3 +8,4 @@
 | [工作区文档检索回归](workspace-doc-quality.md) | 保存工作区文档检索和 DSH 回答的历史对照结果 |
 | [桌面与集成风险清单](m2-phase1-acceptance.md) | 保存 M2 阶段的风险编号、自动化覆盖和人工验收范围 |
 | [控制台手工回归清单](m2-phase2-acceptance.md) | 保存 M2 阶段的控制台手工操作和预期结果 |
+| [用户目录部署验收](deployment-acceptance.md) | 保存 npm 用户目录部署和登录自启动的已完成验收记录 |

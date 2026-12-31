@@ -14,6 +14,8 @@ synaptex --help
 synaptex serve
 ```
 
+命令使用当前 npm 配置的包源，内部 registry 需要先配置到 npm。没有 registry 包时，使用仓库维护者提供的 `.tgz`，运行 `scripts/update-user-install.ps1 -PackagePath <tgz>`，不要把源码目录直接当成已安装包。
+
 服务默认只监听 `127.0.0.1:4318`，没有登录验证，请勿公开端口。要让服务在当前用户登录时启动，可运行 `synaptex autostart enable`，查看任务状态使用 `synaptex autostart status`，停用使用 `synaptex autostart disable`。
 
 ## 首次接入项目
@@ -41,7 +43,7 @@ Codex TOML 使用 `[mcp_servers.synaptex]`，字段同样只有 `command = "syna
 
 | 要解决的问题 | 仓库指南 |
 | --- | --- |
-| 安装、数据目录、升级和自启动 | [Node 运行环境](docs/knowledge/node-runtime.md) |
+| 安装、数据目录、升级和自启动 | [用户目录部署](docs/knowledge/deployment.md) |
 | 运行架构和进程边界 | [运行架构](docs/knowledge/architecture.md) |
 | 工作区登记和 MCP 接入 | [项目接入](docs/knowledge/project-access.md) |
 | 配置、状态、日志和故障排查 | [运行操作](docs/knowledge/operations.md) |

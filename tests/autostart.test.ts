@@ -38,6 +38,13 @@ test('autostart launcher uses a zero-window VBS shell and bypasses the cmd shim'
   assert.doesNotMatch(script, /synaptex\.cmd"" serve/);
 });
 
+test('autostart launcher preserves an explicitly configured data directory', () => {
+  const command = 'C:\\Users\\tester\\AppData\\Local\\Synaptex\\npm\\synaptex.cmd';
+  const script = launcherScript(command, 'C:\\Program Files\\nodejs\\node.exe', 'D:\\Synaptex Data');
+  assert.match(script, /Environment\("Process"\)\("SYNAPTEX_HOME"\) = "D:\\Synaptex Data"/);
+  assert.throws(() => launcherScript(command, 'node.exe', 'D:\\bad\npath'), /不能包含换行/);
+});
+
 test('autostart enable treats an exact existing current-user task as idempotent', { skip: process.platform !== 'win32' }, () => {
   const calls: string[][] = [];
   const run = (args: readonly string[]): string => {

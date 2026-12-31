@@ -1,12 +1,12 @@
 /**
- * M2 T7「无 CLI 迁移」**独立验收**（测试角色）。
+ * 用户包入口与服务进程的独立验收。
  *
  * 目的：不复用 `tests/package-surface.test.ts` / `tests/server-entry.test.ts` 的常量、正则与断言顺序，
  * 用自建扫描器与真实子进程复核 board §8.4 A/B/C 的验收面：
  * - 包面：`package.json` 提供用户 bin、保留内部 scripts、`files` 白名单**精确**、包身份完整；
  * - 用户文档：README 独立正则零裸命令、内部维护段在文末且只给内部形态；
  * - CLI：空/未知/`--help`/已删命令/参数错误全部可验证，USAGE 含公开命令和维护命令；
- * - CI：YAML 合法 9 步、安装冒烟断言服务入口 + `/health` + SIGTERM 0 + 端口释放 + `.bin` 负断言；
+ * - CI：YAML 合法 9 步、安装冒烟断言用户 shim + 服务入口 + `/health` + SIGTERM 0 + 端口释放；
  * - 静态迁移锁：`cli.ts` 5 case、无旧命令实现/裸命令、`startService` 唯一调用点、旧文案回归锁；
  * - 服务入口真实回归：spawn `dist/src/server/main.js` → `/health`、`/settings`、`POST /mcp/<id>` → 退出释放端口。
  *
@@ -115,7 +115,7 @@ function relativeToWorkspace(file: string): string {
 // 包面
 // ---------------------------------------------------------------------------
 
-describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
+describe('包面 / 用户文档 / CLI 独立验收', () => {
   it('package.json：提供 synaptex 用户 bin、无 check/start scripts、serve 入口、包身份完整', () => {
     const pkg = readPackage();
     assert.deepEqual(pkg.bin, { synaptex: 'npm-shim.js' }, '包内必须有隐藏窗口 shim 用户入口');
@@ -195,7 +195,7 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
         `内部维护段缺少 node dist/src/cli.js ${command}`,
       );
     }
-    // 用户面指向：服务入口 + 包内无用户可执行入口。
+    // 用户面同时提供命令 shim 和服务入口。
     assert.match(text, /npm run serve/);
     assert.match(text, /dist\/src\/server\/main\.js/);
     assert.match(text, /synaptex serve/);
@@ -274,8 +274,8 @@ describe('T7 独立验收：包面 / 用户文档 / CLI', () => {
 // CI 静态面
 // ---------------------------------------------------------------------------
 
-describe('T7 独立验收：CI 工作流', () => {
-  it('ci.yml：YAML 合法 9 步，安装冒烟覆盖服务入口 + /health + SIGTERM 0 + 端口释放 + 无 .bin', async (t) => {
+describe('用户包与 CI 工作流', () => {
+  it('ci.yml：YAML 合法 9 步，安装冒烟覆盖用户 shim + 服务入口 + /health + SIGTERM 0 + 端口释放', async (t) => {
     const text = readText(CI_PATH);
 
     interface CiStep {
@@ -315,7 +315,8 @@ describe('T7 独立验收：CI 工作流', () => {
       for (const needle of [
         'test -f "$main_js"',
         'test -f "$pkg_dir/dist/src/cli.js"',
-        'test ! -e "$smoke_dir/node_modules/.bin/synaptex"',
+        'test -e "$smoke_dir/node_modules/.bin/synaptex"',
+        '"$smoke_dir/node_modules/.bin/synaptex" --help',
         'mktemp -d "$GITHUB_WORKSPACE/.tmp/ci-XXXXXXXX"',
         'pack_dir="$run_dir/pack"',
         'smoke_home="$smoke_dir/home"',
@@ -329,9 +330,9 @@ describe('T7 独立验收：CI 工作流', () => {
         assert.ok(smoke.includes(needle), `安装冒烟缺少：${needle}`);
       }
       assert.doesNotMatch(smoke, /rm\s+-rf|RUNNER_TEMP/);
-      assert.doesNotMatch(smoke, /--help/, '安装冒烟不得再断言 --help');
       assert.doesNotMatch(smoke, /cli\.js\s+init/, '安装冒烟不得再跑 CLI init');
-      assert.doesNotMatch(smoke, /test -e ".*\.bin\/synaptex"/, '不得再有 .bin/synaptex 正断言');
+      assert.match(smoke, /test -e ".*\.bin\/synaptex"/, '安装冒烟必须验证用户 shim');
+      assert.match(smoke, /\.bin\/synaptex" --help/, '安装冒烟必须验证用户 shim 可运行');
       assert.doesNotMatch(smoke, /npm\s+(?:i|install)\s+-g\b/, '安装冒烟不得做全局安装');
     }
 
@@ -339,7 +340,7 @@ describe('T7 独立验收：CI 工作流', () => {
     assert.match(text, /node-version: \['24\.x', '26\.x'\]/);
     assert.ok(text.includes('dist/src/server/main.js'));
     assert.ok(text.includes('node_modules/.bin/synaptex'));
-    assert.doesNotMatch(text, /--help/);
+    assert.match(text, /\.bin\/synaptex.*--help/);
   });
 });
 
@@ -347,7 +348,7 @@ describe('T7 独立验收：CI 工作流', () => {
 // 迁移静态锁 + 服务入口真实回归
 // ---------------------------------------------------------------------------
 
-describe('T7 独立验收：迁移落地与服务入口', () => {
+describe('用户入口与服务入口回归', () => {
   it('静态迁移锁：cli.ts 5 case / 无旧命令 / startService 唯一调用点 / 旧文案回归锁', () => {
     const cli = readText(path.join(SRC_DIR, 'cli.ts'));
     assert.equal((cli.match(/case '/g) ?? []).length, 8, 'main() 应包含公开入口和维护命令');
@@ -418,7 +419,7 @@ describe('T7 独立验收：迁移落地与服务入口', () => {
       assert.equal(health.status, 200);
       assert.equal(((await health.json()) as { status?: string }).status, 'ok');
 
-      // 2) T5 管理页可达且安全头在（挂载/入口没被 T7 改动牵动）。
+      // 2) 管理页可达且安全头在（挂载/入口保持稳定）。
       const settings = await fetch(`http://127.0.0.1:${port}/settings`);
       assert.equal(settings.status, 200);
       assert.match(await settings.text(), /data-page="settings"/);

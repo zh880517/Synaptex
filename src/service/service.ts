@@ -3,7 +3,7 @@
  * → AnswerService（DSH 懒启动，这里不 boot）→ Settings 服务（热应用）→ HTTP server → listen。
  *
  * 这是**唯一**的服务装配路径：服务入口 `src/server/main.ts`（`npm run serve`）调用它；
- * T7 已删除 CLI `start`，不存在第二个启动入口。T3 起"启动"与"热应用"共用 `assembleComponents()`
+ * 服务只有一个进程入口。启动与热应用共用 `assembleComponents()`
  * （同一条构造路径）。
  *
  * `close()` 幂等、不抛，顺序（F-1/I-7）：HTTP（停止接收新请求并等在途请求）→ settings（拒绝新事务 +
@@ -116,7 +116,7 @@ export interface StartServiceOptions {
   /** P4：日志缓冲的注入项。缺省为 500 条、256KB。 */
   diagnostics?: DiagnosticsInjection;
   /**
-   * T6/T7：workspace 运行期装配注入项（测试用 fake detector/commandRunner/store 等）。
+   * workspace 运行期装配注入项（测试用 fake detector/commandRunner/store 等）。
    * 缺省在 startService 构造一次并跨热应用复用（CodeGraph 正缓存不丢）。
    */
   workspaceRuntime?: Partial<WorkspaceRuntimeOptions>;

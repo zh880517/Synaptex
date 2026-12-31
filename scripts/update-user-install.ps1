@@ -4,7 +4,7 @@ param(
   # built and packed into .tmp/deploy before the user install is replaced.
   [string]$PackagePath,
   [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Synaptex\npm'),
-  [string]$HealthUrl = 'http://127.0.0.1:4318/health',
+  [string]$HealthUrl,
   [int]$HealthTimeoutSeconds = 30,
   [switch]$WhatIf
 )
@@ -69,28 +69,85 @@ function Assert-PackageArchive {
   if ($package.name -ne '@synaptex/cli' -or $package.bin.synaptex -ne 'npm-shim.js') {
     throw "The package archive is not a current Synaptex CLI package with its bin entry: $ArchivePath"
   }
+  $entries = @(& tar.exe -tf $ArchivePath 2>&1 | ForEach-Object { ([string]$_).Trim() })
+  Stop-IfFailed 'listing the package archive'
+  foreach ($required in @(
+      'package/npm-shim.js',
+      'package/dist/src/npm-shim.js',
+      'package/dist/src/cli.js',
+      'package/dist/src/server/main.js',
+      'package/web/index.html'
+    )) {
+    if ($entries -notcontains $required) {
+      throw "The package archive is missing ${required}: $ArchivePath"
+    }
+  }
+}
+
+function Resolve-HealthUrl {
+  param([string]$ConfiguredUrl)
+  if (-not [string]::IsNullOrWhiteSpace($ConfiguredUrl)) { return $ConfiguredUrl }
+
+  $dataHome = $env:SYNAPTEX_HOME
+  if ([string]::IsNullOrWhiteSpace($dataHome)) {
+    $dataHome = Join-Path $env:APPDATA 'Synaptex'
+  }
+  $configPath = Join-Path ([IO.Path]::GetFullPath($dataHome)) 'config.json'
+  $healthHost = '127.0.0.1'
+  $port = 4318
+  if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+    try {
+      $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+      if ($config.server.host) { $healthHost = [string]$config.server.host }
+      if ($config.server.port) { $port = [int]$config.server.port }
+    } catch {
+      Write-Warning "Could not read server settings from $configPath. Using $healthHost`:$port."
+    }
+  }
+  if ($healthHost -notin @('127.0.0.1', 'localhost', '::1', '[::1]')) {
+    throw "Configured server.host must be a loopback address, got: $healthHost"
+  }
+  if ($healthHost.Contains(':') -and -not $healthHost.StartsWith('[')) {
+    $urlHost = "[$healthHost]"
+  } else {
+    $urlHost = $healthHost
+  }
+  return "http://$urlHost`:$port/health"
 }
 
 function Get-SynaptexServeProcesses {
   param([string]$InstallPrefix)
   $cliPath = [IO.Path]::GetFullPath((Join-Path $InstallPrefix 'node_modules\@synaptex\cli\dist\src\cli.js'))
+  $mainPath = [IO.Path]::GetFullPath((Join-Path $InstallPrefix 'node_modules\@synaptex\cli\dist\src\server\main.js'))
   $shimPath = [IO.Path]::GetFullPath((Join-Path $InstallPrefix 'synaptex.cmd'))
   $cliPattern = [regex]::Escape($cliPath)
+  $mainPattern = [regex]::Escape($mainPath)
   $shimPattern = [regex]::Escape($shimPath)
   return @(Get-CimInstance Win32_Process |
     Where-Object {
       if (-not $_.CommandLine) { return $false }
       $line = $_.CommandLine -replace '\\+', '\'
-      (($line -match "$cliPattern.*\bserve\b") -or ($line -match "$shimPattern.*\bserve\b"))
+      (($line -match "$cliPattern.*\bserve\b") -or
+       ($line -match "$mainPattern") -or
+       ($line -match "$shimPattern.*\bserve\b"))
     })
 }
 
 function Stop-CurrentSynaptex {
-  param([string]$InstallPrefix)
+  param([string]$InstallPrefix, [string]$ServiceHealthUrl)
   $processes = @(Get-SynaptexServeProcesses $InstallPrefix)
+  if ($processes.Count -eq 0) { return }
+
+  # 优先走服务已有的优雅关闭接口，超时后再强制结束，避免升级时直接中断 SQLite 写入。
+  $shutdownUrl = $ServiceHealthUrl.Replace('/health/', '/api/shutdown').Replace('/health', '/api/shutdown')
+  try {
+    Invoke-RestMethod -Uri $shutdownUrl -Method Post -ContentType 'application/json' -Headers @{ 'X-Synaptex-Request' = '1' } -Body '{}' -TimeoutSec 3 | Out-Null
+  } catch {
+    # 旧版本可能没有关闭接口，继续等待并在超时后强制结束匹配进程。
+    $null = $null
+  }
   foreach ($process in $processes) {
-    Write-Host "Stopping Synaptex process PID $($process.ProcessId)"
-    Stop-Process -Id $process.ProcessId -Force
+    Write-Host "Stopping Synaptex process PID $($process.ProcessId) gracefully"
   }
   $deadline = (Get-Date).AddSeconds(10)
   do {
@@ -98,7 +155,17 @@ function Stop-CurrentSynaptex {
     if ($remaining.Count -eq 0) { return }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
-  throw 'The old Synaptex service process did not exit within 10 seconds'
+  foreach ($process in @(Get-SynaptexServeProcesses $InstallPrefix)) {
+    Write-Host "Force stopping Synaptex process PID $($process.ProcessId)"
+    Stop-Process -Id $process.ProcessId -Force
+  }
+  $deadline = (Get-Date).AddSeconds(5)
+  do {
+    $remaining = @(Get-SynaptexServeProcesses $InstallPrefix)
+    if ($remaining.Count -eq 0) { return }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw 'The old Synaptex service process did not exit after graceful and forced shutdown'
 }
 
 function Wait-Health {
@@ -122,6 +189,7 @@ function Wait-Health {
 Assert-NodeVersion
 $repo = Resolve-CheckedPath (Join-Path $PSScriptRoot '..')
 $prefixPath = Resolve-CheckedPath $Prefix
+$resolvedHealthUrl = Resolve-HealthUrl $HealthUrl
 $deployRoot = Resolve-CheckedPath (Join-Path $repo '.tmp\deploy')
 $archive = $null
 
@@ -147,18 +215,30 @@ if ($PackagePath) {
 if ($archive) { Assert-PackageArchive $archive }
 
 if ($WhatIf) {
-  Write-Host "WhatIf: stop Synaptex serve under $prefixPath, install $archive, enable the logon task, and check $HealthUrl."
+  Write-Host "WhatIf: stop Synaptex serve under $prefixPath, install $archive, enable the logon task, and check $resolvedHealthUrl."
   exit 0
 }
 
-Stop-CurrentSynaptex $prefixPath
+Stop-CurrentSynaptex $prefixPath $resolvedHealthUrl
 New-Item -ItemType Directory -Force -Path $prefixPath | Out-Null
 Invoke-Npm @('install', '--global', '--prefix', $prefixPath, '--force', $archive)
 
 $cli = Resolve-CheckedPath (Join-Path $prefixPath 'synaptex.cmd') -MustExist
-& $cli autostart enable
-Stop-IfFailed 'enabling the Synaptex logon task'
+${previousNpmPrefix} = $env:SYNAPTEX_NPM_PREFIX
+try {
+  # autostart derives the command path from this variable. Keep custom -Prefix and
+  # the generated task in sync instead of silently falling back to LOCALAPPDATA.
+  $env:SYNAPTEX_NPM_PREFIX = $prefixPath
+  & $cli autostart enable
+  Stop-IfFailed 'enabling the Synaptex logon task'
+} finally {
+  if ($null -eq ${previousNpmPrefix}) {
+    Remove-Item Env:SYNAPTEX_NPM_PREFIX -ErrorAction SilentlyContinue
+  } else {
+    $env:SYNAPTEX_NPM_PREFIX = ${previousNpmPrefix}
+  }
+}
 Start-ScheduledTask -TaskName 'Synaptex'
-Wait-Health $HealthUrl $HealthTimeoutSeconds
+Wait-Health $resolvedHealthUrl $HealthTimeoutSeconds
 
 Write-Host 'Synaptex user-directory update completed.'

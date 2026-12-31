@@ -14,9 +14,8 @@
 ## 当前知识入口
 
 - [Node 运行环境](../knowledge/node-runtime.md)
+- [用户目录部署](../knowledge/deployment.md)
 - [运行架构](../knowledge/architecture.md)
 - [项目接入](../knowledge/project-access.md)
 - [维护指南](../knowledge/maintenance.md)
 - [测试与探针安全](../knowledge/testing-safety.md)
-
-已完成的 Node 包部署验收已经提炼到上述知识文档，原始过程记录放在 `archive/verification/`。

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/release.mjs — Synaptex 发布前检查 / 预发布 dry-run（M1.4-T3，纯 Node ESM，零第三方依赖）。
+ * scripts/release.mjs — Synaptex 发布前检查 / 预发布 dry-run（纯 Node ESM，零第三方依赖）。
  *
  * 用途：发布 npm 包前/`prepublishOnly` 里跑的一组可复算检查；只读仓库、不联网、不写用户目录。
  * 本脚本**绝不执行 npm publish**：真正发布（内网 registry + 凭据）必须人工执行。
@@ -63,7 +63,7 @@ const STATUS = Object.freeze({ PASS: 'PASS', FAIL: 'FAIL', WARN: 'WARN', SKIP: '
 /** 递归防护标记：本脚本 spawn npm 时设置；再次被嵌套调起时据此跳过 spawn 类检查。 */
 const ACTIVE_ENV = 'SYNAPTEX_RELEASE_ACTIVE';
 
-/** package.json#files 必须包含的白名单项（T1 已定的发布面）。 */
+/** package.json#files 必须包含的白名单项。 */
 const REQUIRED_PACKAGE_FILES = Object.freeze([
   'dist',
   'profiles',
@@ -74,6 +74,11 @@ const REQUIRED_PACKAGE_FILES = Object.freeze([
   'LICENSE',
   'NOTICE',
 ]);
+
+/** 用户安装和 Windows 更新脚本依赖的包身份契约。 */
+const REQUIRED_PACKAGE_NAME = '@synaptex/cli';
+const REQUIRED_NODE_ENGINES = '>=24.9.0 <25 || >=26.0.0 <27';
+const REQUIRED_USER_BIN = 'npm-shim.js';
 
 /** `npm pack` 清单必须包含的内容（匹配函数对目录用前缀，对文件用精确路径）。 */
 const REQUIRED_PACK_INCLUDES = Object.freeze([
@@ -340,6 +345,24 @@ function checkPackageJson(ctx) {
     'package.json 合法 JSON',
     `${name}${version ? `@${version}` : ''}（${displayPath(ctx.pkgPath)}）`,
   );
+
+  if (pkg.name !== REQUIRED_PACKAGE_NAME) {
+    addRow(ctx, STATUS.FAIL, '包身份', `name 必须为 ${REQUIRED_PACKAGE_NAME}，实际为 ${JSON.stringify(pkg.name)}`);
+  } else {
+    addRow(ctx, STATUS.PASS, '包身份', REQUIRED_PACKAGE_NAME);
+  }
+
+  if (pkg.engines?.node !== REQUIRED_NODE_ENGINES) {
+    addRow(ctx, STATUS.FAIL, 'Node 引擎约束', `必须为 ${REQUIRED_NODE_ENGINES}，实际为 ${JSON.stringify(pkg.engines?.node)}`);
+  } else {
+    addRow(ctx, STATUS.PASS, 'Node 引擎约束', REQUIRED_NODE_ENGINES);
+  }
+
+  if (pkg.bin?.synaptex !== REQUIRED_USER_BIN) {
+    addRow(ctx, STATUS.FAIL, '用户命令入口', `bin.synaptex 必须为 ${REQUIRED_USER_BIN}，实际为 ${JSON.stringify(pkg.bin?.synaptex)}`);
+  } else {
+    addRow(ctx, STATUS.PASS, '用户命令入口', `synaptex → ${REQUIRED_USER_BIN}`);
+  }
 
   // version：合法 semver
   if (!version) {
@@ -746,7 +769,7 @@ function runChecks(ctx) {
 
 function renderHeader(ctx) {
   const lines = [];
-  lines.push('[release] Synaptex 发布前检查（M1.4-T3）');
+  lines.push('[release] Synaptex 发布前检查');
   const rootNote = ctx.root === REPO_ROOT ? '' : '（--root 演练副本，不是本仓库）';
   lines.push(
     `[release] 动作=${ctx.opts.dryRun ? '--dry-run（先 --check，再打印发布计划）' : '--check'} root=${ctx.root}${rootNote}`,
@@ -807,7 +830,7 @@ function renderPlan(ctx, exitCode) {
   lines.push('  4. npm pack --pack-destination .tmp/release-pack');
   lines.push('     产出本地 tgz 供安装冒烟（写入 <repo>/.tmp/，不入库）');
   lines.push('  5. 干净目录安装 + 服务入口冒烟（plan §6.3）');
-  lines.push('     新机器/临时目录安装 tgz（维护者操作；T7 起包内无用户 bin，不做全局安装）后跑' +
+  lines.push('     新机器/临时目录安装 tgz（维护者操作；验证 .bin/synaptex --help 和服务入口）后跑' +
     ' node dist/src/server/main.js 并检查 /health 200；真实 KB 冒烟需 live OpenViking，属发布前人工门禁');
   lines.push('  6. npm publish --dry-run --registry <内网 registry>');
   lines.push('     人工：需要内网 registry 地址与凭据（仓库未配置；403/OTP 由人处理）');

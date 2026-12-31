@@ -1,7 +1,7 @@
 // 以 parseSections 的原始标题定位证据。多跳题要求同时找到所有标注章节。
 // 仅用于检索后的评测，题型与证据不参与分词、建边、召回或排序。
 const architecture = 'docs/knowledge/architecture.md';
-const acceptance = 'docs/evaluation/verification/deployment-acceptance.md';
+const deployment = 'docs/knowledge/deployment.md';
 const quality = 'docs/evaluation/verification/quality-evaluation.md';
 const retrieval = 'docs/evaluation/verification/retrieval-experiments.md';
 const safety = 'docs/knowledge/testing-safety.md';
@@ -37,8 +37,8 @@ export const engineCases: Array<{
     expected: [[retrieval, 'B　故障回退']],
   },
   {
-    kind: 'symbol', query: 'parcelApproval 这个符号在真机验收时读回的文件和行号是什么？',
-    expected: [[acceptance, 'Windows 真实安装和服务']],
+    kind: 'semantic', query: '更新脚本会先校验 npm 包中的哪些用户和服务入口？',
+    expected: [[deployment, '更新脚本先验证包再替换服务']],
   },
   {
     kind: 'symbol', query: 'scan_all() 被改成 scanall() 的缺陷修复后，摘要还会移除什么前缀？',
@@ -73,8 +73,8 @@ export const engineCases: Array<{
     expected: [[architecture, 'CodeGraph 检测缓存']],
   },
   {
-    kind: 'semantic', query: 'Windows 安装包如何验证服务健康、更新回滚和卸载数据保留？',
-    expected: [[acceptance, 'Windows 真实安装和服务']],
+    kind: 'semantic', query: 'Windows 更新如何优雅停止服务、按配置端口检查健康，并在失败时恢复？',
+    expected: [[deployment, '更新脚本先验证包再替换服务']],
   },
   {
     kind: 'semantic', query: '哪种切词方法可以同时找到两个汉字的短词、数字和带符号的文件名？实测六题命中了几道？',
@@ -101,12 +101,12 @@ export const engineCases: Array<{
     expected: [[quality, '多跳覆盖的评估标准'], [quality, 'O5 诊断与独立候选']],
   },
   {
-    kind: 'multi', query: '合成题每类留出几道单独验收？部署时复跑的 O4 三种检索策略的 p95 各是多少？',
-    expected: [[quality, '语料和执行边界'], [acceptance, '质量复跑和限制']],
+    kind: 'multi', query: '合成题每类留出几道单独验收？用户目录安装支持哪些 Node 版本？',
+    expected: [[quality, '语料和执行边界'], [deployment, '用户目录安装需要现有 Node']],
   },
   {
-    kind: 'multi', query: '控制台主题手动选择存在哪个键下？部署验收中浏览器五组回归的证据包含多少张截图？',
-    expected: [[operations, '如何切换浅色和深色主题'], [acceptance, '浏览器与模拟范围']],
+    kind: 'multi', query: '控制台主题手动选择存在哪个键下？Windows 登录任务如何避免自定义 npm 前缀失效？',
+    expected: [[operations, '如何切换浅色和深色主题'], [deployment, 'Windows 登录后自启动只属于当前用户']],
   },
   {
     kind: 'multi', query: '如何按 README 指定升级前要备份的数据目录？其中的工作区文件若出现重复路径，读取时会怎样处理？',
@@ -117,20 +117,20 @@ export const engineCases: Array<{
     expected: [['README.md', '测试与探针安全'], [safety, '3. 安全 CLI 探针：`scripts/cli-probe.mjs`']],
   },
   {
-    kind: 'multi', query: '真机 CodeGraph 同步后找到的新增符号叫什么？工作区判断索引过期和执行同步各限时几秒？',
-    expected: [[acceptance, 'Windows 真实安装和服务'], [architecture, 'CodeGraph 新鲜度与同步']],
+    kind: 'multi', query: '更新脚本如何验证包并停止旧服务？工作区判断索引过期和执行同步各限时几秒？',
+    expected: [[deployment, '更新脚本先验证包再替换服务'], [architecture, 'CodeGraph 新鲜度与同步']],
   },
   {
-    kind: 'multi', query: '测试连接后应当保留哪些草稿？部署验收中把控制台脚本换回哪次提交能复现 URL 复原？',
-    expected: [[architecture, '模型参数和连接测试'], [acceptance, '浏览器与模拟范围']],
+    kind: 'multi', query: '测试连接后应当保留哪些草稿？自定义 npm 前缀启用登录任务前需要设置什么？',
+    expected: [[architecture, '模型参数和连接测试'], [deployment, 'Windows 登录后自启动只属于当前用户']],
   },
   {
     kind: 'multi', query: '开发对照里只有哪些 HTTP 错误允许本地全文回退？正式服务会为该远端实验创建全文表或升级数据库吗？',
     expected: [[retrieval, 'B　故障回退'], [architecture, '本地索引和远端实验的区别']],
   },
   {
-    kind: 'multi', query: '发布清单精确检查几个 Web 文件？最终远端验收时哪条任务运行了安装后的浏览器回归，耗时多久？',
-    expected: [[architecture, 'Web 静态文件和发布清单'], [acceptance, '远端验收结论']],
+    kind: 'multi', query: '发布清单精确检查几个 Web 文件？旧版 Synaptex.exe MCP 配置何时允许迁移？',
+    expected: [[architecture, 'Web 静态文件和发布清单'], [deployment, '旧配置迁移保持最小边界']],
   },
   {
     kind: 'absent', query: '工作区路径映射导入 Excel 模板的第一行要求填哪些列名？', expected: [],

@@ -1,5 +1,5 @@
 /**
- * 入口共享的优雅退出等待（服务入口 `src/server/main.ts` 使用；T7 已删除 CLI `start`）。
+ * 入口共享的优雅退出等待，服务入口 `src/server/main.ts` 和 HTTP 关闭请求共用。
  *
  * 首次 SIGINT/SIGTERM（或宿主经 `register` 注入的 `/api/shutdown` 触发）→ 打印一行 →
  * 移除两个信号监听器 → await close() → resolve(0)，因此顶层 `await` 正常收口、进程退出码 0。

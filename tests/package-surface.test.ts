@@ -1,5 +1,5 @@
 /**
- * T7 包面与用户面契约（静态 + 真实进程）。
+ * 包面与用户面契约（静态 + 真实进程）。
  *
  * 断言「已落地」的事实而不是形状：`package.json` 提供用户 bin、保留内部 scripts、`files` 白名单未缩水、
  * README 用户章节零裸命令、已删命令真实 exit 2、AGENTS 与新入口一致。
@@ -82,7 +82,7 @@ function findForbiddenCliLines(text: string): string[] {
   return violations;
 }
 
-describe('T7 包面与用户面契约', () => {
+describe('包面与用户面契约', () => {
   it('package.json：提供 synaptex 用户入口、无 check/start scripts，serve 指向服务入口', () => {
     const pkg = readPackage();
     assert.deepEqual(pkg.bin, { synaptex: 'npm-shim.js' }, '包内必须提供隐藏窗口 shim 用户入口');
@@ -132,7 +132,7 @@ describe('T7 包面与用户面契约', () => {
       'node dist/src/cli.js check',
       'npm run serve',
       'MCP 客户端指向 http://127.0.0.1:4318/mcp',
-      '包内无 `synaptex` 可执行入口',
+      'npm 包提供 `synaptex` 用户入口 shim',
       'POST /api/index/rebuild',
       '@synaptex/cli',
       'synaptex_answer 工具',
@@ -180,7 +180,7 @@ describe('T7 包面与用户面契约', () => {
 
   it('AGENTS.md：门禁段与新入口一致（服务入口 + 探针 + 内部命令）', () => {
     const text = readFileSync(AGENTS_PATH, 'utf8');
-    assert.match(text, /无用户 CLI/);
+    assert.match(text, /提供 HTTP、Web 控制台、MCP 和 `synaptex` 用户命令入口/);
     assert.match(text, /npm run serve/);
     assert.match(text, /dist\/src\/server\/main\.js/);
     assert.match(text, /cli-probe\.mjs/);

@@ -29,6 +29,12 @@ test('user update script orders package validation before service replacement an
     '& $cli autostart enable',
     "Start-ScheduledTask -TaskName 'Synaptex'",
     'Invoke-RestMethod -Uri $Url',
+    '$env:SYNAPTEX_NPM_PREFIX = $prefixPath',
+    '/api/shutdown',
+    'X-Synaptex-Request',
+    "-ContentType 'application/json'",
+    'package/dist/src/npm-shim.js',
+    'dist\\src\\server\\main.js',
   ]) {
     assert.ok(text.includes(fragment), `missing update stage: ${fragment}`);
   }

@@ -63,13 +63,21 @@ export function launcherPath(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(dataHome(env), 'autostart-launcher.vbs');
 }
 
-export function launcherScript(command: string, nodePath = process.execPath): string {
+export function launcherScript(command: string, nodePath = process.execPath, synaptexHome?: string): string {
   const cliPath = path.win32.join(path.win32.dirname(command), 'node_modules', '@synaptex', 'cli', 'dist', 'src', 'cli.js');
   const run = `"${nodePath}" "${cliPath}" serve`.replaceAll('"', '""');
+  const home = synaptexHome?.trim();
+  if (home !== undefined && /[\r\n]/.test(home)) {
+    throw new Error('SYNAPTEX_HOME 不能包含换行');
+  }
+  const environmentLine = home === undefined
+    ? undefined
+    : `shell.Environment("Process")("SYNAPTEX_HOME") = "${home.replaceAll('"', '""')}"`;
   return [
     'Option Explicit',
     'Dim shell',
     'Set shell = CreateObject("WScript.Shell")',
+    ...(environmentLine === undefined ? [] : [environmentLine]),
     `shell.Run "${run}", 0, False`,
     '',
   ].join('\r\n');
@@ -79,7 +87,7 @@ function writeLauncher(env: NodeJS.ProcessEnv, command: string): void {
   const target = launcherPath(env);
   mkdirSync(path.dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}.tmp`;
-  writeFileSync(temporary, launcherScript(command), { encoding: 'utf8' });
+  writeFileSync(temporary, launcherScript(command, process.execPath, dataHome(env)), { encoding: 'utf8' });
   renameSync(temporary, target);
 }
 

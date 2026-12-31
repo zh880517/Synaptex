@@ -5,7 +5,7 @@
 # 范围说明：
 #   - 单测全程用 fake/mock，不连真实 OpenViking/KB；真实 KB 冒烟走发布前人工门禁。
 #   - 不引用 secrets、不执行 npm publish、不写用户目录；安装冒烟只写仓库 .tmp 下的独占目录。
-#   - T7 起包内无用户 CLI bin：安装冒烟只验证服务入口 `dist/src/server/main.js`。
+#   - npm 包同时提供 `synaptex` 用户 shim 和服务入口，安装冒烟验证两者以及服务健康。
 name: CI
 
 on:
@@ -71,8 +71,8 @@ jobs:
         run: npm pack --dry-run
 
       - name: Service entry smoke (/health)
-        # 只验证发布包中的服务入口，不模拟用户级安装。
-        # T7 起包内无用户 bin：断言服务入口存在、无 .bin/synaptex、启动后 /health 200、
+        # 验证发布包中的用户入口和服务入口，不模拟全局用户目录安装。
+        # 断言 .bin/synaptex 可执行帮助、服务入口启动后 /health 200、
         # SIGTERM 优雅退出并释放端口。测试文件只放仓库 .tmp 下的本次运行目录，不污染工作区。
         shell: bash
         run: |
@@ -102,7 +102,9 @@ jobs:
           main_js="$pkg_dir/dist/src/server/main.js"
           test -f "$main_js"                                  # files:["dist",...] 带上服务入口
           test -f "$pkg_dir/dist/src/cli.js"                  # 内部维护入口仍在（release.mjs 断言）
-          test ! -e "$smoke_dir/node_modules/.bin/synaptex"   # 无用户 bin（T7 验收 A）
+          test -e "$smoke_dir/node_modules/.bin/synaptex"     # npm 包的用户入口
+          "$smoke_dir/node_modules/.bin/synaptex" --help > "$smoke_dir/cli-help.txt"
+          grep -Eq '用法: synaptex' "$smoke_dir/cli-help.txt"
 
           # 3) 服务入口冒烟：启动 → /health 200 → SIGTERM → 退出码 0 → 端口释放。
           port="$(node -e "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
