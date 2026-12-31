@@ -41,6 +41,8 @@ function safeIndex(root: string): boolean {
 /** 概览只查看状态，不执行请求期的自动 sync。只有显式启用才允许 init。 */
 export class ProjectGraph {
   private readonly running = new Map<string, Promise<ProjectGraphStatus>>();
+  /** 同一工作区的只读状态检查单飞，避免并发 CLI 进程争抢同一个 SQLite 索引。 */
+  private readonly statusInFlight = new Map<string, Promise<ProjectGraphStatus>>();
 
   constructor(
     private readonly locate: () => CodeGraphCommand | undefined = locateCodeGraphCli,
@@ -50,8 +52,15 @@ export class ProjectGraph {
   async status(root: string): Promise<ProjectGraphStatus> {
     const key = workspacePathKey(root);
     if (this.running.has(key)) return initializing();
-    const result = await this.check(normalizeWorkspacePath(root), false);
-    return this.running.has(key) ? initializing() : result;
+    const existing = this.statusInFlight.get(key);
+    if (existing !== undefined) return existing;
+    const task = this.check(normalizeWorkspacePath(root), false).then(result => (
+      this.running.has(key) ? initializing() : result
+    )).finally(() => {
+      if (this.statusInFlight.get(key) === task) this.statusInFlight.delete(key);
+    });
+    this.statusInFlight.set(key, task);
+    return task;
   }
 
   async enable(root: string): Promise<ProjectGraphStatus> {

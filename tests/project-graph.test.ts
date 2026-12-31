@@ -40,6 +40,30 @@ test('已有索引需要重建时单独提示，不误报未启用或主动重�
   assert.ok(!result.canInitialize);
 });
 
+test('同一工作区并发状态检查只启动一个 CodeGraph CLI 进程', async t => {
+  const root = project(t);
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const graph = new ProjectGraph(locate, async (_, args) => {
+    calls++;
+    assert.deepEqual(args, ['codegraph.js', 'status', '--json', root]);
+    entered();
+    await gate;
+    return ok({ initialized: true, projectPath: root });
+  });
+  const first = graph.status(root);
+  const second = graph.status(root + path.sep);
+  await started;
+  assert.equal(calls, 1);
+  release();
+  assert.deepEqual(await first, { enabled: true, running: false, message: '已启用' });
+  assert.deepEqual(await second, { enabled: true, running: false, message: '已启用' });
+  assert.equal(calls, 1);
+});
+
 test('同一项目重复点击仅初始化一次，等待退出再确认，不阻塞另一个项目', async t => {
   const root = project(t);
   const other = project(t);
