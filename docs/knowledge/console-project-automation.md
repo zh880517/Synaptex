@@ -14,7 +14,7 @@
 
 ## CodeGraph 状态检查合并同一工作区的并发请求
 
-服务台检查同一工作区的 CodeGraph 状态时会共享在途检查，只启动一个 CLI 状态进程并把结果返回给并发请求。这样重复打开页面或刷新状态不会同时争抢同一个 CodeGraph SQLite 索引；单次检查仍受 CodeGraph 状态命令的超时限制，超时后可再次刷新。
+服务台检查同一工作区的 CodeGraph 状态时会共享在途检查，只启动一个 CLI 状态进程并把结果返回给并发请求。这样重复打开页面或刷新状态不会同时争抢同一个 CodeGraph SQLite 索引；单次检查默认等待 60 秒，可用 `SYNAPTEX_CODEGRAPH_STATUS_TIMEOUT_MS` 调整为 1 到 120000 毫秒，超时后可再次刷新。状态检查保持只读，不会启动 CodeGraph watcher。
 
 ## 文档列表按一级标题显示文档名
 

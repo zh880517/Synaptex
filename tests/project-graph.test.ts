@@ -47,8 +47,10 @@ test('同一工作区并发状态检查只启动一个 CodeGraph CLI 进程', as
   const started = new Promise<void>(resolve => { entered = resolve; });
   const gate = new Promise<void>(resolve => { release = resolve; });
   let calls = 0;
-  const graph = new ProjectGraph(locate, async (_, args) => {
+  let runOptions: Parameters<CommandRunner>[2] | undefined;
+  const graph = new ProjectGraph(locate, async (_, args, options) => {
     calls++;
+    runOptions = options;
     assert.deepEqual(args, ['codegraph.js', 'status', '--json', root]);
     entered();
     await gate;
@@ -62,6 +64,18 @@ test('同一工作区并发状态检查只启动一个 CodeGraph CLI 进程', as
   assert.deepEqual(await first, { enabled: true, running: false, message: '已启用' });
   assert.deepEqual(await second, { enabled: true, running: false, message: '已启用' });
   assert.equal(calls, 1);
+  assert.equal(runOptions?.timeoutMs, 60_000);
+  assert.equal(runOptions?.env?.CODEGRAPH_NO_WATCH, '1');
+  assert.equal(runOptions?.env?.CODEGRAPH_FORCE_WATCH, '0');
+});
+
+test('服务台状态检查超时可注入，避免把长状态命令当作成功', async t => {
+  const root = project(t);
+  const graph = new ProjectGraph(locate, async () => new Promise(resolve => {
+    setTimeout(() => resolve(ok({ initialized: true, projectPath: root })), 30);
+  }), { statusTimeoutMs: 10 });
+  const result = await graph.status(root);
+  assert.match(result.message, /超时/);
 });
 
 test('同一项目重复点击仅初始化一次，等待退出再确认，不阻塞另一个项目', async t => {

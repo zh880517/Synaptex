@@ -14,7 +14,8 @@ export interface ProjectGraphStatus {
   message: string;
 }
 
-const STATUS_MS = 30_000;
+const DEFAULT_STATUS_MS = 60_000;
+const MAX_STATUS_MS = 120_000;
 const INIT_MS = 30 * 60_000;
 const inactive = (message: string, canInitialize = false): ProjectGraphStatus =>
   ({ enabled: false, running: false, message, canInitialize });
@@ -43,11 +44,20 @@ export class ProjectGraph {
   private readonly running = new Map<string, Promise<ProjectGraphStatus>>();
   /** 同一工作区的只读状态检查单飞，避免并发 CLI 进程争抢同一个 SQLite 索引。 */
   private readonly statusInFlight = new Map<string, Promise<ProjectGraphStatus>>();
+  private readonly statusTimeoutMs: number;
 
   constructor(
     private readonly locate: () => CodeGraphCommand | undefined = locateCodeGraphCli,
     private readonly run: CommandRunner = defaultCommandRunner,
-  ) {}
+    options: { statusTimeoutMs?: number } = {},
+  ) {
+    const configured = Number(process.env.SYNAPTEX_CODEGRAPH_STATUS_TIMEOUT_MS);
+    this.statusTimeoutMs = options.statusTimeoutMs !== undefined
+      ? Math.max(1, Math.min(MAX_STATUS_MS, Math.floor(options.statusTimeoutMs)))
+      : Number.isInteger(configured) && configured > 0 && configured <= MAX_STATUS_MS
+        ? configured
+        : DEFAULT_STATUS_MS;
+  }
 
   async status(root: string): Promise<ProjectGraphStatus> {
     const key = workspacePathKey(root);
@@ -77,11 +87,18 @@ export class ProjectGraph {
       if (!safeIndex(root)) return inactive('请检查工作区与 CodeGraph 目录，不能使用链接或用户根目录。');
       const cli = this.locate();
       if (!cli) return inactive('服务未找到 CodeGraph CLI。请检查服务账户的 PATH 或设置 SYNAPTEX_CODEGRAPH_PATH，重启服务后刷新。');
-      // 1.6.7 在禁用监听时会为 --yes 自动安装 Git 钩子。仅在本次进程关闭该回退。
+      // 1.6.7 在禁用监听时会为 --yes 自动安装 Git 钩子。仅 init 允许开启 watcher，
+      // status 必须保持只读，避免多个状态检查争抢大型 SQLite 索引。
       const run: CommandRunner = (command, args, options) => this.run(command, args, {
-        ...options, env: { ...process.env, DO_NOT_TRACK: '1', CODEGRAPH_NO_WATCH: '0', CODEGRAPH_FORCE_WATCH: '1' },
+        ...options,
+        env: {
+          ...process.env,
+          DO_NOT_TRACK: '1',
+          CODEGRAPH_NO_WATCH: args.includes('init') ? '0' : '1',
+          CODEGRAPH_FORCE_WATCH: args.includes('init') ? '1' : '0',
+        },
       });
-      const result = await runCommand(run, cli.command, [...cli.args, 'status', '--json', root], STATUS_MS);
+      const result = await runCommand(run, cli.command, [...cli.args, 'status', '--json', root], this.statusTimeoutMs);
       if (result.timedOut) return inactive('CodeGraph 状态检查超时，请稍后刷新。');
       const status = result.exitCode === 0 ? parseCodeGraphStatus(result.stdout) : undefined;
       if (typeof status?.initialized !== 'boolean') return inactive('无法读取 CodeGraph 状态，请检查服务账户的 CLI 路径、执行权限和索引。');

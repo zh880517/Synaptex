@@ -52,4 +52,4 @@ CodeGraph 用于回答时查证代码，不参与文档排序。仅查 Markdown 
 
 ## 工作区代码索引已启用但回答说找不到代码
 
-先在工作区概览刷新 CodeGraph 状态，再重新提问。大型 CodeGraph 索引的状态检查可能需要数秒，服务默认等待 15 秒；仍然超时通常是服务账户无法访问索引目录或 CLI，检查服务日志中的 `status timeout`、`status failed`，修复权限或 PATH 后重启服务。需要更长检查时间时，可在服务启动环境设置 `SYNAPTEX_CODEGRAPH_STATUS_TIMEOUT_MS`，取 1 到 30000 的毫秒数。
+先在工作区概览刷新 CodeGraph 状态，再重新提问。工作区回答流程的 CodeGraph 新鲜度检查默认等待 15 秒，仍然超时通常是服务账户无法访问索引目录或 CLI，检查服务日志中的 `status timeout`、`status failed`，修复权限或 PATH 后重启服务。服务台概览的状态检查默认等待 60 秒，取 1 到 120000 毫秒的 `SYNAPTEX_CODEGRAPH_STATUS_TIMEOUT_MS` 可调整该检查预算。
