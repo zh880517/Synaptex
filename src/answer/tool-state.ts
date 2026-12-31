@@ -1,4 +1,5 @@
 import type { AnswerBudget } from '../types.js';
+import { normalizeExactQuery } from '../cache/key.js';
 
 /** workspace 分支额外工具限额（plan §3.5 ToolStateExtras）。 */
 export interface ToolStateExtras {
@@ -102,16 +103,16 @@ export class ToolState {
   }
 
   /** 命中返回缓存结果并记一次 hit；未命中返回 undefined。 */
-  cachedSearch(query: string): string | undefined {
-    const key = searchCacheKey(query);
+  cachedSearch(query: string, topK: number): string | undefined {
+    const key = searchCacheKey(query, topK);
     const cached = this.searchCache.get(key);
     if (cached === undefined) return undefined;
     this.searchCacheHits += 1;
     return cached;
   }
 
-  cacheSearch(query: string, result: string): void {
-    this.searchCache.set(searchCacheKey(query), result);
+  cacheSearch(query: string, topK: number, result: string): void {
+    this.searchCache.set(searchCacheKey(query, topK), result);
   }
 
   snapshot(): {
@@ -139,9 +140,9 @@ export class ToolState {
   }
 }
 
-/** search 结果缓存 key：trim + 小写 + 压缩空白，避免同义查询重复打网关。 */
-export function searchCacheKey(query: string): string {
-  return query.trim().toLowerCase().replace(/\s+/g, ' ');
+/** search 结果缓存 key：保留精确查询语义，只归一化 Unicode、首尾和连续空白，并包含 topK。 */
+export function searchCacheKey(query: string, topK: number): string {
+  return `${normalizeExactQuery(query)}\u0000${topK}`;
 }
 
 function cacheKey(uri: string, heading: string): string {

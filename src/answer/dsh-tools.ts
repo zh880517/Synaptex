@@ -56,7 +56,7 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
         name: 'knowledge_search',
         description: workspace
           ? '搜索知识库章节，返回 uri、heading 与短片段；需要更多内容时再用 knowledge_expand。'
-          : '搜索战斗代码知识库的章节，返回 uri、heading 与短片段。需要更多内容时再用 knowledge_expand；相同 query 重复调用会命中缓存。',
+          : '搜索战斗代码知识库的章节，返回 uri、heading 与短片段。需要更多内容时再用 knowledge_expand；相同 query 和 topK 重复调用会命中缓存。',
         parameters: {
           query: { type: 'string', required: true, description: '搜索问题' },
           topK: { type: 'number', description: `返回条数，1~${SEARCH_TOPK_CAP}，缺省 8` },
@@ -66,7 +66,8 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
           render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
         },
         async execute(args: { query: string; topK?: number }): Promise<string> {
-          const cachedResult = state.cachedSearch(args.query);
+          const topK = clampSearchTopK(args.topK);
+          const cachedResult = state.cachedSearch(args.query, topK);
           if (cachedResult !== undefined) {
             log(`knowledge_search(${args.query}) -> cache hit`);
             return cachedSearchPayload(cachedResult);
@@ -77,7 +78,6 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
             log(`knowledge_search blocked: ${gate.reason}`);
             return budgetResult(gate.reason);
           }
-          const topK = clampSearchTopK(args.topK);
           const response = await withToolTimeout(
             gateway.search(args.query, topK, context),
             toolTimeoutMs,
@@ -102,7 +102,12 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
             })),
           });
           if (response.degraded || response.partial || response.error) workspace?.onIncomplete?.();
-          if (shouldCacheSearch(response)) state.cacheSearch(args.query, payload);
+          if (shouldCacheSearch({
+            degraded: response.degraded,
+            partial: response.partial,
+            error: response.error,
+            resultCount: response.results.length,
+          })) state.cacheSearch(args.query, topK, payload);
           return payload;
         },
       }));
@@ -208,9 +213,17 @@ export function toolTimeoutResult(workspace = false): string {
   });
 }
 
-/** 只有正常检索结果可写缓存；degraded 是网关故障，缓存会把一次性故障固化成“KB 无内容”。 */
-export function shouldCacheSearch(response: { degraded: boolean }): boolean {
-  return !response.degraded;
+/** 只有完整、健康且非空的检索结果可写本次回答缓存。 */
+export function shouldCacheSearch(response: {
+  degraded: boolean;
+  partial?: boolean;
+  error?: string;
+  resultCount: number;
+}): boolean {
+  return response.degraded === false
+    && response.partial !== true
+    && response.error === undefined
+    && response.resultCount > 0;
 }
 
 /** 命中 search 缓存给 agent 的返回值：保留 results 并标记 cached。 */

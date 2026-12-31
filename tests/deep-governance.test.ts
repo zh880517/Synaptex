@@ -21,6 +21,7 @@ type FakeSearchResponse = {
   results: Array<{ uri: string; heading: string; rank: number; score: number; lexical: number; snippet: string }>;
   latencyMs: number;
   degraded: boolean;
+  partial?: boolean;
   error?: string;
 };
 
@@ -107,9 +108,12 @@ test('clampSearchTopK：默认 8、范围 1~10', () => {
   assert.equal(clampSearchTopK(Number.NaN), 8);
 });
 
-test('shouldCacheSearch：只有非 degraded 结果可写缓存', () => {
-  assert.equal(shouldCacheSearch({ degraded: false }), true);
-  assert.equal(shouldCacheSearch({ degraded: true }), false);
+test('shouldCacheSearch：只有完整、非 degraded、非 partial、无 error 且非空结果可写缓存', () => {
+  assert.equal(shouldCacheSearch({ degraded: false, partial: false, error: undefined, resultCount: 1 }), true);
+  assert.equal(shouldCacheSearch({ degraded: true, partial: false, error: undefined, resultCount: 1 }), false);
+  assert.equal(shouldCacheSearch({ degraded: false, partial: true, error: undefined, resultCount: 1 }), false);
+  assert.equal(shouldCacheSearch({ degraded: false, partial: false, error: 'source failed', resultCount: 1 }), false);
+  assert.equal(shouldCacheSearch({ degraded: false, partial: false, error: undefined, resultCount: 0 }), false);
 });
 
 test('toolTimeoutResult：返回 TOOL_TIMEOUT JSON 而不是抛异常', () => {
@@ -153,7 +157,7 @@ test('knowledge_search execute：degraded 结果不写缓存，同 query 重试�
   });
 
   // 同 query 变体未被缓存：第二次仍真实调用网关并拿到正常结果。
-  const second = JSON.parse(String(await tool.execute({ query: 'foo bar' }, {})));
+  const second = JSON.parse(String(await tool.execute({ query: '  Foo   Bar ' }, {})));
   assert.equal(second.cached, undefined);
   assert.deepEqual(second.results, [{ ...HEALTHY_RESULT }]);
   assert.equal(harness.calls.length, 2);
@@ -163,6 +167,50 @@ test('knowledge_search execute：degraded 结果不写缓存，同 query 重试�
     expandCalls: 0,
     searchCacheHits: 0,
   });
+});
+
+test('knowledge_search execute：partial、error、degraded 和空结果均不写缓存', async () => {
+  const cases: Array<{ name: string; response: FakeSearchResponse }> = [
+    {
+      name: 'partial',
+      response: { query: 'same query', results: [{ ...HEALTHY_HIT }], latencyMs: 1, degraded: false, partial: true },
+    },
+    {
+      name: 'error',
+      response: { query: 'same query', results: [{ ...HEALTHY_HIT }], latencyMs: 1, degraded: false, error: 'source failed' },
+    },
+    {
+      name: 'degraded',
+      response: { query: 'same query', results: [], latencyMs: 1, degraded: true, error: 'gateway down' },
+    },
+    {
+      name: 'empty',
+      response: { query: 'same query', results: [], latencyMs: 1, degraded: false },
+    },
+  ];
+
+  for (const item of cases) {
+    let calls = 0;
+    const harness = await makeHarness(async (query) => {
+      calls += 1;
+      return calls === 1 ? { ...item.response, query } : {
+        query,
+        results: [{ ...HEALTHY_HIT }],
+        latencyMs: 1,
+        degraded: false,
+      };
+    });
+    const tool = harness.tools.get('knowledge_search');
+    assert.ok(tool);
+
+    const first = JSON.parse(String(await tool.execute({ query: 'same query', topK: 4 }, {})));
+    assert.equal(first.cached, undefined, `${item.name} response must be a cache miss`);
+    const second = JSON.parse(String(await tool.execute({ query: 'same query', topK: 4 }, {})));
+    assert.equal(second.cached, undefined, `${item.name} response must not poison the next call`);
+    const third = JSON.parse(String(await tool.execute({ query: 'same query', topK: 4 }, {})));
+    assert.equal(third.cached, true, `${item.name} healthy retry should be cached`);
+    assert.equal(calls, 2, `${item.name} should call the gateway twice`);
+  }
 });
 
 test('knowledge_search execute：正常结果缓存命中返回 cached:true 且不消耗预算，topK 封顶 10', async () => {
@@ -176,24 +224,32 @@ test('knowledge_search execute：正常结果缓存命中返回 cached:true 且�
   assert.ok(tool);
 
   const first = JSON.parse(String(await tool.execute({ query: 'Foo  Bar', topK: 50 }, {})));
-  // topK 上限从 20 降到 10：网关实际只收到 10。
+  // topK 上限从 50 降到 10：网关实际只收到 10。
   assert.equal(harness.calls[0]?.topK, 10);
   assert.equal(first.cached, undefined);
 
   // 归一化后的同 query 命中缓存：不调网关、不扣 search/tool 预算、返回 cached:true。
-  const second = JSON.parse(String(await tool.execute({ query: '  foo   bar ', topK: 10 }, {})));
+  const second = JSON.parse(String(await tool.execute({ query: '  Foo   Bar ', topK: 10 }, {})));
   assert.deepEqual(second, { cached: true, results: [{ ...HEALTHY_RESULT }] });
   assert.equal(harness.calls.length, 1);
+
+  // 同 query 的不同 topK 不复用缓存，会再次调用网关并扣一次预算。
+  const third = JSON.parse(String(await tool.execute({ query: 'Foo Bar', topK: 9 }, {})));
+  assert.equal(third.cached, undefined);
+  assert.equal(harness.calls[1]?.topK, 9);
+  const fourth = JSON.parse(String(await tool.execute({ query: '  Foo   Bar ', topK: 9 }, {})));
+  assert.deepEqual(fourth, { cached: true, results: [{ ...HEALTHY_RESULT }] });
+  assert.equal(harness.calls.length, 2);
   assert.deepEqual(harness.state.snapshot(), {
-    toolCalls: 1,
-    searchCalls: 1,
+    toolCalls: 2,
+    searchCalls: 2,
     expandCalls: 0,
-    searchCacheHits: 1,
+    searchCacheHits: 2,
   });
 
   // 未传 topK 时默认 8（另一个 query 不命中缓存，走真实网关）。
   await tool.execute({ query: 'another query' }, {});
-  assert.equal(harness.calls[1]?.topK, 8);
+  assert.equal(harness.calls[2]?.topK, 8);
 });
 
 test('knowledge_search execute：网关超时返回 TOOL_TIMEOUT JSON，不把异常抛给 agent', async () => {

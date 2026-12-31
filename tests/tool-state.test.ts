@@ -18,27 +18,29 @@ test('ToolState：search/expand/total 预算与 section 缓存', () => {
   });
 });
 
-test('ToolState：search 缓存 key 归一化（trim + 小写 + 压缩空白）', () => {
-  assert.equal(searchCacheKey('  Foo   Bar '), 'foo bar');
-  assert.equal(searchCacheKey('FOO\n\tbar'), 'foo bar');
-  assert.equal(searchCacheKey('知识库   检索'), '知识库 检索');
-  assert.equal(searchCacheKey('   '), '');
+test('ToolState：search 缓存 key 保留精确 query 并包含 topK', () => {
+  assert.equal(searchCacheKey('  Foo   Bar ', 8), 'Foo Bar\u00008');
+  assert.equal(searchCacheKey('FOO\n\tbar', 8), 'FOO bar\u00008');
+  assert.equal(searchCacheKey('知识库   检索', 10), '知识库 检索\u000010');
+  assert.equal(searchCacheKey('   ', 1), '\u00001');
 });
 
 test('ToolState：search 缓存命中计数、命中不消耗 search 预算', () => {
   const state = new ToolState({ maxToolCalls: 3, maxSearchCalls: 1, maxExpandCalls: 1 });
-  assert.equal(state.cachedSearch('Foo Bar'), undefined);
-  state.cacheSearch('  Foo   Bar ', '{"degraded":false,"results":[{"uri":"viking://x#h"}]}');
-  // 大小写/空白不同也算同一 key。
-  assert.equal(state.cachedSearch('foo BAR'), '{"degraded":false,"results":[{"uri":"viking://x#h"}]}');
-  assert.equal(state.cachedSearch('  foo bar  '), '{"degraded":false,"results":[{"uri":"viking://x#h"}]}');
+  assert.equal(state.cachedSearch('Foo Bar', 8), undefined);
+  state.cacheSearch('  Foo   Bar ', 8, '{"degraded":false,"results":[{"uri":"viking://x#h"}]}');
+  // 大小写保持精确语义，连续空白仍归一化。
+  assert.equal(state.cachedSearch('  Foo   Bar  ', 8), '{"degraded":false,"results":[{"uri":"viking://x#h"}]}');
+  assert.equal(state.cachedSearch('foo BAR', 8), undefined);
+  // 不同 topK 不复用同一缓存项。
+  assert.equal(state.cachedSearch('Foo bar', 10), undefined);
   // 未命中的 key 不增加计数。
-  assert.equal(state.cachedSearch('other query'), undefined);
+  assert.equal(state.cachedSearch('other query', 8), undefined);
   assert.deepEqual(state.snapshot(), {
     toolCalls: 0,
     searchCalls: 0,
     expandCalls: 0,
-    searchCacheHits: 2,
+    searchCacheHits: 1,
   });
   // 命中不占预算：缓存后仍能消耗唯一一次 search 预算，之后才被拦。
   assert.deepEqual(state.allowSearch(), { ok: true });
@@ -47,7 +49,7 @@ test('ToolState：search 缓存命中计数、命中不消耗 search 预算', ()
     toolCalls: 2,
     searchCalls: 1,
     expandCalls: 0,
-    searchCacheHits: 2,
+    searchCacheHits: 1,
   });
 });
 
