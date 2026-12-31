@@ -8,9 +8,9 @@
  *   结果做 `WEB_ROOT` 前缀断言（Windows 绝对路径段/反斜杠会覆盖 base，必须断言）；
  * - 扩展名白名单：不在表内一律视为不存在（`.json` 不在白名单——`web/` 没有 JSON 资产，
  *   `config.json` 之类的配置/密钥文件即使被拷进 `web/` 也不会被服务）；
- * - 不做 `realpath`：`web/` 只放仓库自己提交的普通文件（已知限制，见 docs/knowledge/architecture.md）。
+ * - 读取前解析 `WEB_ROOT` 和资源的物理路径，拒绝指向 `web/` 之外的符号链接或 junction。
  */
-import { readFile } from 'node:fs/promises';
+import { realpath, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -41,6 +41,13 @@ export const ASSET_MIME: ReadonlyMap<string, string> = new Map([
 export interface WebAsset {
   readonly file: string;
   readonly mime: string;
+}
+
+/** 判断已解析的物理路径是否严格位于资源根目录之下。 */
+export function isPathInside(root: string, target: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(target));
+  if (relative === '' || path.isAbsolute(relative)) return false;
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`);
 }
 
 /** 按扩展名白名单给文件配 MIME；不在白名单 → undefined。 */
@@ -89,7 +96,12 @@ export function resolveAsset(pathname: string): WebAsset | undefined {
 /** 读文件；ENOENT/EISDIR/EACCES 等一律 undefined（调用方 404）。 */
 export async function readWebAsset(asset: WebAsset): Promise<Buffer | undefined> {
   try {
-    return await readFile(asset.file);
+    const [physicalRoot, physicalFile] = await Promise.all([
+      realpath(WEB_ROOT),
+      realpath(asset.file),
+    ]);
+    if (!isPathInside(physicalRoot, physicalFile)) return undefined;
+    return await readFile(physicalFile);
   } catch {
     return undefined;
   }

@@ -6,14 +6,14 @@
  * 临时目录只用 `makeTempDir/cleanupTempDir`（`.tmp/tests`）。
  */
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { defaultConfig } from '../src/config.js';
-import { resolveAsset } from '../src/server/static.js';
+import { isPathInside, readWebAsset, resolveAsset } from '../src/server/static.js';
 import { createMemorySecretStore } from '../src/settings/llm-secret-store.js';
 import { startService } from '../src/service/index.js';
 import type { ServiceHandle } from '../src/service/index.js';
@@ -355,6 +355,28 @@ describe('web 控制台页面与静态资源（T5）', () => {
     assert.equal(resolveAsset('/settings.json'), undefined);
     // 正例：白名单内的 .css 仍可解析（避免"把所有路径都拒了"的假绿）。
     assert.equal(resolveAsset('/console.css')?.mime, 'text/css; charset=utf-8');
+  });
+
+  it('A23c：静态资源读取拒绝指向 web/ 外部的符号链接或 junction', async () => {
+    const outside = makeTempDir('web-static-outside-');
+    const holder = makeTempDir('web-static-link-');
+    const secret = path.join(outside, 'secret.css');
+    const linkDir = path.join(holder, 'linked');
+    const linked = path.join(linkDir, 'secret.css');
+    writeFileSync(secret, '.secret{content:"outside"}\n', 'utf8');
+    try {
+      symlinkSync(outside, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const physicalWebRoot = realpathSync.native(path.join(WORKSPACE_ROOT, 'web'));
+      const physicalOutside = realpathSync.native(outside);
+      assert.equal(isPathInside(physicalWebRoot, physicalOutside), false);
+      assert.equal(await readWebAsset({ file: linked, mime: 'text/css' }), undefined);
+      const normal = await readWebAsset({ file: path.join(WORKSPACE_ROOT, 'web', 'console.css'), mime: 'text/css' });
+      assert.ok(normal && normal.byteLength > 0, '正常 web 资源仍应可读取');
+    } finally {
+      unlinkSync(linkDir);
+      cleanupTempDir(holder);
+      cleanupTempDir(outside);
+    }
   });
 
   it('A24 HEAD /settings → 200 + content-length，且无 body', async () => {
