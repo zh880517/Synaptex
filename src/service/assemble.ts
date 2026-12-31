@@ -37,6 +37,8 @@ import type { WorkspaceRuntime } from '../workspace/runtime.js';
 export interface GatewayScope {
   sources: KbSource[];
   defaultProject?: string;
+  /** 可选的文档批次失效信号，供内部装配测试和工作区快照使用。 */
+  documentRevision?: AbortSignal;
 }
 
 /** 装配输入：配置 + 已解析 dataDir + 已打开的索引 + 派生 scope。 */
@@ -95,12 +97,19 @@ export function resolveGatewayScope(
   };
 }
 
-export function buildGateway(config: AppConfig, scope: GatewayScope, sections?: SectionStore): Gateway {
+export function buildGateway(
+  config: AppConfig,
+  scope: GatewayScope,
+  sections?: SectionStore,
+  log?: (message: string) => void,
+): Gateway {
   return new Gateway({
     sources: scope.sources,
     defaultProject: scope.defaultProject,
     config: config.gateway,
     sections,
+    ...(scope.documentRevision === undefined ? {} : { documentRevision: scope.documentRevision }),
+    ...(log === undefined ? {} : { log }),
   });
 }
 
@@ -289,7 +298,7 @@ export function assembleComponents(
     scope,
   };
   // 只构造裸 gateway：联邦 wrapper 由 HTTP 层安装一次（单层）。
-  const gateway = deps.createGateway?.(input) ?? buildGateway(config, scope, input.sections);
+  const gateway = deps.createGateway?.(input) ?? buildGateway(config, scope, input.sections, deps.info);
   const memoryTools = deps.createMemoryTools?.(config) ?? createMemoryTools(config);
   const llmRuntime = resolveDshLlmOptions(config, deps.dataDir, deps.profileDir);
   const answer = deps.createAnswer

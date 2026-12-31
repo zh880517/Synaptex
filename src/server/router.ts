@@ -148,7 +148,9 @@ export async function handleRequest(
       }
       const body = await readJsonObject(req);
       const { query, topK, context } = parseSearchRequest(body);
-      const response = await gateway.search(query, topK, context);
+      // 传输层会追加 queryId。先复制完整响应，避免把 transport 字段写回 Gateway
+      // 或联邦 wrapper 持有的对象，进而污染后续缓存命中。
+      const response = cloneSearchResponseForTransport(await gateway.search(query, topK, context));
       if (index) {
         try {
           response.queryId = index.logRetrieval(
@@ -279,4 +281,8 @@ export async function handleRequest(
     console.error('[synaptex] request failed:', err);
     sendJson(res, 500, { error: 'internal server error' });
   }
+}
+
+function cloneSearchResponseForTransport<T extends { results: unknown[] }>(response: T): T {
+  return structuredClone(response);
 }

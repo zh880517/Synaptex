@@ -1,6 +1,8 @@
 import { DEFAULT_ANSWER } from './defaults.js';
 import { lookup, pointer, requestContext } from '../kb/pointer.js';
 import { answerCacheVersion as defaultAnswerCacheVersion } from '../cache/version.js';
+import { answerCacheKeyVersion } from '../cache/version.js';
+import { serializeCacheLog, type CacheLogEntry } from '../cache/log.js';
 import { buildAnswerCacheKey, buildRetrievalCacheKey, normalizeTopK } from '../cache/key.js';
 import { RequestCache, SingleFlight } from '../cache/request-cache.js';
 import {
@@ -68,6 +70,8 @@ export interface AnswerServiceOptions {
   answerabilityMinScore?: number;
   /** 日志 sink（不含 `[answer]` 前缀）；缺省写入 stderr。 */
   log?: (message: string) => void;
+  /** 可选结构化缓存日志 sink。 */
+  cacheLog?: (entry: CacheLogEntry) => void;
   /** 稳定的模型标识，答案缓存开启时必填。 */
   modelId?: string;
   /** 稳定的提示词/解析器版本，答案缓存开启时必填。 */
@@ -156,6 +160,8 @@ export class AnswerService implements AnswerRunner {
   private readonly answerabilityMinLexical: number;
   private readonly answerabilityMinScore: number;
   private readonly logSink: (message: string) => void;
+  private readonly cacheLogSink: ((entry: CacheLogEntry) => void) | undefined;
+  private readonly cacheLoggingEnabled: boolean;
   private readonly workspaceAnswer: WorkspaceAnswerRunner | undefined;
   private readonly modelId: string | undefined;
   private readonly promptVersion: string | undefined;
@@ -167,6 +173,9 @@ export class AnswerService implements AnswerRunner {
   private inFlight = 0;
   /** 每个在途请求的"完成信号"（永不 reject，避免 unhandledRejection）。 */
   private readonly pending = new Set<Promise<void>>();
+  private revisionInvalidated = false;
+  private revisionAbortHandler: (() => void) | undefined;
+  private disposed = false;
 
   constructor(options: AnswerServiceOptions) {
     this.gateway = options.gateway;
@@ -184,6 +193,11 @@ export class AnswerService implements AnswerRunner {
     this.answerabilityMinLexical = options.answerabilityMinLexical ?? DEFAULT_ANSWERABILITY_MIN_LEXICAL;
     this.answerabilityMinScore = options.answerabilityMinScore ?? DEFAULT_ANSWERABILITY_MIN_SCORE;
     this.logSink = options.log ?? ((message) => { process.stderr.write(`[answer] ${message}\n`); });
+    this.cacheLogSink = options.cacheLog;
+    this.cacheLoggingEnabled = options.cacheLog !== undefined
+      || (options.answerCache !== undefined && options.answerCache !== false)
+      || (options.answerCacheOptions !== undefined && options.answerCacheOptions !== false)
+      || (options.cache !== undefined && options.cache !== false);
     this.workspaceAnswer = options.workspaceAnswer;
     this.modelId = normalizeVersion(options.modelId);
     this.promptVersion = normalizeVersion(options.promptVersion);
@@ -199,6 +213,18 @@ export class AnswerService implements AnswerRunner {
           clone: cloneCachedAnswer,
         });
         this.answerFlights = new SingleFlight<AnswerResult>();
+        const revision = this.gateway.documentRevision;
+        if (revision?.aborted) {
+          this.revisionInvalidated = true;
+        } else if (revision !== undefined) {
+          const onAbort = (): void => {
+            this.revisionInvalidated = true;
+            this.answerCache?.clear();
+            this.answerFlights?.clear();
+          };
+          this.revisionAbortHandler = onAbort;
+          revision.addEventListener('abort', onAbort, { once: true });
+        }
       } catch {
         // Cache construction is an optimization. Invalid options leave the old path intact.
       }
@@ -230,12 +256,41 @@ export class AnswerService implements AnswerRunner {
     const cache = this.answerCache;
     const flights = this.answerFlights;
     const policyInput = this.policyInput(query, requestedTopK, requestedMode, context);
-    if (cache === undefined || flights === undefined || policyInput === undefined
-      || this.hasFollowupContext(context) || !(await this.policyAllows(policyInput))) {
+    if (this.disposed || this.revisionInvalidated || this.gateway.documentRevision?.aborted) {
+      this.emitCacheLog({
+        cacheLayer: 'answer', cacheStatus: 'bypass', cacheKeyVersion: answerCacheKeyVersion,
+        cacheReason: this.disposed ? 'disposed' : 'revision', cacheAgeMs: null,
+        coalesced: false, savedCalls: 0,
+      });
+      return this.runWithRequestContext(query, topK, modeOverride, context);
+    }
+    if (cache === undefined || flights === undefined || policyInput === undefined) {
+      this.emitCacheLog({
+        cacheLayer: 'answer', cacheStatus: 'bypass', cacheKeyVersion: answerCacheKeyVersion,
+        cacheReason: policyInput === undefined ? 'policy' : 'disabled', cacheAgeMs: null,
+        coalesced: false, savedCalls: 0,
+      });
+      return this.runWithRequestContext(query, topK, modeOverride, context);
+    }
+    if (this.hasFollowupContext(context)) {
+      this.emitCacheLog({
+        cacheLayer: 'answer', cacheStatus: 'bypass', cacheKeyVersion: answerCacheKeyVersion,
+        cacheReason: 'followup', cacheAgeMs: null, coalesced: false, savedCalls: 0,
+      });
+      return this.runWithRequestContext(query, topK, modeOverride, context);
+    }
+    if (!(await this.policyAllows(policyInput))) {
+      this.emitCacheLog({
+        cacheLayer: 'answer', cacheStatus: 'bypass', cacheKeyVersion: answerCacheKeyVersion,
+        cacheReason: 'policy', cacheAgeMs: null, coalesced: false, savedCalls: 0,
+      });
       return this.runWithRequestContext(query, topK, modeOverride, context);
     }
 
     let key: string;
+    const executionContext = this.requestScopedContext(context);
+    let staleAgeMs: number | null = null;
+    let staleReason: string | undefined;
     try {
       const retrievalKey = buildRetrievalCacheKey({ query, topK: requestedTopK, context });
       key = buildAnswerCacheKey({
@@ -251,24 +306,52 @@ export class AnswerService implements AnswerRunner {
         },
         answerCacheVersion: this.answerCacheVersion,
       });
-      const cached = cache.get(key);
-      if (cached !== undefined) {
+      const cached = cache.getWithAge(key);
+      if (cached?.value !== undefined) {
         const reader = this.cacheReader(context);
-        if (reader !== undefined && verifyAnswerEvidence(cached.evidence, reader)) {
-          return responseForCached(cached, query, Math.round(performance.now() - started));
+        if (reader !== undefined && verifyAnswerEvidence(cached.value.evidence, reader)) {
+          this.emitCacheLog({
+            cacheLayer: 'answer', cacheStatus: 'hit', cacheKeyVersion: answerCacheKeyVersion,
+            cacheReason: 'hit', cacheAgeMs: cached.ageMs, coalesced: false, savedCalls: 1,
+          });
+          return responseForCached(cached.value, query, Math.round(performance.now() - started));
         }
         cache.delete(key);
+        staleAgeMs = cached.ageMs;
+        staleReason = 'revision';
+      } else if (cached?.stale === true) {
+        staleAgeMs = cached.ageMs;
+        staleReason = 'expired';
       }
     } catch {
       return this.runWithRequestContext(query, topK, modeOverride, context);
     }
+    const result = await this.runAnswerFlight(
+      flights, cache, key, query, topK, modeOverride, executionContext, requestedMode, context,
+      staleAgeMs, staleReason,
+    );
+    return cloneResultForRequest(result, query, Math.round(performance.now() - started));
+  }
 
-    const executionContext = this.requestScopedContext(context);
+  private async runAnswerFlight(
+    flights: SingleFlight<AnswerResult>,
+    cache: RequestCache<CachedAnswer>,
+    key: string,
+    query: string,
+    topK: number | undefined,
+    modeOverride: AnswerMode | undefined,
+    executionContext: SearchContext | undefined,
+    requestedMode: AnswerMode,
+    context: SearchContext | undefined,
+    staleAgeMs: number | null = null,
+    staleReason?: string,
+  ): Promise<AnswerResult> {
     const flight = flights.run(key, async () => {
       const result = await this.run(query, topK, modeOverride, executionContext);
       try {
         const evidence = this.cacheableEvidence(result, context);
-        if (evidence !== undefined) {
+        if (evidence !== undefined && !this.disposed && !this.revisionInvalidated
+          && !this.gateway.documentRevision?.aborted) {
           cache.put(key, {
             answer: result.answer,
             results: result.results,
@@ -283,7 +366,27 @@ export class AnswerService implements AnswerRunner {
       return result;
     });
     const result = await flight.promise;
-    return cloneResultForRequest(result, query, Math.round(performance.now() - started));
+    const cacheReason = result.error !== undefined
+      ? 'error'
+      : result.degraded
+        ? 'degraded'
+        : result.partial === true
+          ? 'partial'
+          : result.abstain !== undefined
+            ? 'abstain'
+            : result.answer.points.length === 0
+              ? 'empty'
+              : 'miss';
+    this.emitCacheLog({
+      cacheLayer: 'answer',
+      cacheStatus: staleAgeMs === null ? (flight.coalesced ? 'coalesced' : 'miss') : 'stale',
+      cacheKeyVersion: answerCacheKeyVersion,
+      cacheReason: staleReason ?? cacheReason,
+      cacheAgeMs: staleAgeMs,
+      coalesced: flight.coalesced,
+      savedCalls: flight.coalesced ? 1 : 0,
+    });
+    return result;
   }
 
   private runWithRequestContext(
@@ -651,12 +754,26 @@ export class AnswerService implements AnswerRunner {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
     this.answerFlights?.clear();
     this.answerCache?.dispose();
+    if (this.gateway.documentRevision !== undefined && this.revisionAbortHandler !== undefined) {
+      this.gateway.documentRevision.removeEventListener('abort', this.revisionAbortHandler);
+    }
     await Promise.allSettled([
       this.fastAnswerer.dispose?.(),
       this.deepAnswerer.dispose?.(),
     ]);
+  }
+
+  private emitCacheLog(entry: CacheLogEntry): void {
+    if (!this.cacheLoggingEnabled) return;
+    try {
+      if (this.cacheLogSink !== undefined) this.cacheLogSink(entry);
+      else this.logSink(serializeCacheLog(entry));
+    } catch {
+      // 可观测性故障不能改变回答语义。
+    }
   }
 
   private collectSections(results: readonly SearchHit[], reader: SectionStore): AnswerSection[] {

@@ -56,17 +56,26 @@ export class RequestCache<TValue = unknown> {
 
   /** 读取并刷新 LRU 顺序。TTL 从最近一次写入开始计算，不因命中而延长。 */
   get(key: string): TValue | undefined {
+    return this.getWithAge(key)?.value;
+  }
+
+  /** 读取值及其写入年龄，供内部可观测性使用。过期项返回 stale 标记并立即删除。 */
+  getWithAge(key: string): { value?: TValue; ageMs: number; stale: boolean } | undefined {
     if (this.disposed) return undefined;
     const entry = this.entries.get(key);
     if (entry === undefined) return undefined;
     const accessedAt = this.now();
     if (entry.expiresAt <= accessedAt) {
       this.entries.delete(key);
-      return undefined;
+      return { ageMs: Math.max(0, accessedAt - entry.createdAt), stale: true };
     }
     this.entries.delete(key);
     this.entries.set(key, { ...entry, lastAccessedAt: accessedAt });
-    return this.copy(entry.value);
+    return {
+      value: this.copy(entry.value),
+      ageMs: Math.max(0, accessedAt - entry.createdAt),
+      stale: false,
+    };
   }
 
   /** 判断键是否仍然有效，不复制值，也不改变 LRU 顺序。 */

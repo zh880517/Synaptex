@@ -6,7 +6,10 @@ import { OpenVikingHttpError } from './kb/openviking.js';
 import { MarkdownClient } from './kb/markdown.js';
 import { localQuery } from './kb/embedded-retrieval.js';
 import { buildRetrievalCacheKey } from './cache/key.js';
+import { retrievalCacheKeyVersion } from './cache/version.js';
+import { serializeCacheLog, type CacheLogEntry } from './cache/log.js';
 import { RequestCache, SingleFlight } from './cache/request-cache.js';
+import { drainWithTimeout } from './settings/drain.js';
 import type {
   GatewayConfig,
   GatewayRunner,
@@ -53,6 +56,9 @@ export interface GatewayOptions {
   retrievalCache?: GatewayRetrievalCacheOptions | false;
   /** `retrievalCache` 的内部简写，便于装配层注入。 */
   cache?: GatewayRetrievalCacheOptions | false;
+  /** 缓存内部日志，不包含 query、缓存键或答案正文。 */
+  log?: (message: string) => void;
+  cacheLog?: (entry: CacheLogEntry) => void;
 }
 
 export interface GatewayRetrievalCacheOptions {
@@ -92,7 +98,14 @@ export class Gateway implements GatewayRunner {
   private readonly retrievalCache: RequestCache<SearchResponse> | undefined;
   private readonly retrievalFlights: SingleFlight<SearchResponse> | undefined;
   private readonly cachePolicyVersion: string | undefined;
+  private readonly logSink: ((message: string) => void) | undefined;
+  private readonly cacheLogSink: ((entry: CacheLogEntry) => void) | undefined;
+  private readonly cacheLoggingEnabled: boolean;
+  private revisionAbortHandler: (() => void) | undefined;
   private retrievalCacheInvalidated = false;
+  private disposed = false;
+  private inFlight = 0;
+  private readonly pending = new Set<Promise<void>>();
 
   constructor(options: GatewayOptions) {
     if (!options || !options.config) throw new Error('Gateway 需要 config');
@@ -114,6 +127,11 @@ export class Gateway implements GatewayRunner {
     this.poolWorkspaceSources = options.poolWorkspaceSources === true;
     this.documentRevision = options.documentRevision;
     this.requireDsh = options.requireDsh === true;
+    this.logSink = options.log;
+    this.cacheLogSink = options.cacheLog;
+    this.cacheLoggingEnabled = options.cacheLog !== undefined
+      || (options.retrievalCache !== undefined && options.retrievalCache !== false)
+      || (options.cache !== undefined && options.cache !== false);
 
     const cacheOptions = options.retrievalCache ?? options.cache;
     this.cachePolicyVersion = cacheOptions !== undefined && cacheOptions !== false
@@ -135,11 +153,13 @@ export class Gateway implements GatewayRunner {
         if (this.documentRevision?.aborted) {
           this.retrievalCacheInvalidated = true;
         } else {
-          this.documentRevision?.addEventListener('abort', () => {
+          const onAbort = (): void => {
             this.retrievalCacheInvalidated = true;
             this.retrievalCache?.clear();
             this.retrievalFlights?.clear();
-          }, { once: true });
+          };
+          this.documentRevision?.addEventListener('abort', onAbort, { once: true });
+          this.revisionAbortHandler = onAbort;
         }
       } catch {
         // Invalid cache options or a primitive failure must leave retrieval on
@@ -161,6 +181,10 @@ export class Gateway implements GatewayRunner {
   }
 
   async search(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse> {
+    return await this.trackInFlight(() => this.searchWithCache(query, topK, context));
+  }
+
+  private async searchWithCache(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse> {
     const cache = this.retrievalCache;
     const flights = this.retrievalFlights;
     const trimmed = typeof query === 'string' ? query.trim() : '';
@@ -173,7 +197,24 @@ export class Gateway implements GatewayRunner {
       : context?.project === ''
         ? false
         : true;
+    if (this.disposed) {
+      this.emitCacheLog({
+        cacheLayer: 'retrieval', cacheStatus: 'bypass', cacheKeyVersion: retrievalCacheKeyVersion,
+        cacheReason: 'disposed', cacheAgeMs: null, coalesced: false, savedCalls: 0,
+      });
+      return this.searchUncached(query, topK, context);
+    }
     if (cache === undefined || flights === undefined || this.retrievalCacheInvalidated || !trimmed || !cacheableContext) {
+      this.emitCacheLog({
+        cacheLayer: 'retrieval',
+        cacheStatus: 'bypass',
+        cacheKeyVersion: retrievalCacheKeyVersion,
+        cacheReason: this.retrievalCacheInvalidated || this.documentRevision?.aborted
+          ? 'revision' : !cacheableContext ? 'permission' : !trimmed ? 'empty' : 'disabled',
+        cacheAgeMs: null,
+        coalesced: false,
+        savedCalls: 0,
+      });
       return this.searchUncached(query, topK, context);
     }
 
@@ -185,8 +226,15 @@ export class Gateway implements GatewayRunner {
         context: effectiveContext,
         retrievalPolicyVersion: this.cachePolicyVersion,
       });
-      const cached = cache.get(key);
-      if (cached !== undefined) return responseForRequest(cached, query);
+      const cached = cache.getWithAge(key);
+      if (cached?.value !== undefined) {
+        this.emitCacheLog({
+          cacheLayer: 'retrieval', cacheStatus: 'hit', cacheKeyVersion: retrievalCacheKeyVersion,
+          cacheReason: 'hit', cacheAgeMs: cached.ageMs, coalesced: false, savedCalls: 1,
+        });
+        return responseForRequest(cached.value, query);
+      }
+      const staleAgeMs = cached?.stale === true ? cached.ageMs : null;
       const flight = flights.run(key, async () => {
         const response = await this.searchUncached(query, topK, context);
         if (this.canCacheResponse(response)) {
@@ -198,11 +246,68 @@ export class Gateway implements GatewayRunner {
         }
         return response;
       });
-      return responseForRequest(await flight.promise, query);
+      const response = await flight.promise;
+      const cacheReason = response.error !== undefined
+        ? 'error'
+        : response.degraded
+          ? 'degraded'
+          : response.partial === true
+            ? 'partial'
+            : 'miss';
+      this.emitCacheLog({
+        cacheLayer: 'retrieval',
+        cacheStatus: staleAgeMs === null ? (flight.coalesced ? 'coalesced' : 'miss') : 'stale',
+        cacheKeyVersion: retrievalCacheKeyVersion,
+        cacheReason: staleAgeMs === null ? cacheReason : 'expired',
+        cacheAgeMs: staleAgeMs,
+        coalesced: flight.coalesced,
+        savedCalls: flight.coalesced ? 1 : 0,
+      });
+      return responseForRequest(response, query);
     } catch {
       // Cache primitives are an optimization. Any cache/key/clone failure falls
       // back to the existing uncached retrieval path.
       return this.searchUncached(query, topK, context);
+    }
+  }
+
+  async waitIdle(timeoutMs = 5_000): Promise<{ drained: boolean; inFlight: number }> {
+    const result = await drainWithTimeout(async () => {
+      while (this.pending.size > 0) await Promise.all([...this.pending]);
+    }, { timeoutMs });
+    return { drained: result.completed, inFlight: this.inFlight };
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    this.retrievalFlights?.dispose();
+    this.retrievalCache?.dispose();
+    if (this.documentRevision !== undefined && this.revisionAbortHandler !== undefined) {
+      this.documentRevision.removeEventListener('abort', this.revisionAbortHandler);
+    }
+  }
+
+  private async trackInFlight<T>(task: () => Promise<T>): Promise<T> {
+    let release = (): void => undefined;
+    const signal = new Promise<void>(resolve => { release = resolve; });
+    this.inFlight += 1;
+    this.pending.add(signal);
+    try {
+      return await task();
+    } finally {
+      this.inFlight -= 1;
+      this.pending.delete(signal);
+      release();
+    }
+  }
+
+  private emitCacheLog(entry: CacheLogEntry): void {
+    if (!this.cacheLoggingEnabled) return;
+    try {
+      if (this.cacheLogSink !== undefined) this.cacheLogSink(entry);
+      else this.logSink?.(serializeCacheLog(entry));
+    } catch {
+      // 可观测性故障不能改变检索语义。
     }
   }
 

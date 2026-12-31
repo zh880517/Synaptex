@@ -252,12 +252,23 @@ function toHttpOptions(
 
 /** dispose 旧句柄：先等在途答案（超时不取消），再释放 DSH/记忆工具。 */
 async function disposeHandles(previous: ServiceHandles, drainTimeoutMs = DRAIN_TIMEOUT_MS): Promise<void> {
-  try {
-    await (previous.answer ?? previous.workspaceOnly)?.waitIdle?.(drainTimeoutMs);
-  } catch {
-    // waitIdle 约定不抛；兜底保持 dispose 链不断。
+  const answers = [previous.answer, previous.workspaceOnly]
+    .filter((answer, index, all): answer is NonNullable<typeof answer> =>
+      answer !== undefined && all.indexOf(answer) === index);
+  for (const answer of answers) {
+    try {
+      await answer.waitIdle?.(drainTimeoutMs);
+    } catch {
+      // waitIdle 约定不抛；兜底保持 dispose 链不断。
+    }
   }
-  await (previous.answer ?? previous.workspaceOnly)?.dispose?.();
+  for (const answer of answers) await answer.dispose?.();
+  try {
+    await previous.gateway.waitIdle?.(drainTimeoutMs);
+  } catch {
+    // Gateway 排空失败不应阻止后续实例释放。
+  }
+  await previous.gateway.dispose?.();
   await closeMemoryTools(previous.memoryTools);
 }
 
@@ -394,10 +405,22 @@ export async function startService(options: StartServiceOptions = {}): Promise<S
     // 2) answer / DSH（槽里"当前那件"）：漏这步会残留 fiber/定时器，进程不退出。
     embeddingSettings?.close();
     const handles = slot?.current();
+    const answers = [handles?.answer, handles?.workspaceOnly]
+      .filter((answer, index, all): answer is NonNullable<typeof answer> =>
+        answer !== undefined && all.indexOf(answer) === index);
+    for (const answer of answers) {
+      try {
+        await answer.waitIdle?.(DRAIN_TIMEOUT_MS);
+        await answer.dispose?.();
+      } catch (err) {
+        safeError(`关闭 answer 失败: ${messageOf(err)}`);
+      }
+    }
     try {
-      await (handles?.answer ?? handles?.workspaceOnly)?.dispose?.();
+      await handles?.gateway.waitIdle?.(DRAIN_TIMEOUT_MS);
+      await handles?.gateway.dispose?.();
     } catch (err) {
-      safeError(`关闭 answer 失败: ${messageOf(err)}`);
+      safeError(`关闭 gateway 失败: ${messageOf(err)}`);
     }
     // 3) index.db
     try {

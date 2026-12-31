@@ -31,10 +31,17 @@ interface FakeAnswer {
   waited: number;
 }
 
+interface FakeGateway {
+  id: number;
+  disposed: boolean;
+  waited: number;
+}
+
 interface Started {
   service: ServiceHandle;
   dir: string;
   answers: FakeAnswer[];
+  gateways: FakeGateway[];
 }
 
 function makeConfig(): AppConfig {
@@ -56,17 +63,29 @@ function makeConfig(): AppConfig {
 async function startForTest(): Promise<Started> {
   const dir = makeTempDir('server-close-apply-');
   const answers: FakeAnswer[] = [];
+  const gateways: FakeGateway[] = [];
   const service = await startService({
     config: makeConfig(),
     dataDir: dir,
     port: 0,
     lockFile: null,
     secretStore: createMemorySecretStore('sk-initial'),
-    createGateway: (): GatewayRunner => ({
-      async search(query: string): Promise<SearchResponse> {
-        return { query, results: [], latencyMs: 1, degraded: false };
-      },
-    }),
+    createGateway: (): GatewayRunner => {
+      const state: FakeGateway = { id: gateways.length + 1, disposed: false, waited: 0 };
+      gateways.push(state);
+      return {
+        async search(query: string): Promise<SearchResponse> {
+          return { query, results: [], latencyMs: 1, degraded: false };
+        },
+        async waitIdle() {
+          state.waited += 1;
+          return { drained: true, inFlight: 0 };
+        },
+        async dispose() {
+          state.disposed = true;
+        },
+      };
+    },
     createAnswer: () => {
       const state: FakeAnswer = { id: answers.length + 1, disposed: false, waited: 0 };
       answers.push(state);
@@ -88,7 +107,7 @@ async function startForTest(): Promise<Started> {
     info: () => undefined,
     error: () => undefined,
   });
-  return { service, dir, answers };
+  return { service, dir, answers, gateways };
 }
 
 async function catchCode(promise: Promise<unknown>): Promise<string | undefined> {
@@ -116,6 +135,12 @@ describe('I-7：close 与 settings.apply 的竞态', () => {
         0,
         'close 返回时所有 answer（含 swap 后的新件）都必须已释放',
       );
+      assert.equal(
+        started.gateways.filter((gateway) => !gateway.disposed).length,
+        0,
+        'close 返回时所有 Gateway（含 swap 后的新件）都必须已释放',
+      );
+      assert.ok(started.gateways.every((gateway) => gateway.waited >= 1), '旧 Gateway 必须先排空再释放');
       const saved = JSON.parse(readFileSync(path.join(started.dir, 'config.json'), 'utf8')) as AppConfig;
       assert.equal(saved.llm?.model, 'model-b', '两个事务都落盘（被等待而不是被丢弃）');
       assert.equal(started.service.server.listening, false);

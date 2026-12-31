@@ -281,6 +281,9 @@ export interface GatewayRunner {
   hasWorkspaceSource?(id: string): boolean;
   sectionsFor?(context?: SearchContext): SectionStore;
   search(query: string, topK?: number, context?: SearchContext): Promise<SearchResponse>;
+  /** 热应用排空与释放的可选生命周期钩子。 */
+  waitIdle?(timeoutMs?: number): Promise<{ drained: boolean; inFlight: number }>;
+  dispose?(): Promise<void> | void;
 }
 
 export interface LlmConfig {
