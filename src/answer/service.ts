@@ -1,5 +1,13 @@
 import { DEFAULT_ANSWER } from './defaults.js';
 import { lookup, pointer, requestContext } from '../kb/pointer.js';
+import { answerCacheVersion as defaultAnswerCacheVersion } from '../cache/version.js';
+import { buildAnswerCacheKey, buildRetrievalCacheKey, normalizeTopK } from '../cache/key.js';
+import { RequestCache, SingleFlight } from '../cache/request-cache.js';
+import {
+  collectAnswerEvidence,
+  verifyAnswerEvidence,
+  type AnswerEvidence,
+} from './answer-evidence.js';
 import type {
   AnswerDigest,
   AnswerMode,
@@ -60,8 +68,67 @@ export interface AnswerServiceOptions {
   answerabilityMinScore?: number;
   /** 日志 sink（不含 `[answer]` 前缀）；缺省写入 stderr。 */
   log?: (message: string) => void;
+  /** 稳定的模型标识，答案缓存开启时必填。 */
+  modelId?: string;
+  /** 稳定的提示词/解析器版本，答案缓存开启时必填。 */
+  promptVersion?: string;
+  /** 答案缓存内容版本，缺省使用 T00 固定版本。 */
+  answerCacheVersion?: string;
+  /** 答案缓存的请求级放行策略。缺省直接绕过答案缓存。 */
+  answerCachePolicy?: AnswerCachePolicy;
+  /** 进程内答案缓存选项。传入对象即启用，`enabled:false` 显式关闭。 */
+  answerCache?: AnswerCacheOptions | false;
+  /** 内部装配别名。 */
+  answerCacheOptions?: AnswerCacheOptions | false;
+  /** 与 Gateway 接线保持一致的内部别名。 */
+  cache?: AnswerCacheOptions | false;
   /** workspace 分支 runner（独立于旧 fast/deep 逻辑）；缺省时 `answerWorkspace` 抛错。 */
   workspaceAnswer?: WorkspaceAnswerRunner;
+}
+
+export interface AnswerCachePolicyInput {
+  query: string;
+  topK: number;
+  mode: AnswerMode;
+  context?: SearchContext;
+  useDsh: boolean;
+  modelId: string;
+  promptVersion: string;
+  answerCacheVersion: string;
+  citationCheck: CitationCheckMode;
+  citationMinSupport: number;
+  citationKeepSupport: number;
+}
+
+export type AnswerCachePolicyDecision =
+  | boolean
+  | 'allow'
+  | 'bypass'
+  | { allow?: boolean; bypass?: boolean; cacheable?: boolean };
+
+/** 策略可以是函数，也可以是便于装配的 allow/shouldCache/canCache 对象。 */
+export type AnswerCachePolicy =
+  | ((input: AnswerCachePolicyInput) => AnswerCachePolicyDecision | Promise<AnswerCachePolicyDecision>)
+  | {
+    allow?: (input: AnswerCachePolicyInput) => AnswerCachePolicyDecision | Promise<AnswerCachePolicyDecision>;
+    shouldCache?: (input: AnswerCachePolicyInput) => AnswerCachePolicyDecision | Promise<AnswerCachePolicyDecision>;
+    canCache?: (input: AnswerCachePolicyInput) => AnswerCachePolicyDecision | Promise<AnswerCachePolicyDecision>;
+    evaluate?: (input: AnswerCachePolicyInput) => AnswerCachePolicyDecision | Promise<AnswerCachePolicyDecision>;
+    bypass?: (input: AnswerCachePolicyInput) => boolean | Promise<boolean>;
+  };
+
+export interface AnswerCacheOptions {
+  enabled?: boolean;
+  maxEntries?: number;
+  ttlMs?: number;
+}
+
+interface CachedAnswer {
+  answer: AnswerDigest;
+  results: SearchHit[];
+  mode: AnswerMode;
+  evidence: AnswerEvidence[];
+  sources?: string[];
 }
 
 /**
@@ -90,6 +157,12 @@ export class AnswerService implements AnswerRunner {
   private readonly answerabilityMinScore: number;
   private readonly logSink: (message: string) => void;
   private readonly workspaceAnswer: WorkspaceAnswerRunner | undefined;
+  private readonly modelId: string | undefined;
+  private readonly promptVersion: string | undefined;
+  private readonly answerCacheVersion: string;
+  private readonly answerCachePolicy: AnswerCachePolicy | undefined;
+  private readonly answerCache: RequestCache<CachedAnswer> | undefined = undefined;
+  private readonly answerFlights: SingleFlight<AnswerResult> | undefined = undefined;
   /** 在途答案计数（`waitIdle` 用；热应用 dispose 前等在途请求）。 */
   private inFlight = 0;
   /** 每个在途请求的"完成信号"（永不 reject，避免 unhandledRejection）。 */
@@ -112,6 +185,24 @@ export class AnswerService implements AnswerRunner {
     this.answerabilityMinScore = options.answerabilityMinScore ?? DEFAULT_ANSWERABILITY_MIN_SCORE;
     this.logSink = options.log ?? ((message) => { process.stderr.write(`[answer] ${message}\n`); });
     this.workspaceAnswer = options.workspaceAnswer;
+    this.modelId = normalizeVersion(options.modelId);
+    this.promptVersion = normalizeVersion(options.promptVersion);
+    this.answerCacheVersion = normalizeVersion(options.answerCacheVersion) ?? defaultAnswerCacheVersion;
+    this.answerCachePolicy = options.answerCachePolicy;
+    const cacheOptions = options.answerCache ?? options.answerCacheOptions ?? options.cache;
+    if (cacheOptions !== undefined && cacheOptions !== false && cacheOptions.enabled !== false
+      && this.modelId !== undefined && this.promptVersion !== undefined && this.answerCachePolicy !== undefined) {
+      try {
+        this.answerCache = new RequestCache<CachedAnswer>({
+          maxEntries: cacheOptions.maxEntries ?? 64,
+          ttlMs: cacheOptions.ttlMs ?? 30_000,
+          clone: cloneCachedAnswer,
+        });
+        this.answerFlights = new SingleFlight<AnswerResult>();
+      } catch {
+        // Cache construction is an optimization. Invalid options leave the old path intact.
+      }
+    }
   }
 
   /**
@@ -124,7 +215,156 @@ export class AnswerService implements AnswerRunner {
     modeOverride?: AnswerMode,
     context?: SearchContext,
   ): Promise<AnswerResult> {
-    return await this.trackInFlight(() => this.run(query, topK, modeOverride, context));
+    return await this.trackInFlight(() => this.answerWithCache(query, topK, modeOverride, context));
+  }
+
+  private async answerWithCache(
+    query: string,
+    topK: number | undefined,
+    modeOverride: AnswerMode | undefined,
+    context: SearchContext | undefined,
+  ): Promise<AnswerResult> {
+    const started = performance.now();
+    const requestedTopK = normalizeTopK(topK, this.candidateTopK);
+    const requestedMode = modeOverride ?? this.mode;
+    const cache = this.answerCache;
+    const flights = this.answerFlights;
+    const policyInput = this.policyInput(query, requestedTopK, requestedMode, context);
+    if (cache === undefined || flights === undefined || policyInput === undefined
+      || this.hasFollowupContext(context) || !(await this.policyAllows(policyInput))) {
+      return this.runWithRequestContext(query, topK, modeOverride, context);
+    }
+
+    let key: string;
+    try {
+      const retrievalKey = buildRetrievalCacheKey({ query, topK: requestedTopK, context });
+      key = buildAnswerCacheKey({
+        retrievalKey,
+        mode: requestedMode,
+        useDsh: this.useDsh,
+        modelId: policyInput.modelId,
+        promptVersion: policyInput.promptVersion,
+        citationCheck: this.citationCheck,
+        citationConfig: {
+          citationMinSupport: this.citationMinSupport,
+          citationKeepSupport: this.citationKeepSupport,
+        },
+        answerCacheVersion: this.answerCacheVersion,
+      });
+      const cached = cache.get(key);
+      if (cached !== undefined) {
+        const reader = this.cacheReader(context);
+        if (reader !== undefined && verifyAnswerEvidence(cached.evidence, reader)) {
+          return responseForCached(cached, query, Math.round(performance.now() - started));
+        }
+        cache.delete(key);
+      }
+    } catch {
+      return this.runWithRequestContext(query, topK, modeOverride, context);
+    }
+
+    const executionContext = this.requestScopedContext(context);
+    const flight = flights.run(key, async () => {
+      const result = await this.run(query, topK, modeOverride, executionContext);
+      try {
+        const evidence = this.cacheableEvidence(result, context);
+        if (evidence !== undefined) {
+          cache.put(key, {
+            answer: result.answer,
+            results: result.results,
+            mode: result.mode ?? requestedMode,
+            evidence,
+            ...(result.sources === undefined ? {} : { sources: result.sources }),
+          });
+        }
+      } catch {
+        // A cache failure must never change answer semantics.
+      }
+      return result;
+    });
+    const result = await flight.promise;
+    return cloneResultForRequest(result, query, Math.round(performance.now() - started));
+  }
+
+  private runWithRequestContext(
+    query: string,
+    topK: number | undefined,
+    modeOverride: AnswerMode | undefined,
+    context: SearchContext | undefined,
+  ): Promise<AnswerResult> {
+    return this.run(query, topK, modeOverride, this.requestScopedContext(context));
+  }
+
+  private requestScopedContext(context?: SearchContext): SearchContext | undefined {
+    return this.gateway.sectionsFor ? requestContext(context) : context;
+  }
+
+  private policyInput(
+    query: string,
+    topK: number,
+    mode: AnswerMode,
+    context?: SearchContext,
+  ): AnswerCachePolicyInput | undefined {
+    if (this.modelId === undefined || this.promptVersion === undefined || this.answerCachePolicy === undefined) return undefined;
+    return {
+      query,
+      topK,
+      mode,
+      context,
+      useDsh: this.useDsh,
+      modelId: this.modelId,
+      promptVersion: this.promptVersion,
+      answerCacheVersion: this.answerCacheVersion,
+      citationCheck: this.citationCheck,
+      citationMinSupport: this.citationMinSupport,
+      citationKeepSupport: this.citationKeepSupport,
+    };
+  }
+
+  private async policyAllows(input: AnswerCachePolicyInput): Promise<boolean> {
+    const policy = this.answerCachePolicy;
+    if (policy === undefined) return false;
+    try {
+      let decision: AnswerCachePolicyDecision | undefined;
+      if (typeof policy === 'function') decision = await policy(input);
+      else if (policy.allow) decision = await policy.allow(input);
+      else if (policy.shouldCache) decision = await policy.shouldCache(input);
+      else if (policy.canCache) decision = await policy.canCache(input);
+      else if (policy.evaluate) decision = await policy.evaluate(input);
+      else if (policy.bypass) return !(await policy.bypass(input));
+      return decision === true || decision === 'allow'
+        || (typeof decision === 'object' && decision !== null
+          && decision.bypass !== true && decision.cacheable !== false && decision.allow !== false
+          && (decision.allow === true || decision.cacheable === true || decision.bypass === false));
+    } catch {
+      return false;
+    }
+  }
+
+  private hasFollowupContext(context?: SearchContext): boolean {
+    if (context?.workspaceScope !== undefined) return true;
+    const value = context as (SearchContext & Record<string, unknown>) | undefined;
+    return value !== undefined && (
+      value.followup === true || value.isFollowup === true || value.sessionId !== undefined
+      || value.threadId !== undefined || value.conversation !== undefined || value.workspaceSession !== undefined
+    );
+  }
+
+  private cacheReader(context?: SearchContext): SectionStore | undefined {
+    if (!this.gateway.sectionsFor) return undefined;
+    try {
+      return this.gateway.sectionsFor(this.requestScopedContext(context));
+    } catch {
+      return undefined;
+    }
+  }
+
+  private cacheableEvidence(result: AnswerResult, context?: SearchContext): AnswerEvidence[] | undefined {
+    if (result.degraded || result.partial === true || result.error !== undefined || result.abstain !== undefined
+      || result.answer.points.length === 0) return undefined;
+    const reader = this.cacheReader(context);
+    if (reader === undefined) return undefined;
+    return collectAnswerEvidence(result.answer, reader) ?? undefined;
   }
 
   private async trackInFlight<T>(task: () => Promise<T>): Promise<T> {
@@ -180,7 +420,6 @@ export class AnswerService implements AnswerRunner {
     context?: SearchContext,
   ): Promise<AnswerResult> {
     const started = performance.now();
-    if (this.gateway.sectionsFor) context = requestContext(context);
     const response = await this.gateway.search(query, topK ?? this.candidateTopK, context);
     const meta = responseMeta(response);
     // 检索故障保持 degraded 语义，不能被“弃权”掩盖。
@@ -412,6 +651,8 @@ export class AnswerService implements AnswerRunner {
   }
 
   async dispose(): Promise<void> {
+    this.answerFlights?.clear();
+    this.answerCache?.dispose();
     await Promise.allSettled([
       this.fastAnswerer.dispose?.(),
       this.deepAnswerer.dispose?.(),
@@ -514,4 +755,63 @@ function directKnowledgeAnswer(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function normalizeVersion(value: string | undefined): string | undefined {
+  const normalized = value?.trim();
+  return normalized === undefined || normalized === '' ? undefined : normalized;
+}
+
+function cloneAnswerDigest(answer: AnswerDigest): AnswerDigest {
+  return {
+    points: answer.points.map((point) => ({ text: point.text, citations: [...point.citations] })),
+    citations: [...answer.citations],
+    chars: answer.chars,
+    tokensEstimate: answer.tokensEstimate,
+  };
+}
+
+function cloneResults(results: readonly SearchHit[]): SearchHit[] {
+  return results.map((result) => ({ ...result }));
+}
+
+function cloneCachedAnswer(value: CachedAnswer): CachedAnswer {
+  return {
+    answer: cloneAnswerDigest(value.answer),
+    results: cloneResults(value.results),
+    mode: value.mode,
+    evidence: value.evidence.map((item) => ({ ...item })),
+    ...(value.sources === undefined ? {} : { sources: [...value.sources] }),
+  };
+}
+
+function responseForCached(
+  value: CachedAnswer,
+  query: string,
+  latencyMs: number,
+): AnswerResult {
+  return {
+    query,
+    answer: cloneAnswerDigest(value.answer),
+    results: cloneResults(value.results),
+    latencyMs,
+    degraded: false,
+    mode: value.mode,
+    ...(value.sources === undefined ? {} : { sources: [...value.sources] }),
+  };
+}
+
+function cloneResultForRequest(result: AnswerResult, query: string, latencyMs: number): AnswerResult {
+  return {
+    query,
+    answer: cloneAnswerDigest(result.answer),
+    results: cloneResults(result.results),
+    latencyMs,
+    degraded: result.degraded,
+    ...(result.mode === undefined ? {} : { mode: result.mode }),
+    ...(result.error === undefined ? {} : { error: result.error }),
+    ...(result.abstain === undefined ? {} : { abstain: result.abstain }),
+    ...(result.partial === undefined ? {} : { partial: result.partial }),
+    ...(result.sources === undefined ? {} : { sources: [...result.sources] }),
+  };
 }

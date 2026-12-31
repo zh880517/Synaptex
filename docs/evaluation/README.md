@@ -10,6 +10,7 @@
 
 - [待评估事项](plans/backlog.md)
 - [外部知识源接入与正式切换](plans/workspace-sources.md)
+- [自适应知识库与反馈学习总方案](plans/adaptive-rag-learning.md)
 
 ## 当前知识入口
 

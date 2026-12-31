@@ -13,6 +13,8 @@ import { DEFAULT_ANSWER } from '../answer/defaults.js';
 import { resolveDefaultProject, resolveSources } from '../config.js';
 import { sourceOrigin } from '../kb/pointer.js';
 import { AnswerService } from '../answer/service.js';
+import type { AnswerCacheOptions, AnswerCachePolicy } from '../answer/service.js';
+import { answerCacheVersion } from '../cache/version.js';
 import { WorkspaceAnswerService } from '../answer/workspace.js';
 import { CitationVerifier } from '../answer/citation-verifier.js';
 import { DshAnswerer } from '../answer/dsh-answerer.js';
@@ -56,6 +58,15 @@ export interface DshLlmRuntime {
   /** `undefined` = 省略 `agentOptions.reasoningEffort`（`auto`）。 */
   reasoningEffort?: string;
   profileDir: string;
+}
+
+/** T04 内部答案缓存装配参数，默认不传入以保持生产缓存关闭。 */
+export interface AnswerCacheAssemblyOptions extends AnswerCacheOptions {
+  modelId?: string;
+  promptVersion?: string;
+  answerCacheVersion?: string;
+  policy?: AnswerCachePolicy;
+  answerCachePolicy?: AnswerCachePolicy;
 }
 
 /**
@@ -142,6 +153,8 @@ export function buildAnswerService(
   llmRuntime?: DshLlmRuntime,
   /** workspace 运行期装配（由 startService 构造一次并跨热应用复用）。 */
   workspace?: WorkspaceRuntime,
+  /** T04 内部选项。省略时普通答案缓存保持关闭。 */
+  answerCacheOptions?: AnswerCacheAssemblyOptions | false,
 ): AnswerService | undefined {
   if ((!sections && !workspace) || !config.llm) return undefined;
   const llm = config.llm;
@@ -207,6 +220,15 @@ export function buildAnswerService(
     answerabilityMinLexical: answerConfig.answerabilityMinLexical,
     answerabilityMinScore: answerConfig.answerabilityMinScore,
     ...(workspaceAnswer === undefined ? {} : { workspaceAnswer }),
+    ...(answerCacheOptions === undefined || answerCacheOptions === false ? {} : {
+      modelId: answerCacheOptions.modelId ?? common.model,
+      promptVersion: answerCacheOptions.promptVersion ?? 'answer-prompt-v1',
+      answerCacheVersion: answerCacheOptions.answerCacheVersion ?? answerCacheVersion,
+      ...((answerCacheOptions.policy ?? answerCacheOptions.answerCachePolicy) === undefined
+        ? {}
+        : { answerCachePolicy: answerCacheOptions.policy ?? answerCacheOptions.answerCachePolicy }),
+      answerCache: answerCacheOptions,
+    }),
     log,
   });
 }

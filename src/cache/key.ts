@@ -50,6 +50,11 @@ export interface AnswerCacheKeyInput {
   modelId: string;
   promptVersion: string;
   citationCheck: CitationCheckMode;
+  /** 影响答案筛选的稳定 citation 配置，避免不同阈值共享结果。 */
+  citationConfig?: unknown;
+  /** 便于调用方直接表达当前两个 citation 阈值。 */
+  citationMinSupport?: number;
+  citationKeepSupport?: number;
   answerConfigVersion?: string;
   /** `answerCacheVersion` 的显式别名，便于装配层表达版本来源。 */
   answerCacheVersion?: string;
@@ -249,6 +254,10 @@ export function buildAnswerCacheKey(
     input.modelId,
     input.promptVersion,
     input.citationCheck,
+    input.citationConfig ?? {
+      citationMinSupport: input.citationMinSupport ?? null,
+      citationKeepSupport: input.citationKeepSupport ?? null,
+    },
     configVersion,
   ]);
 }
