@@ -337,7 +337,7 @@ test('项目 MCP 绑定工作区文档，只有该工作区 CodeGraph 可用时�
       const names: string[] = [];
       const tools = {
         register(definition: { name: string }) { names.push(definition.name); },
-        schemas() { return names.map(name => ({ name })); },
+        getAll() { return names.map(name => ({ name })); },
       };
       await registerDshTools({ tools }, {
         workspace: input, state: new ToolState(WORKSPACE_BUDGET, WORKSPACE_BUDGET_EXTRAS),

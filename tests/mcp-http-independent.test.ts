@@ -23,6 +23,7 @@ import path from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Context } from '@deepseek-ai/cordis';
 import { defaultConfig } from '../src/config.js';
 import { IndexStore } from '../src/index/store.js';
 import { packageVersion } from '../src/package-version.js';
@@ -850,7 +851,7 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
     assert.equal(logEntries[0]?.query, '正向对照');
   });
 
-  it('DSH 真客户端（@deepseek-ai/dsh-mcp-client probeServer，auto 协商）接入 /mcp', async (t) => {
+  it('DSH 真客户端（@deepseek-ai/dsh-mcp-client McpClientHost，auto 协商）接入 /mcp', async (t) => {
     interface DshProbeResult {
       ok: boolean;
       serverInfo?: { name?: string; version?: string };
@@ -859,12 +860,13 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
       closeConfirmed?: boolean;
     }
     interface DshProbeModule {
-      probeServer(ctx: unknown, config: unknown): Promise<DshProbeResult>;
+      McpClientHost: new (ctx: unknown) => {
+        validate(input: unknown, path: readonly string[]): unknown;
+        probe(config: unknown): Promise<DshProbeResult>;
+      };
     }
 
-    // `probeServer` 内部用 `@modelcontextprotocol/client` 且显式 `versionNegotiation: {mode:'auto'}`
-    // （node_modules/@deepseek-ai/dsh-mcp-client/src/probe.ts:66）：会先发 `server/discover`，
-    // 收到 -32601 后回落 legacy `initialize` —— 正是 plan R1/M7 里 DSH 的握手路径。
+    // 0.4 的 dsh-mcp-client 通过 McpClientHost 暴露 probe，内部仍使用 auto 协商。
     const specifier = '@deepseek-ai/dsh-mcp-client';
     let mod: DshProbeModule;
     try {
@@ -884,14 +886,20 @@ describe('`/mcp` 独立验收：协议 / 工具 / 边界 / 并发（进程内假
       expandTemplates: false,
       failOnStartupError: true,
     };
-    // probeServer 只用 ctx 解析 ${credential:…} 模板；关闭模板时 ctx 不被触碰。
-    const result = await mod.probeServer({ get: () => undefined }, config);
-    assert.equal(result.ok, true, `probe 失败：${JSON.stringify(result)}`);
-    assert.equal(result.serverInfo?.name, 'synaptex');
-    assert.equal(result.serverInfo?.version, packageVersion());
-    assert.deepEqual([...(result.toolNames ?? [])].sort(), TOOL_NAMES);
-    assert.equal(result.truncated, false);
-    assert.equal(result.closeConfirmed, true);
+    const ctx = new Context();
+    const host = new mod.McpClientHost(ctx);
+    try {
+      const resolved = host.validate(config, ['synaptex']);
+      const result = await host.probe(resolved);
+      assert.equal(result.ok, true, `probe 失败：${JSON.stringify(result)}`);
+      assert.equal(result.serverInfo?.name, 'synaptex');
+      assert.equal(result.serverInfo?.version, packageVersion());
+      assert.deepEqual([...(result.toolNames ?? [])].sort(), TOOL_NAMES);
+      assert.equal(result.truncated, false);
+      assert.equal(result.closeConfirmed, true);
+    } finally {
+      await ctx.fiber.dispose();
+    }
   });
 
   it('DSH 桥接适配器（createMcpToolDefinition + v2 客户端 auto）真实调用 synaptex_answer', async (t) => {

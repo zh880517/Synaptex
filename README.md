@@ -4,19 +4,19 @@ Synaptex 在本机按章节检索 Markdown 和 OpenViking 知识库。浏览器�
 
 ## Windows 用户目录安装
 
-请先准备符合 `package.json#engines` 的 Node。安装只写当前用户的 npm 前缀，不需要管理员权限。
+请先准备符合 `package.json#engines` 的 Node。安装使用 npm 的标准全局前缀，只写当前用户的 npm 目录，不需要管理员权限。
 
 ```powershell
-$prefix = Join-Path $env:LOCALAPPDATA 'Synaptex\npm'
-npm install --global --prefix $prefix @synaptex/cli
-$env:Path = "$prefix;$env:Path"
+npm install --global --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs @synaptex/cli
 synaptex --help
 synaptex serve
 ```
 
-命令使用当前 npm 配置的包源，内部 registry 需要先配置到 npm。没有 registry 包时，使用仓库维护者提供的 `.tgz`，运行 `scripts/update-user-install.ps1 -PackagePath <tgz>`，不要把源码目录直接当成已安装包。
+命令使用当前 npm 配置的包源，内部 registry 需要先配置到 npm。`--allow-scripts` 只放行当前包依赖声明的四个安装脚本，避免 npm 11 跳过原生依赖准备。Windows 的标准全局 bin 目录通常是 `%APPDATA%\npm`，由 npm 安装时自动生成并管理。没有 registry 包时，使用仓库维护者提供的 `.tgz`，运行 `scripts/update-user-install.ps1 -PackagePath <tgz>`，不要把源码目录直接当成已安装包。
 
 服务默认只监听 `127.0.0.1:4318`，没有登录验证，请勿公开端口。要让服务在当前用户登录时启动，可运行 `synaptex autostart enable`，查看任务状态使用 `synaptex autostart status`，停用使用 `synaptex autostart disable`。
+
+回答模型的 API Key 在设置页提交后由当前用户的 DPAPI 安全保存，CLI 和项目 MCP 会复用这份密钥，不需要手动设置 `LITLLM_API_KEY` 环境变量。
 
 ## 首次接入项目
 

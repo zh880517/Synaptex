@@ -7,6 +7,14 @@
 
 ## Unreleased
 
+* Windows 用户 Node 包默认遵循 npm 的标准全局前缀，安装和更新不再强制使用 `LOCALAPPDATA\Synaptex\npm`，自启动与 MCP 命令保持同一 npm 入口。
+* npm 11 安装时显式 allowlist 当前原生依赖的生命周期脚本，避免 `koffi`、`node-pty`、`protobufjs` 和 DSH 子进程依赖被跳过。
+* CLI `answer`、项目 MCP 和 `dsh-check` 复用服务的 DPAPI 密钥，不再要求宿主进程预先导出 `LITLLM_API_KEY`。
+* DSH/Cordis 依赖整体升级到 Cordis 4.3.0、插件 1.3.0 和 DSH 0.4.0-rc.2，适配新的 profile overlay 字段与 `McpClientHost` 探针接口。
+* 修复 DSH 0.4 会话复用仍调用旧 `tools.schemas()` 的遗漏，连续 workspace MCP 请求现在兼容 `getAll()` 工具注册表。
+* 通过 npm `overrides` 固定 `tar`、`hono` 和 MCP client/core 的安全补丁版本，`npm audit --omit=dev` 现为 0 个漏洞。
+* 通过 npm overrides 固定安全版本 `hono@4.13.28`、`tar@8.2.4`、`@modelcontextprotocol/client/core@2.6.0`，生产依赖审计由 6 个漏洞降为 0 个。
+
 * 修复服务台对旧版 Windows `Synaptex.exe mcp` 项目配置的识别，支持在 MCP 接入面板一键迁移到当前 `synaptex mcp` 命令，并保留对未知同名配置的安全拦截。
 
 

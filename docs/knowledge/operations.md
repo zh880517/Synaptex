@@ -28,6 +28,10 @@
 
 设置页的运行日志显示当前进程缓冲，重启后旧缓冲会清空。`config.json.bak-*` 只用于人工恢复，可能包含敏感连接信息。恢复前停止服务，复制业务配置后重新启动并检查 `/health`。
 
+## LLM 密钥由服务安全保存并供 MCP 使用
+
+在设置页提交 API Key 时，服务把密钥写入当前数据目录的 Windows DPAPI 文件 `secrets/llm.bin`，`config.json` 只保留 `apiKeyEnv` 兼容字段。HTTP 服务、CLI `answer` 和项目 MCP 都会从同一份 DPAPI 密钥在进程内准备 DSH，不需要用户手动导出环境变量；状态页显示 `keySource=dpapi` 才表示密钥已生效。
+
 ## 迁移后重新录入密钥
 
 旧服务账户使用的 DPAPI 密文不能直接由当前用户 Node 进程解密。迁移只保留可校验的业务配置、索引和工作区登记，API Key 需要在设置页重新录入。

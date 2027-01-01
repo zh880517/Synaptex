@@ -3,7 +3,9 @@ param(
   # Optional local package archive. When omitted, the current repository is
   # built and packed into .tmp/deploy before the user install is replaced.
   [string]$PackagePath,
-  [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Synaptex\npm'),
+  # Defaults to npm's configured global prefix. Pass -Prefix only for an
+  # intentional custom installation.
+  [string]$Prefix,
   [string]$HealthUrl,
   [int]$HealthTimeoutSeconds = 30,
   [switch]$WhatIf
@@ -22,6 +24,20 @@ function Invoke-Npm {
   param([string[]]$Arguments)
   & npm.cmd @Arguments
   Stop-IfFailed "npm $($Arguments -join ' ')"
+}
+
+# npm 11 blocks dependency lifecycle scripts unless the package names are
+# explicitly allowlisted. These are the native/runtime packages declared by the
+# current lockfile that need their install hooks for a complete user install.
+$allowedInstallScripts = '@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs'
+
+function Get-StandardNpmPrefix {
+  $raw = (& npm.cmd config get prefix 2>&1 | Out-String).Trim()
+  Stop-IfFailed 'reading the npm global prefix'
+  if ([string]::IsNullOrWhiteSpace($raw) -or $raw -match '\r?\n') {
+    throw "npm returned an invalid global prefix: $raw"
+  }
+  return Resolve-CheckedPath $raw
 }
 
 function Get-ExistingNodeVersion {
@@ -123,13 +139,20 @@ function Get-SynaptexServeProcesses {
   $cliPattern = [regex]::Escape($cliPath)
   $mainPattern = [regex]::Escape($mainPath)
   $shimPattern = [regex]::Escape($shimPath)
+  # Match any Synaptex npm installation as well as the target prefix. This lets
+  # a standard npm install migrate a service previously installed with the old
+  # LOCALAPPDATA\Synaptex\npm prefix without leaving the old listener alive.
+  $anyCliPattern = '\\node_modules\\@synaptex\\cli\\dist\\src\\cli\.js'
+  $anyMainPattern = '\\node_modules\\@synaptex\\cli\\dist\\src\\server\\main\.js'
   return @(Get-CimInstance Win32_Process |
     Where-Object {
       if (-not $_.CommandLine) { return $false }
       $line = $_.CommandLine -replace '\\+', '\'
       (($line -match "$cliPattern.*\bserve\b") -or
        ($line -match "$mainPattern") -or
-       ($line -match "$shimPattern.*\bserve\b"))
+       ($line -match "$shimPattern.*\bserve\b") -or
+       ($line -match "$anyCliPattern.*\bserve\b") -or
+       ($line -match $anyMainPattern))
     })
 }
 
@@ -188,7 +211,12 @@ function Wait-Health {
 
 Assert-NodeVersion
 $repo = Resolve-CheckedPath (Join-Path $PSScriptRoot '..')
-$prefixPath = Resolve-CheckedPath $Prefix
+$customPrefix = -not [string]::IsNullOrWhiteSpace($Prefix)
+$prefixPath = if ($customPrefix) {
+  Resolve-CheckedPath $Prefix
+} else {
+  Get-StandardNpmPrefix
+}
 $resolvedHealthUrl = Resolve-HealthUrl $HealthUrl
 $deployRoot = Resolve-CheckedPath (Join-Path $repo '.tmp\deploy')
 $archive = $null
@@ -215,20 +243,29 @@ if ($PackagePath) {
 if ($archive) { Assert-PackageArchive $archive }
 
 if ($WhatIf) {
-  Write-Host "WhatIf: stop Synaptex serve under $prefixPath, install $archive, enable the logon task, and check $resolvedHealthUrl."
+  $mode = if ($customPrefix) { 'custom npm prefix' } else { 'npm global prefix' }
+  Write-Host "WhatIf: use $mode $prefixPath, stop Synaptex serve, install $archive, enable the logon task, and check $resolvedHealthUrl."
   exit 0
 }
 
 Stop-CurrentSynaptex $prefixPath $resolvedHealthUrl
 New-Item -ItemType Directory -Force -Path $prefixPath | Out-Null
-Invoke-Npm @('install', '--global', '--prefix', $prefixPath, '--force', $archive)
+$installArgs = @('install', '--global', "--allow-scripts=$allowedInstallScripts", $archive)
+if ($customPrefix) {
+  $installArgs = @('install', '--global', '--prefix', $prefixPath, "--allow-scripts=$allowedInstallScripts", $archive)
+}
+Invoke-Npm $installArgs
 
 $cli = Resolve-CheckedPath (Join-Path $prefixPath 'synaptex.cmd') -MustExist
 ${previousNpmPrefix} = $env:SYNAPTEX_NPM_PREFIX
 try {
-  # autostart derives the command path from this variable. Keep custom -Prefix and
-  # the generated task in sync instead of silently falling back to LOCALAPPDATA.
-  $env:SYNAPTEX_NPM_PREFIX = $prefixPath
+  # Keep an explicitly requested custom prefix in sync with the generated task.
+  # The standard install uses npm's default prefix and lets autostart derive it.
+  if ($customPrefix) {
+    $env:SYNAPTEX_NPM_PREFIX = $prefixPath
+  } else {
+    Remove-Item Env:SYNAPTEX_NPM_PREFIX -ErrorAction SilentlyContinue
+  }
   & $cli autostart enable
   Stop-IfFailed 'enabling the Synaptex logon task'
 } finally {

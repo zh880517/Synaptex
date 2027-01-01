@@ -55,7 +55,7 @@ async function bindTools(gateway: GatewayRunner, state: ToolState, context?: Sea
   const registered = new Map<string, Tool>();
   const tools = {
     register(definition: Tool) { registered.set(definition.name, definition); },
-    schemas() { return [...registered.values()]; },
+    getAll() { return [...registered.values()]; },
   };
   await registerDshTools({ tools }, {
     gateway, state, context, workspace, log: () => {},

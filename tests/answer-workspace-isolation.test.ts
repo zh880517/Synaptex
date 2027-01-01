@@ -83,7 +83,7 @@ function makeConcurrentHarness(expectedConcurrent: number): ConcurrentDshHarness
                 register(def: any) {
                   defs.set(def.name, def);
                 },
-                schemas() {
+                getAll() {
                   return [...defs.keys(), 'global_tool'].map((name) => ({ name }));
                 },
                 restrict(options: { deny?: string[] }) {

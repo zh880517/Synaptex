@@ -6,6 +6,8 @@ import { runMcpStdio } from './mcp.js';
 import { checkDsh } from './dsh/boot.js';
 import { prepareDshRuntime } from './settings/llm-profile.js';
 import type { PreparedDshRuntime } from './settings/llm-profile.js';
+import { createLlmKeyManager, type LlmKeyManager } from './settings/llm-key.js';
+import { createDpapiSecretStore } from './settings/llm-secret-store.js';
 import {
   buildAnswerService,
   buildFederatedSearchGateway,
@@ -178,6 +180,15 @@ async function prepareCliDshRuntime(config: AppConfig): Promise<PreparedDshRunti
   return prepareDshRuntime({ config, dataDir: dataDir(), llm });
 }
 
+/** CLI `answer`/`mcp` 复用服务的 DPAPI 密钥，不要求宿主预先导出 apiKeyEnv。 */
+async function prepareCliLlmKey(config: AppConfig): Promise<LlmKeyManager | undefined> {
+  if (config.llm === undefined) return undefined;
+  const secret = createDpapiSecretStore({ dataDir: dataDir() });
+  const keys = createLlmKeyManager({ secret, log: line => console.error(line) });
+  await keys.sync(config.llm);
+  return keys;
+}
+
 async function commandSearch(args: string[]): Promise<number> {
   let project: string | undefined;
   let scopes: SourceScope[] | undefined;
@@ -301,10 +312,12 @@ async function commandAnswer(args: string[]): Promise<number> {
   }
   const context = toSearchContext(project, scopes);
   const config = loadConfig();
+  const keyManager = await prepareCliLlmKey(config);
   const scope = resolveGatewayScope(config);
   const store = openIndex(dataDir());
   store?.embedded.configure(config.embedding ?? DEFAULT_EMBEDDING);
   if (!store) {
+    keyManager?.clear();
     console.error('没有章节索引，请先重建索引（/settings 或 POST /api/index/rebuild）');
     return 1;
   }
@@ -315,6 +328,7 @@ async function commandAnswer(args: string[]): Promise<number> {
     prepared = await prepareCliDshRuntime(config);
   } catch (error) {
     store.close();
+    keyManager?.clear();
     console.error(`运行时 DSH profile 生成失败: ${errorMessage(error)}`);
     return 1;
   }
@@ -323,6 +337,7 @@ async function commandAnswer(args: string[]): Promise<number> {
     : buildAnswerService(config, store, gateway, undefined, prepared.llm.dshHome, prepared.llm);
   if (!answer) {
     store.close();
+    keyManager?.clear();
     console.error('LLM/DSH 未配置：需要 llm 配置且对应 apiKeyEnv 已设置');
     return 1;
   }
@@ -336,15 +351,18 @@ async function commandAnswer(args: string[]): Promise<number> {
   } finally {
     store.close();
     await answer.dispose();
+    keyManager?.clear();
   }
 }
 
 async function commandMcp(): Promise<number> {
   const config = loadConfig();
+  const keyManager = await prepareCliLlmKey(config);
   const scope = resolveGatewayScope(config);
   const store = openIndex(dataDir());
   store?.embedded.configure(config.embedding ?? DEFAULT_EMBEDDING);
   if (!store) {
+    keyManager?.clear();
     console.error('没有章节索引，请先重建索引（/settings 或 POST /api/index/rebuild）');
     return 1;
   }
@@ -417,6 +435,7 @@ async function commandMcp(): Promise<number> {
           try { store.close(); } catch { /* ignore */ }
           await closeMemoryTools(memoryTools);
           try { await answer?.dispose(); } catch { /* ignore */ }
+          keyManager?.clear();
           resolve(0);
         })();
       };
@@ -429,6 +448,7 @@ async function commandMcp(): Promise<number> {
     store.close();
     await closeMemoryTools(memoryTools);
     if (answer) await answer.dispose();
+    keyManager?.clear();
     return 1;
   }
 }
@@ -469,16 +489,19 @@ function commandAutostart(action: string | undefined): number {
 
 async function commandDshCheck(): Promise<number> {
   const config = loadConfig();
+  const keyManager = await prepareCliLlmKey(config);
   // I-6：显式用运行时渲染的 profile（与 startService 同一事实源），不再用包内 profile。
   let prepared: PreparedDshRuntime | undefined;
   try {
     prepared = await prepareCliDshRuntime(config);
   } catch (error) {
     console.error(`DSH 检查失败：运行时 profile 生成失败: ${errorMessage(error)}`);
+    keyManager?.clear();
     return 1;
   }
   if (prepared === undefined) {
     console.error('DSH 检查失败：缺少 llm 配置，无法渲染运行时 profile');
+    keyManager?.clear();
     return 1;
   }
   try {
@@ -493,9 +516,11 @@ async function commandDshCheck(): Promise<number> {
     for (const [name, available] of Object.entries(services)) {
       console.log(`  ${name}: ${available ? 'ok' : 'missing'}`);
     }
+    keyManager?.clear();
     return Object.values(services).every(Boolean) ? 0 : 1;
   } catch (err) {
     console.error(`DSH 检查失败: ${errorMessage(err)}`);
+    keyManager?.clear();
     return 1;
   }
 }

@@ -188,8 +188,12 @@ export async function registerDshTools(agentCtx: any, binding: ToolBinding): Pro
       }, defineTool as unknown as (spec: unknown) => unknown);
     }
   }
-  const names = agentCtx.tools.schemas()
-    .map((schema: any) => String(schema?.name ?? ''))
+  // dsh-tools 0.4 exposes the public registry view through getAll().
+  const definitions = typeof agentCtx.tools.getAll === 'function'
+    ? agentCtx.tools.getAll()
+    : [];
+  const names = definitions
+    .map((definition: any) => String(definition?.name ?? definition?.definition?.name ?? ''))
     .filter((name: string) => name && !keep.has(name));
   if (names.length > 0) {
     agentCtx.tools.restrict({ deny: names });

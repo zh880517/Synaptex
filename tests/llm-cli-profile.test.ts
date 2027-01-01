@@ -126,6 +126,10 @@ describe('I-6：CLI / dsh-check 使用运行时 profile', () => {
 
   it('静态接线锁：cli.ts 的 answer/mcp/dsh-check 都经 prepareCliDshRuntime，且无包内 profile 调用', () => {
     const cli = readFileSync(path.join(WORKSPACE_ROOT, 'src', 'cli.ts'), 'utf8');
+    assert.match(cli, /createDpapiSecretStore/);
+    assert.match(cli, /createLlmKeyManager/);
+    assert.equal([...cli.matchAll(/prepareCliLlmKey\(config\)/g)].length, 3, 'answer/mcp/dsh-check 都必须同步 DPAPI 密钥');
+    assert.match(cli, /keyManager\?\.clear\(\)/, 'CLI 必须在退出路径清理进程内密钥注入');
     const calls = [...cli.matchAll(/prepareCliDshRuntime\(config\)/g)];
     assert.equal(calls.length, 3, 'answer/mcp/dsh-check 三处都必须准备运行时 profile');
     // 禁止再出现"没有运行时 profile 的 buildAnswerService 调用"。

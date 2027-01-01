@@ -21,13 +21,18 @@ class TurnTools {
 
   async bind(setup: Setup, ctx?: any) {
     const next = new Map<string, Tool['execute']>();
+    const getAll = () => {
+      const tools = ctx?.tools;
+      if (typeof tools?.getAll === 'function') return tools.getAll();
+      return [];
+    };
     await setup({ tools: {
       register: (tool: Tool) => {
         const name = tool.name;
         next.set(name, tool.execute);
         ctx?.tools.register({ ...tool, execute: (...args: any[]) => this.calls.get(name)!(...args) });
       },
-      schemas: () => ctx?.tools.schemas() ?? [],
+      getAll,
       restrict: (filter: unknown) => ctx.tools.restrict(filter),
     } });
     if (!ctx && (next.size !== this.calls.size || [...next.keys()].some(name => !this.calls.has(name)))) return false;

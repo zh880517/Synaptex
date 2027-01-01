@@ -525,7 +525,7 @@ function makeDshHarness(options: {
       register(def: any) {
         defs.set(def.name, def);
       },
-      schemas() {
+      getAll() {
         return [...defs.keys(), 'global_tool'].map((name) => ({ name }));
       },
       restrict(opts: { deny?: string[] }) {

@@ -39,7 +39,7 @@ test('文档工作区只注册当前文档库的检索与展开，并遵守快�
           async create(options: any) {
             await options.setup({ tools: {
               register(def: any) { tools.set(def.name, def); },
-              schemas: () => [...tools.keys(), 'code_grep', 'global_tool'].map(name => ({ name })),
+              getAll: () => [...tools.keys(), 'code_grep', 'global_tool'].map(name => ({ name })),
               restrict(opts: { deny: string[] }) { denied = opts.deny; },
             } });
             return { agent: {

@@ -99,7 +99,9 @@ export async function bootDsh(options: DshBootOptions = {}): Promise<DshRuntime>
     cwd: root,
     home: homePaths.resolveDshHome(),
     startedBundles: profile.layers.map((layer: any) => layer.packageName),
-    overlays: [],
+    // dsh-app-boot 0.4 expects the command-line overlay field by this name.
+    // There are no external overlays for the embedded Synaptex profile.
+    overlayPaths: [],
     telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED,
   };
   const patches = appBoot.readProfilePatches('dsh', profileContext, profile);

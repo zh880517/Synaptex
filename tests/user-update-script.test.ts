@@ -25,11 +25,14 @@ test('user update script orders package validation before service replacement an
   for (const fragment of [
     "Invoke-Npm @('run', 'build')",
     'npm.cmd pack --json --pack-destination',
-    "Invoke-Npm @('install', '--global', '--prefix', $prefixPath, '--force', $archive)",
+    "install', '--global', \"--allow-scripts=$allowedInstallScripts\", $archive",
+    "--allow-scripts=$allowedInstallScripts",
+    "'--prefix', $prefixPath, \"--allow-scripts=$allowedInstallScripts\", $archive",
     '& $cli autostart enable',
     "Start-ScheduledTask -TaskName 'Synaptex'",
     'Invoke-RestMethod -Uri $Url',
     '$env:SYNAPTEX_NPM_PREFIX = $prefixPath',
+    'Remove-Item Env:SYNAPTEX_NPM_PREFIX -ErrorAction SilentlyContinue',
     '/api/shutdown',
     'X-Synaptex-Request',
     "-ContentType 'application/json'",
@@ -38,12 +41,18 @@ test('user update script orders package validation before service replacement an
   ]) {
     assert.ok(text.includes(fragment), `missing update stage: ${fragment}`);
   }
+  assert.match(text, /npm\.cmd config get prefix/);
+  assert.match(text, /Get-StandardNpmPrefix/);
+  assert.match(text, /\$customPrefix = -not \[string\]::IsNullOrWhiteSpace\(\$Prefix\)/);
+  assert.doesNotMatch(text, /\[string\]\$Prefix = \(Join-Path \$env:LOCALAPPDATA 'Synaptex\\npm'\)/);
 });
 
-test('user update script only targets the current Synaptex prefix and both known serve shapes', () => {
+test('user update script matches Synaptex serve processes across npm prefixes', () => {
   const text = source();
   assert.match(text, /Get-CimInstance Win32_Process/);
   assert.match(text, /node_modules\\@synaptex\\cli\\dist\\src\\cli\.js/);
   assert.match(text, /synaptex\.cmd/);
   assert.match(text, /\.tmp\\deploy/);
+  assert.match(text, /anyCliPattern/);
+  assert.match(text, /anyMainPattern/);
 });

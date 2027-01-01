@@ -124,8 +124,13 @@ export function npmPrefix(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.SYNAPTEX_NPM_PREFIX?.trim();
   if (configured) return path.resolve(configured);
   if (process.platform === 'win32') {
-    const localAppData = env.LOCALAPPDATA?.trim();
-    if (localAppData) return path.join(localAppData, 'Synaptex', 'npm');
+    // Follow npm's standard Windows global prefix. Packages installed with
+    // `npm install --global` expose their shims from `%APPDATA%\npm`, which is
+    // normally already on PATH for MCP hosts and other user-facing tools.
+    const appData = env.APPDATA?.trim();
+    if (appData) return path.join(appData, 'npm');
+    const userProfile = env.USERPROFILE?.trim() || env.HOME?.trim();
+    if (userProfile) return path.join(userProfile, 'AppData', 'Roaming', 'npm');
   }
   return path.join(env.HOME?.trim() || '.', '.local', 'share', 'synaptex', 'npm');
 }

@@ -22,7 +22,8 @@ function fixture(t: TestContext) {
           const tools = new Map<string, any>();
           await options.setup({ tools: {
             register(tool: any) { assert.ok(!tools.has(tool.name)); tools.set(tool.name, tool); },
-            schemas() { return [...tools.keys()].map(name => ({ name })); },
+            // DSH 0.4 exposes the registry through getAll().
+            getAll() { return [...tools.keys()].map(name => ({ name })); },
           } });
           let round = 0;
           return {
